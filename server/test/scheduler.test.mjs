@@ -334,6 +334,34 @@ test('没人看就停的模式：离开期间零调用；隔很久回来，几�
   assert.equal(stale.length, 0, `还有 ${stale.length} 个品种是三小时前的价`);
 });
 
+test('系统时钟被往回拨三小时：行情和图表照常轮流刷新，不会停到时钟追上来', async (t) => {
+  const s = await sim(t, { start: beijing(10) });
+  s.connect(['XAUUSD'], 'XAUUSD');
+  await s.advance(40 * MIN, 2_000);
+  s.turnBack(3 * HOUR);
+  const before = s.calls.length;
+  await s.advance(50 * MIN, 2_000);
+  const later = s.calls.slice(before);
+  const quoted = later.filter((c) => c.tool === 'get_quote');
+  assert.equal(new Set(quoted.map((c) => c.code)).size, UNIVERSE.length, '每个品种都重新取过');
+  assert.ok(quoted.length <= 45, `50 分钟取了 ${quoted.length} 次报价`);
+  assert.ok(later.filter((c) => c.tool === 'get_kline' && c.code === 'XAUUSD').length >= 35, '正在看的图表照常补');
+});
+
+test('没人看就停的模式：刚回来补完，时钟就被往回拨，不会当成一直没补完、连着猛刷', async (t) => {
+  config.quota.pollWhenIdle = false;
+  t.after(() => { config.quota.pollWhenIdle = true; });
+  const s = await sim(t, { start: beijing(8) });
+  s.connect().close();
+  await s.advance(3 * HOUR);
+  s.connect();
+  await s.advance(5 * MIN);
+  s.turnBack(30 * MIN);
+  const before = s.count('get_quote');
+  await s.advance(10 * MIN);
+  assert.ok(s.count('get_quote') - before <= 15, `10 分钟取了 ${s.count('get_quote') - before} 次`);
+});
+
 test('没人看就停的模式：短时间内反复进出，不会每次都重取一整轮', async (t) => {
   config.quota.pollWhenIdle = false;
   t.after(() => { config.quota.pollWhenIdle = true; });

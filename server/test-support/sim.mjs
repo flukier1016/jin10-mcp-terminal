@@ -52,6 +52,11 @@ export async function simulate({ start = beijing(0), reply = () => undefined, li
       }
     },
     flush,
+    /** 把系统时钟往回拨。定时器走的是另一套单调时钟，不受影响。 */
+    turnBack(ms) {
+      const now = Date.now;
+      Date.now = () => now() - ms;
+    },
     count: (tool, since = 0) => calls.filter((c) => c.tool === tool && c.at >= since).length,
     /** 模拟一个浏览器连上来，events 里是它收到的全部事件。 */
     connect(codes = ['XAUUSD'], focus = null) {

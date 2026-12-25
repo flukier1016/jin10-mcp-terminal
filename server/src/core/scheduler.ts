@@ -140,8 +140,6 @@ export class Scheduler {
   private startedAt = Date.now();
   /** 没人在线而停下轮询的时刻，只在 POLL_WHEN_IDLE=false 时有值。 */
   private idleSince: number | null = null;
-  /** 今开早于这一刻的品种按冷启动处理，尽快重取一遍。 */
-  private coldBefore = 0;
   /** 分钟线取回来是空的：没核对到价格，不能算更新过，但也不能让它一直排在最前面。 */
   private readonly emptyAt = new Map<string, number>();
   /** 今开还是上一场的品种，以及从什么时候起该重取。 */
@@ -273,7 +271,7 @@ export class Scheduler {
     const codes = this.targetCodes();
     // 停了很久才有人来：手上全是旧价。闲置省下的额度够补一整轮时，就按冷启动连着补完
     if (this.idleSince !== null && Date.now() - this.idleSince >= codes.length * this.pace('quote')) {
-      this.coldBefore = Date.now();
+      for (const c of codes) this.reseedAt.set(c, Date.now());
     }
     this.idleSince = null;
     if (codes.some((c) => this.unseeded(c))) this.kick('quote');
@@ -342,8 +340,7 @@ export class Scheduler {
 
   /** 值得插队去取完整报价的：还没取过，或者手上的今开是停下轮询之前、上一场交易的；上游拒绝过的不算。 */
   private unseeded(code: string): boolean {
-    const snap = this.quotes.get(code);
-    const cold = !snap || snap.seededAt < this.coldBefore || (this.reseedAt.get(code) ?? Infinity) <= Date.now();
+    const cold = !this.quotes.has(code) || (this.reseedAt.get(code) ?? Infinity) <= Date.now();
     return cold && !this.rejected('quote', code);
   }
 
@@ -394,12 +391,12 @@ export class Scheduler {
 
   /** 加权最陈旧优先：得分 = 已过去的时间 × 权重，取最高分。 */
   private pickStalest(codes: string[], since: 'at' | 'seededAt'): string | null {
-    const now = Date.now();
     let best: string | null = null;
     let bestScore = -1;
     for (const code of codes) {
-      const seen = Math.max(this.quotes.get(code)?.[since] ?? 0, since === 'at' ? (this.emptyAt.get(code) ?? 0) : 0);
-      const score = (now - seen + (this.headStart[since].get(code) ?? 0)) * this.weight(code);
+      const checked = since === 'at' ? ageOf(this.emptyAt.get(code)) : Infinity;
+      const age = Math.min(ageOf(this.quotes.get(code)?.[since]), checked);
+      const score = (age + (this.headStart[since].get(code) ?? 0)) * this.weight(code);
       if (score > bestScore) {
         bestScore = score;
         best = code;
@@ -501,14 +498,14 @@ export class Scheduler {
   async quote(code: string, admit?: () => void): Promise<QuoteSnapshot> {
     const snap = this.quotes.get(code);
     const maintained = !this.idle() && this.targetCodes().includes(code);
-    if (snap && (maintained || Date.now() - snap.at < UNCOVERED_FRESH_MS)) return snap;
+    if (snap && (maintained || ageOf(snap.at) < UNCOVERED_FRESH_MS)) return snap;
     return this.onDemand('quote', code, snap, admit, () => this.fetchQuote(code, { onDemand: true }));
   }
 
   /** 访客要看某个品种的分钟线：和轮询共用同一份快照，够新就不再取。 */
   async kline(code: string, admit?: () => void): Promise<KlineSnapshot> {
     const snap = this.klines.get(code);
-    if (snap && Date.now() - snap.at < KLINE_FRESH_MS) return snap;
+    if (snap && ageOf(snap.at) < KLINE_FRESH_MS) return snap;
     return this.onDemand('kline', code, snap, admit, () => this.fetchKline(code, { onDemand: true }));
   }
 
@@ -610,7 +607,7 @@ export class Scheduler {
     if (!this.ledger.canSpend('get_kline')) return RETRY_MAX_MS;
 
     // 几个人在看不同的品种时轮流来，先补最旧的那张
-    const age = (c: string) => Date.now() - (this.klines.get(c)?.at ?? 0);
+    const age = (c: string) => ageOf(this.klines.get(c)?.at);
     const due = (c: string) => this.charts.includes(c) && age(c) >= CHART_DUE_MS;
     // 没有 get_quote 播种过的品种拿不到今开，除了要画图表的，先不考虑
     const codes = [...new Set([...this.charts, ...this.targetCodes()])].filter((c) => due(c) || this.quotes.has(c));
@@ -799,6 +796,12 @@ const isCodeProblem = (err: unknown): boolean =>
 /** 超时、500、读不懂的答复：可能是上游整体有问题，也可能只是这一个品种把它弄坏了。 */
 const isAmbiguous = (err: unknown): boolean =>
   err instanceof McpTransportError && !(err instanceof McpAuthError) && err.kind !== 'unreachable' && err.status !== 429;
+
+/** 离那时过去了多久。时刻落在将来，说明系统时钟被往回拨过：按早就过期算，否则要等时钟追上来才会再刷新。 */
+const ageOf = (at = 0): number => {
+  const age = Date.now() - at;
+  return age < 0 ? Infinity : age;
+};
 
 /** 挑出没见过的条目并记住它们；记录条数封顶，先忘掉最早的。 */
 function takeFresh<T>(items: T[], seen: Set<string>, keyOf: (item: T) => string, max: number): T[] {
