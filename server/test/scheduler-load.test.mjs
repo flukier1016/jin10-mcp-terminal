@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { CORE_CODES, UNIVERSE, weightOf } from '../dist/core/universe.js';
-import { McpProtocolError, McpRateLimitError, McpToolError, McpTransportError } from '../dist/mcp/client.js';
+import { McpAuthError, McpProtocolError, McpRateLimitError, McpToolError, McpTransportError } from '../dist/mcp/client.js';
 import { bar, beijing, offline, simulate } from '../test-support/sim.mjs';
 
 const MIN = 60_000;
@@ -372,6 +372,8 @@ for (const [name, fault] of [
   ['500', () => new McpTransportError('http', 'HTTP 500', { status: 500 })],
   ['超时', () => new McpTransportError('timeout', '请求超时')],
   ['读不懂的答复', () => new McpTransportError('malformed', '不是 JSON')],
+  ['403', () => new McpAuthError(403)],
+  ['429', () => new McpTransportError('http', 'HTTP 429', { status: 429 })],
 ]) {
   test(`一个品种总让上游报“${name}”，还有人开着它的图表：只有它自己停歇，别的照常`, async (t) => {
     const s = await sim(t, { start: beijing(9), reply: (_tool, { code }) => { if (code === 'USOIL') throw fault(); } });
@@ -468,4 +470,56 @@ test('只有一类数据长期取不到：说清楚是哪一类，其他照常�
   down = false;
   await s.advance(6 * MIN);
   assert.deepEqual([last().mcp, last().detail], ['up', undefined]);
+});
+
+test('两类数据同时长期取不到：一两分钟内说清楚是哪两类，不会来回跳成“一切正常”', async (t) => {
+  const s = await sim(t, { start: beijing(9), reply: (tool) => { if (tool === 'get_quote' || tool === 'get_kline') throw new McpTransportError('http', 'HTTP 500', { status: 500 }); } });
+  const page = s.connect(['XAUUSD'], 'XAUUSD');
+  await s.advance(3 * MIN);
+  const settled = page.of('status').length;
+  await s.advance(3 * HOUR, 5_000);
+  assert.deepEqual(page.of('status').slice(settled), [], '之后不再变');
+  assert.deepEqual([page.of('status').at(-1).mcp, page.of('status').at(-1).detail], ['up', '完整报价、K 线暂时取不到，其余数据照常更新']);
+});
+
+test('每一类都被上游拒绝：直接说断了，不说“其余照常”', async (t) => {
+  let down = false;
+  const s = await sim(t, { start: beijing(9), reply: (tool) => { if (down && tool !== 'codes') throw new McpToolError(tool, '系统维护中'); } });
+  const page = s.connect(['XAUUSD']);
+  await s.advance(2 * MIN);
+  down = true;
+  await s.advance(20 * MIN);
+  assert.deepEqual([page.of('status').at(-1).mcp, page.of('status').at(-1).detail], ['down', '系统维护中']);
+});
+
+test('断了一小时才恢复：有一条通道先通了，其余的马上跟着重试，不再各等各的几分钟', async (t) => {
+  let down = false;
+  const s = await sim(t, { start: beijing(9), reply: () => { if (down) throw offline(); } });
+  await s.advance(10 * MIN);
+  down = true;
+  await s.advance(HOUR, 5_000);
+  down = false;
+  const back = Date.now();
+  await minutesUntil(s, () => s.scheduler.status.upstream.mcp === 'up', 6);
+  await s.advance(5_000);
+  for (const tool of ['get_quote', 'get_kline', 'list_flash', 'list_news', 'list_calendar']) assert.ok(s.count(tool, back) >= 1, `${tool} 还没重试`);
+});
+
+test('上游让某一条通道多等一会儿：别的通道恢复时，它也不提前去试', async (t) => {
+  let down = false;
+  const s = await sim(t, {
+    start: beijing(9),
+    reply: (tool) => {
+      if (down) throw tool === 'list_news' ? new McpTransportError('http', 'HTTP 503', { status: 503, retryAfterMs: 40 * MIN }) : offline();
+    },
+  });
+  await s.advance(10 * MIN);
+  down = true;
+  const from = Date.now();
+  await s.advance(5 * MIN);
+  down = false;
+  await s.advance(30 * MIN);
+  assert.equal(s.count('list_news', from + 1), 1);
+  await s.advance(10 * MIN);
+  assert.ok(s.count('list_news', from + 1) >= 2);
 });

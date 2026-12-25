@@ -2,7 +2,7 @@ import { config } from '../config.js';
 import type { FetchOptions, Jin10Service } from '../mcp/jin10.js';
 import type { QuotaLedger } from './quota.js';
 import type { StreamBus } from './bus.js';
-import { McpAuthError, McpProtocolError, McpRateLimitError, McpToolError, McpTransportError } from '../mcp/client.js';
+import { McpProtocolError, McpRateLimitError, McpToolError, McpTransportError } from '../mcp/client.js';
 import { toPublicError } from './errors.js';
 import { flashKey, mergeLatest, pageBefore, unbroken } from './feed.js';
 import { reopenedSince, withBars, type QuoteSnapshot } from './price.js';
@@ -26,10 +26,16 @@ interface Loop {
   running: boolean;
   /** 在途时又被催了一次：跑完马上再来一轮，而不是另起一条。 */
   again: boolean;
+  /** 连着失败了几次。 */
   failures: number;
-  /** 上游还通着的时候，这条通道自己连着失败了几次。 */
+  /** 其中有几次是在上游最近一次恢复之后。 */
   misses: number;
+  /** 上游明说了要等多久，恢复之后也不提前去试。 */
+  held: boolean;
 }
+
+/** 别的通道通着、它却一直失败，就是它自己的问题；上游刚恢复、它还没来得及重试的不算。 */
+const isStuck = ({ failures, misses }: Loop): boolean => failures >= 2 && misses >= 1;
 
 /** 给人看的通道名。 */
 const LABEL_OF: Partial<Record<LoopKey, string>> = {
@@ -60,6 +66,8 @@ const BENCH_MIN_MS = MINUTE;
 const BENCH_MAX_MS = 60 * MINUTE;
 /** 同一通道连续这么多个内置品种都被上游拒绝，就当成通道本身有问题，整体退避。 */
 const BAD_CODE_STREAK = 3;
+/** 偶尔一次失败很常见，中间没有一次成功、连着失败这么多次，才告诉用户上游断了。 */
+const OUTAGES_TO_REPORT = 2;
 /** 维护结束后给被牵连的品种一次马上重试的机会，隔这么久才能再给一次。 */
 const PARDON_MS = 60 * MINUTE;
 /** 超时、500 要在这么多轮里都出现，才算品种自己的问题：只有一轮，多半是正好赶上上游出故障。 */
@@ -176,7 +184,7 @@ export class Scheduler {
       calendar: () => this.tickCalendar(),
     };
     for (const key of Object.keys(ticks) as LoopKey[]) {
-      this.loops.set(key, { tick: ticks[key], timer: null, running: false, again: false, failures: 0, misses: 0 });
+      this.loops.set(key, { tick: ticks[key], timer: null, running: false, again: false, failures: 0, misses: 0, held: false });
       this.schedule(key, 0);
     }
 
@@ -220,6 +228,7 @@ export class Scheduler {
     try {
       delay = await loop.tick();
       loop.failures = loop.misses = 0;
+      loop.held = false;
     } catch (err) {
       loop.failures++;
       loop.misses++;
@@ -243,10 +252,15 @@ export class Scheduler {
 
   private backoff(key: LoopKey, loop: Loop, err: unknown): number {
     this.noteFailure(key, err);
+    // 只数刚开始失败的：早就取不到的那几条，再失败多少次也说明不了上游断了
+    const news = err instanceof McpTransportError && loop.failures <= OUTAGES_TO_REPORT;
+    if (news && ++this.outages >= OUTAGES_TO_REPORT) this.loseUpstream();
     // 额度用完不是故障：等账本放行即可，没有必要越等越久
-    if (err instanceof McpRateLimitError) return RETRY_MAX_MS;
+    loop.held = err instanceof McpRateLimitError;
+    if (loop.held) return RETRY_MAX_MS;
     const wait = Math.min(RETRY_MAX_MS, RETRY_MIN_MS * 2 ** (loop.failures - 1));
     const asked = err instanceof McpTransportError ? (err.retryAfterMs ?? 0) : 0;
+    loop.held = asked > wait;
     return Math.max(wait, Math.min(asked, 60 * MINUTE));
   }
 
@@ -285,28 +299,34 @@ export class Scheduler {
   private noteSuccess(): void {
     this.lastError = null;
     this.outages = 0;
-    // 整体刚恢复时，其余通道还没轮到重试，不能算它们自己有问题
-    if (!this.reachable) for (const loop of this.loops.values()) loop.misses = 0;
-    this.reachable = true;
+    if (!this.reachable) {
+      this.reachable = true;
+      // 刚恢复：其余通道多半只是被牵连，不必等各自的退避时间，马上再试一次
+      for (const [key, loop] of this.loops) {
+        loop.misses = 0;
+        if (loop.failures && !loop.running && !loop.held) this.schedule(key, COLD_START_MS);
+      }
+    }
     this.reportStatus();
   }
 
   /** 整体断了就说断了；只有某几条通道连着失败时，说清楚是哪几样取不到。 */
   private reportStatus(): void {
     if (!this.reachable) return;
-    const stuck = [...this.loops].filter(([, loop]) => loop.misses >= 2).flatMap(([key]) => LABEL_OF[key] ?? []);
+    const shown = [...this.loops].filter(([key]) => LABEL_OF[key]);
+    const stuck = shown.filter(([, loop]) => isStuck(loop)).map(([key]) => LABEL_OF[key]);
+    if (stuck.length === shown.length) return this.loseUpstream();
     this.setUpstream({ mcp: 'up', ...(stuck.length ? { detail: `${stuck.join('、')}暂时取不到，其余数据照常更新` } : {}) });
+  }
+
+  private loseUpstream(): void {
+    this.reachable = false;
+    this.setUpstream({ mcp: 'down', detail: this.lastError ?? undefined });
   }
 
   private noteFailure(what: string, err: unknown): void {
     this.lastError = toPublicError(err).message;
     this.log(`${what} 取数失败: ${err instanceof Error ? err.message : String(err)}`);
-    if (!(err instanceof McpTransportError)) return;
-    // 偶尔一次失败很常见，连续两次才告诉用户上游断了；凭证不对则没有必要再等
-    if (++this.outages >= 2 || err instanceof McpAuthError) {
-      this.reachable = false;
-      this.setUpstream({ mcp: 'down', detail: this.lastError });
-    }
   }
 
   private setUpstream(next: { mcp: 'up' | 'down' | 'connecting'; detail?: string }): void {
@@ -810,9 +830,8 @@ export type Coverage = ReturnType<Scheduler['coverage']>;
 const isCodeProblem = (err: unknown): boolean =>
   err instanceof McpProtocolError || (err instanceof McpToolError && !(err instanceof McpRateLimitError));
 
-/** 超时、500、读不懂的答复：可能是上游整体有问题，也可能只是这一个品种把它弄坏了。 */
-const isAmbiguous = (err: unknown): boolean =>
-  err instanceof McpTransportError && !(err instanceof McpAuthError) && err.kind !== 'unreachable' && err.status !== 429;
+/** 超时、500、403、读不懂的答复：可能是上游整体有问题，也可能只是这一个品种不行。连都没连上的不怪品种。 */
+const isAmbiguous = (err: unknown): boolean => err instanceof McpTransportError && err.kind !== 'unreachable';
 
 /** 离那时过去了多久。时刻落在将来，说明系统时钟被往回拨过：按早就过期算，否则要等时钟追上来才会再刷新。 */
 const ageOf = (at = 0): number => {
