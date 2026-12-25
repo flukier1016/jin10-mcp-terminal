@@ -75,6 +75,8 @@ const UNCOVERED_FRESH_MS = MINUTE;
 const CODES_REFRESH_MS = 6 * 60 * MINUTE;
 /** 刚开盘、上游的完整报价还没跟上时，隔这么久再要一次。 */
 const RESEED_MS = 3 * MINUTE;
+/** 外汇换日时整组重取一遍，隔这么久才能再来一次：万一哪个品种的今开老在变，也花不了多少额度。 */
+const FX_ROLL_MS = 60 * MINUTE;
 
 /**
  * 额度感知的轮询调度器。
@@ -140,6 +142,7 @@ export class Scheduler {
   private readonly emptyAt = new Map<string, number>();
   /** 今开还是上一场的品种，以及从什么时候起该重取。 */
   private readonly reseedAt = new Map<string, number>();
+  private fxRolledAt = -Infinity;
 
   /**
    * 覆盖范围。core = 只轮询核心 9 品种（每个约 5 分钟刷新一次，24/7），
@@ -431,6 +434,7 @@ export class Scheduler {
       const { bars, at: barsAt } = this.klines.get(code) ?? { bars: [], at: 0 };
       const at = Date.now();
       const snap = { quote, at, seededAt: at };
+      this.noteFxRoll(code, this.quotes.get(code)?.quote.open, quote.open);
       // 刚开盘时上游给的可能还是上一场的报价，隔几分钟再要一次
       if (reopenedSince(snap, bars) === null) this.reseedAt.delete(code);
       else this.reseedAt.set(code, at + RESEED_MS);
@@ -619,6 +623,19 @@ export class Scheduler {
     if (reopenedSince(snap, bars) !== null) this.reseedAt.set(code, Date.now());
     this.publishQuote(code, withBars(snap, bars, at));
     if (this.unseeded(code)) this.kick('quote');
+  }
+
+  /**
+   * 外汇换日不停盘，从分钟线上看不出来，上游也没写明几点换。只能看今开：有一个变了，说明已经换日，
+   * 别的外汇马上跟着重取，不然要等各自轮到，最长半小时还在按昨天的今开算涨跌。
+   */
+  private noteFxRoll(code: string, before: string | undefined, open: string): void {
+    const isFx = (c: string) => INSTRUMENT_BY_CODE.get(c)?.asset === 'fx';
+    if (!before || !open || Number(before) === Number(open) || !isFx(code)) return;
+    const now = Date.now();
+    if (now - this.fxRolledAt < FX_ROLL_MS) return;
+    this.fxRolledAt = now;
+    for (const c of this.quotes.keys()) if (c !== code && isFx(c)) this.reseedAt.set(c, now);
   }
 
   private publishQuote(code: string, quote: Quote, seededAt?: number): void {

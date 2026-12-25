@@ -263,6 +263,30 @@ test('开盘头几分钟上游的完整报价还停在昨天：涨跌留空，�
   assert.ok(asked.length >= 2 && asked.length <= 5, `实际 ${asked.length} 次`);
 });
 
+const FX = UNIVERSE.filter((i) => i.asset === 'fx').map((i) => i.code);
+/** 外汇：今开由 open(code) 决定，现价一直是 101，分钟线全天不断。 */
+const fxQuotes = (open) => (tool, { code } = {}) => {
+  if (tool !== 'get_quote' || !FX.includes(code)) return undefined;
+  const diff = 101 - open(code);
+  return { code, name: code, time: new Date().toISOString(), open: open(code).toFixed(2), close: '101.00', high: '102.00', low: '99.00', volume: 1, ups_price: diff.toFixed(2), ups_percent: ((diff / open(code)) * 100).toFixed(2) };
+};
+
+test('外汇换日不停盘：一个品种的今开变了，别的外汇几分钟内也都换成新的', async (t) => {
+  const s = await sim(t, { start: beijing(3), reply: fxQuotes(() => (Date.now() >= beijing(5) ? 100.5 : 100)) });
+  await s.advance(2 * HOUR, 5_000);
+  const before = s.count('get_quote');
+  const took = await minutesUntil(s, () => FX.every((c) => s.scheduler.quotes.get(c).quote.open === '100.50'), 60);
+  assert.ok(took <= 6, `换日后 ${took.toFixed(1)} 分钟才全部换新`);
+  assert.ok(s.count('get_quote') - before <= FX.length + 6);
+});
+
+test('有个外汇品种的今开每次都不一样：整组重取一小时最多一次，不会把额度烧光', async (t) => {
+  let n = 0;
+  const s = await sim(t, { start: beijing(3), reply: fxQuotes((code) => (code === 'EURUSD' ? 100 + (++n % 2) / 10 : 100)) });
+  await s.advance(3 * HOUR, 5_000);
+  assert.ok(s.count('get_quote') <= UNIVERSE.length + 3 * 57 + 4 * FX.length, `用了 ${s.count('get_quote')} 次`);
+});
+
 test('完整报价比分钟线慢几分钟时，推给页面的时间不往回跳', async (t) => {
   const s = await sim(t, {
     start: beijing(9),
