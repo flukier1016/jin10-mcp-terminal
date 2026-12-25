@@ -30,10 +30,10 @@
 | 手段 | 效果 |
 |---|---|
 | **服务端单例轮询 + SSE 扇出** | 常驻刷新只有一份：100 个浏览器看同一批行情，和 1 个浏览器消耗一样 |
-| **手动查询单独限量** | 翻历史 K 线、打开图表、加载更早的快讯这类点击才会额外花额度；它们只能动用剩余额度的三成，单个访客一天最多用掉其中三分之一，再怎么点常驻刷新也不会停 |
+| **手动查询单独限量** | 打开没人在看的图表、加载更早的快讯和资讯、用接口翻历史 K 线才会额外花额度；它们只能动用剩余额度的三成，单个访客一天最多用掉其中三分之一，再怎么点常驻刷新也不会停 |
 | **额度铺满调度** | `86400s ÷ (1500 × 0.9) = 64 秒/次`，把日额度摊平到 24 小时 |
 | **双通道并行** | `get_quote` 与 `get_kline` 各有 1500 次，合计约 32 秒一次调用 |
-| **加权最陈旧优先** | 宏观锚（黄金、原油、美元、美股、中国）刷得快，长尾慢慢补；访客自己加的品种合起来最多占三分之一的轮次，加得再多也不拖慢大家的 |
+| **加权最陈旧优先** | 宏观锚（黄金、原油、美元、美股、中国）刷得快，长尾慢慢补；访客自己加的品种合起来最多占三分之一的轮次，加得再多，长尾也只是从约 30 分钟一轮变成 45 分钟左右 |
 | **在途请求合并** | 同一秒 10 个页面点开同一根 K 线，只算 1 次真实调用 |
 | **持久化额度账本** | 按北京时间自然日计数，重启后接着当天的计数；账本丢了就按当天已过去的时间预记，不会加速跑到傍晚断供 |
 
@@ -218,7 +218,7 @@ railway up                                          # 数据到位后再部署
 | `JIN10_TOKEN` | ✅ | 金十 MCP Bearer Token |
 | `WISBURG_LIVE_ENABLED` | ✅ | 缓存专用部署固定为 `false`；旧 token 单独存在也不会连接 |
 | `WISBURG_TOKEN` | | 缓存专用部署不需要；权限恢复前建议从平台删除 |
-| `STATE_DIR` | ✅ | 额度账本的目录，最好放在可写的持久卷上。缓存专用部署可填 `/tmp/jin10-state`，重新部署会丢掉当天计数，届时按已过去的时间预记；一天之内部署很多次的话，当天的次数仍可能提前用完 |
+| `STATE_DIR` | ✅ | 额度账本的目录，填持久卷里的路径，例如 `/app/data`。放在 `/tmp` 也能跑，但一重新部署就丢掉当天计数，届时按已过去的时间预记；一天之内部署很多次的话，当天的次数仍可能提前用完 |
 | `MATRIX_DB_PATH` | ✅ | 填 `/app/data/wisburg-matrix.sqlite` |
 | `MATRIX_READ_ONLY` | ✅ | 缓存专用部署固定为 `true`；卷上源库不写，运行时使用临时只读副本 |
 | `WISBURG_MATRIX_AUTO_SYNC` | ✅ | 缓存专用部署固定为 `false`。设为 `true` 时，每次启动在后台从断点续跑一次，不会每天自动重来 |
@@ -226,13 +226,13 @@ railway up                                          # 数据到位后再部署
 | `MATRIX_ADMIN_TOKEN` | | Bearer Token；不公开全文时用于受控读取 |
 | `HOST` | | 默认 `0.0.0.0` |
 | `TRUST_PROXY_HOPS` | | 前面隔着几层反向代理，用来认出访客的真实地址。默认 `1`，正好是 Railway；直接对外时填 `0`，否则访客能编造地址绕过限流（Compose 默认就是 `0`） |
-| `SUSTAIN_HOURS` | | 默认 `24`（额度铺满 24 小时 = 64 秒/次）。调小是先快后慢，同样撑得到零点；调大是少用，`48` 每天只用一半，适合同一个 Token 还要留给别处 |
+| `SUSTAIN_HOURS` | | 默认 `24`（额度铺满 24 小时 = 64 秒/次）。调小是先快后慢，同样撑得到零点；调大是少用，`48` 的常驻刷新每天只用一半，访客手动查的另算；要严格只用一半，把 `DAILY_TOOL_LIMIT` 设成 `750` |
 | `POLL_WHEN_IDLE` | | 默认 `true`（无人访问也持续刷新） |
 | `ALWAYS_ON_UNIVERSE` | | 默认 `true`（始终覆盖 33 个品种） |
 | `COVERAGE_SCOPE` | | 默认 `full`；填 `core` 平时就只盯核心的 9 个品种，刷新更快 |
-| `DAILY_TOOL_LIMIT` | | 默认 `1500` |
+| `DAILY_TOOL_LIMIT` | | 默认 `1500`。同一个 Token 还给别处用时，填分给这里的次数 |
 | `QUOTA_RESERVE_RATIO` | | 默认 `0.1`（10% 安全垫） |
-| `QUOTA_ON_DEMAND_RATIO` | | 默认 `0.3`（访客手动查询最多动用剩余额度的三成） |
+| `QUOTA_ON_DEMAND_RATIO` | | 默认 `0.3`（访客手动查询最多动用剩余额度的三成）。设成 `1` 等于不拦，点得多时行情会一直停到零点 |
 | `FOCUS_BOOST` | | 默认 `6`（K 线额度用完时，正在看的品种改由报价通道重点照看的倍数） |
 | `PORT` | | Railway 自动注入 |
 
@@ -263,7 +263,7 @@ CORS_ORIGIN=https://terminal.example.com npm start
   `VITE_*` 变量会进入浏览器构建产物，禁止放 Token。
 - **仓库里没有密钥和数据**：`.env` 与本地缓存库 `.data/` 都被排除在 Git 和镜像之外；测试会扫描仓库，出现真实密钥格式或本机绝对路径就失败。
 - **智堡默认硬关闭（fail-closed）**：即使环境里残留旧 Token，不显式开启 `WISBURG_LIVE_ENABLED=true` 也不会发起任何请求。
-- **研究全文默认不公开**：`MATRIX_PUBLIC_CONTENT=false` 时，访客只看得到标题、摘要（最多 1200 字）、标签和结论，也只能搜到这些文字；正文和原文地址要带 `MATRIX_ADMIN_TOKEN` 才给，口令按常量时间比对。
+- **研究全文默认不公开**：`MATRIX_PUBLIC_CONTENT=false` 时，访客只看得到标题、摘要（最多 1200 字）、标签和结论，也只能搜到这些文字；正文、图片和原文地址要带 `MATRIX_ADMIN_TOKEN` 才给，口令按常量时间比对。
   对外提供缓存前，请先确认原账户条款允许在权限结束后继续保存、加工或展示；不要把数据库提交到公开仓库。
 - **实时研究没有单独的口令**：开启 `WISBURG_LIVE_ENABLED` 后，主题页和 `/api/research/*` 会把智堡的研报全文直接给打开网页的人，不受上面两个设置限制。对外公开的部署请保持关闭，或者在前面加一层登录。
 - **浏览器侧加固**：禁止被别的网页嵌入、不嗅探内容类型、HSTS；关闭 `X-Powered-By`。
@@ -278,7 +278,7 @@ WISBURG_LIVE_ENABLED=false
 WISBURG_MATRIX_AUTO_SYNC=false
 MATRIX_READ_ONLY=true
 MATRIX_PUBLIC_CONTENT=false
-STATE_DIR=/tmp/jin10-state
+STATE_DIR=/app/data
 MATRIX_DB_PATH=/app/data/wisburg-matrix.sqlite
 ```
 
@@ -309,7 +309,7 @@ WISBURG_LIVE_ENABLED=true npm run matrix:sync -- \
 
 同步随时可以中断，下次从断点接着来；`Ctrl-C` 按一次会收尾后退出，再按一次立即退出。同一个库同时只许一个同步在跑，另一个会提示稍后再试，重建索引也要等它结束；上一个被强行结束的话，等两分钟就能接手。全部调用都失败或参数写错时，退出码为 1。
 
-正文连着三次取不到的先放一周再试。上游一次撤下很多内容、怀疑列表有漏时，加 `--reset-lists` 从头重翻全部历史，已经入库的不会重复，也不会重取正文。
+正文连着三次取不到的先放一周再试；某一类连着十二篇都取不到（多半是没有权限），这一轮就先去取别的类。上游一次撤下很多内容、怀疑列表有漏时，加 `--reset-lists` 从头重翻全部历史，已经入库的不会重复，也不会重取正文。
 
 </details>
 
@@ -318,12 +318,12 @@ WISBURG_LIVE_ENABLED=true npm run matrix:sync -- \
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/stream?codes=A,B&focus=A` | **SSE 实时通道**，事件：`hello` `codes` `quote` `kline` `flash` `news` `calendar` `quota` `status` `ping`。`focus` 是正在看图表的品种，不传就没有 `kline` 推送；`flash` `news` 带 `gap: true` 表示中间漏了一段，要整个换掉而不是接着拼；同一条再推一次是上游更正过，用新的换掉旧的 |
+| GET | `/api/stream?codes=A,B&focus=A` | **SSE 实时通道**，事件：`hello` `codes` `quote` `kline` `flash` `news` `calendar` `quota` `status` `ping`。`codes` 最多 120 个；`focus` 是正在看图表的品种，不传就没有 `kline` 推送；`flash` `news` 带 `gap: true` 表示中间漏了一段，要整个换掉而不是接着拼；同一条再推一次是上游更正过，用新的换掉旧的 |
 | POST | `/api/stream/:id/subscribe` | 不断线改订阅 `{"codes":["A"],"focus":"A"}`，`codes` 必填，空数组表示清空；`id` 取自 `hello` 里的 `streamId` |
 | GET | `/api/health` | 健康检查，进程活着就是 `200`；`upstream`（`up` `down` `connecting`）和 `matrix`（`ok` `unavailable`）说明各部分状态 |
 | GET | `/api/config` | 前端需要的运行配置 |
 | GET | `/api/report?format=html\|md\|json` | **导出市场日报**。缓存模式忽略 `research=1`，不会调用智堡；其余参数：`flash=`、`news=`、`star=`、`download=1`，网页版可用 `scheme=western` 换成绿涨红跌 |
-| GET | `/api/universe` | 品种分类元数据 + 覆盖度 |
+| GET | `/api/universe` | 品种分类元数据 + 覆盖度 + 默认自选 |
 | POST | `/api/scope` | 临时切换覆盖范围 `{"scope":"core"\|"full"}`，只有一个人开着页面时才行，否则返回 409 |
 | GET | `/api/quota` | 额度快照 |
 | GET | `/api/codes` | 支持的品种列表（走 `quote://codes` 资源，不计工具额度）；刚启动还没取到时返回 503 |
@@ -347,10 +347,11 @@ WISBURG_LIVE_ENABLED=true npm run matrix:sync -- \
 | `400` | `bad_request` | 参数不对 |
 | `403` | `forbidden` | 研究矩阵的全文没有公开，需要 `MATRIX_ADMIN_TOKEN` |
 | `404` | `unknown_code` `not_found` | 没有这个品种、内容或接口 |
+| `409` | `conflict` | 还有别人在看，现在不能切换覆盖范围 |
 | `410` | `retired` | 智堡实时连接已关闭 |
 | `429` | `rate_limit` `busy` | 今天的额度用完；或这个访客查得太快，看 `Retry-After` |
 | `502` | `tool` `protocol` `auth` `upstream` | 上游拒绝、凭证无效或连不上 |
-| `503` | `busy` `unavailable` | 上游限流、在线连接已满，或矩阵数据库不可用 |
+| `503` | `busy` `unavailable` `upstream` | 上游限流、在线连接已满、矩阵数据库不可用，或刚启动还没取到品种列表 |
 | `504` | `timeout` | 上游超时 |
 | `500` | `internal` | 服务端自己出错，细节只在日志里 |
 
@@ -374,6 +375,7 @@ server/src/
   core/price.ts       用分钟线推动报价、重算涨跌
   core/feed.ts        快讯和资讯的去重、合并、从内存翻页
   core/limiter.ts     单个访客的调用上限
+  core/attendance.ts  哪些图表、品种一直有人在看
   core/errors.ts      内部错误翻译成对外的说法
   core/universe.ts    33 品种宇宙的地区/资产分类
   matrix/             SQLite 存储、结论/标签抽取、断点同步与命令行
