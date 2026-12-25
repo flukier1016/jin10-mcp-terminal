@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import type { ComponentProps } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
@@ -95,6 +96,89 @@ describe('总览', () => {
   });
 });
 
+describe('热力格', () => {
+  const at = (code: string, close: string, ups_percent: string, age: number) =>
+    new Map([[code, tick(quote(code, close, { name: '', ups_percent }), { at: NOW - age })]]);
+  const cell = (label: string) => screen.getByRole('button', { name: new RegExp(`^${label}，`) });
+
+  it.each([
+    ['涨', '3.42', 3 * 60_000, '黄金，4,026.47，涨 3.42%，3分钟前更新'],
+    ['跌', '-1.72', 3 * 60_000, '黄金，4,026.47，跌 1.72%，3分钟前更新'],
+    ['平', '0.00', 3 * 60_000, '黄金，4,026.47，平盘，3分钟前更新'],
+    ['旧', '0.52', 47 * 60_000, '黄金，4,026.47，涨 0.52%，47分钟前更新，数据较旧'],
+    ['涨跌未知', '', 3 * 60_000, '黄金，4,026.47，涨跌未知，3分钟前更新'],
+  ])('读屏能一句话听到名称、价格、涨跌和更新时间（%s）', (_name, change, age, spoken) => {
+    render(<Overview {...base} quotes={at('XAUUSD', '4026.47', change, age)} />);
+    expect(cell('黄金').getAttribute('aria-label')).toBe(spoken);
+  });
+
+  it('不到一分钟的不报秒数，念的内容不会每秒变一次', () => {
+    const quotes = at('XAUUSD', '4026.47', '0.52', 5_000);
+    const view = render(<Overview {...base} quotes={quotes} />);
+    const before = cell('黄金').getAttribute('aria-label');
+    view.rerender(<Overview {...base} quotes={quotes} now={NOW + 1_000} />);
+    expect(cell('黄金').getAttribute('aria-label')).toBe(before);
+    expect(before).toContain('1分钟内更新');
+  });
+
+  it('涨跌除了颜色还有箭头和正负号', () => {
+    render(<Overview {...base} quotes={quotes({ XAUUSD: '0.4', USOIL: '0', DJI: '-1.2' })} />);
+    expect(cell('黄金').textContent).toContain('▲+0.40%');
+    expect(cell('道指').textContent).toContain('▼-1.20%');
+    expect(cell('原油').textContent).toContain('0.00%');
+    expect(cell('原油').textContent).not.toMatch(/[▲▼]/);
+  });
+
+  it('还没有报价的格子写明在等数据', () => {
+    render(<Overview {...base} quotes={quotes({ XAUUSD: '0.4' })} />);
+    expect(cell('日经').getAttribute('aria-label')).toBe('日经，等待数据');
+    expect(cell('日经').textContent).toBe('日经—等待数据');
+    expect(cell('日经').className).toContain('pending');
+  });
+
+  it('今开缺失、涨跌未知的品种显示占位符，不进涨跌家数和平均，但算已覆盖', () => {
+    render(<Overview {...base} quotes={quotes({ XAUUSD: '1.00', USOIL: '', DJI: '' })} />);
+    expect(cell('原油').querySelector('.heat-pct')!.textContent).toBe('—');
+    expect(cell('原油').querySelector('.heat-pct')!.className).toContain('flat');
+    expect(cell('原油').className).not.toContain('pending');
+    expect(document.querySelector('.breadth-legend')!.textContent).toBe('▲ 1 涨— 0 平▼ 0 跌多头占比 100%');
+    expect(rows().slice(0, 2)).toEqual([
+      ['全球大宗', '+1.00%'],
+      ['美国', '—'],
+    ]);
+    expect(screen.getByText('3/4 已覆盖')).toBeTruthy();
+  });
+
+  it('涨跌全都未知时不说“无上涨品种”', () => {
+    render(<Overview {...base} quotes={quotes({ XAUUSD: '', DJI: '' })} />);
+    expect(movers()).toEqual({ top: '领涨等待行情数据', bottom: '领跌等待行情数据' });
+  });
+
+  it('键盘能依次走到每一格，回车打开', async () => {
+    const onPick = vi.fn();
+    render(<Overview {...base} quotes={quotes({ XAUUSD: '0.4' })} onPick={onPick} />);
+    const cells = [...document.querySelectorAll<HTMLElement>('.heat-cell')];
+    cells[0]!.focus();
+    for (const next of cells.slice(1)) {
+      await userEvent.tab();
+      expect(document.activeElement).toBe(next);
+    }
+    await userEvent.keyboard('{Enter}');
+    expect(onPick).toHaveBeenCalledTimes(1);
+  });
+
+  it('分组开关标明现在选的是哪个', () => {
+    render(<Overview {...base} />);
+    const pressed = () =>
+      within(screen.getByRole('group', { name: '汇总方式' }))
+        .getAllByRole('button')
+        .map((b) => [b.textContent, b.getAttribute('aria-pressed')]);
+    expect(pressed()).toEqual([['地区', 'true'], ['品种', 'false']]);
+    fireEvent.click(screen.getByRole('button', { name: '品种' }));
+    expect(pressed()).toEqual([['地区', 'false'], ['品种', 'true']]);
+  });
+});
+
 describe('覆盖度', () => {
   const panel = () => within(document.querySelector<HTMLElement>('.ov-cov')!);
   const shown = () => document.querySelector('.ov-cov')!.textContent;
@@ -125,10 +209,24 @@ describe('覆盖度', () => {
     expect(shown()).toContain('覆盖品种10');
   });
 
-  it('切换失败时保持原状，按钮还能再点', async () => {
-    stubApi(() => apiError(500, '服务端内部错误'));
+  it('切换失败时保持原状并说明原因，按钮还能再点；再点成功就撤掉提示', async () => {
+    let attempt = 0;
+    stubApi(() => (attempt++ === 0 ? apiError(500, '服务端内部错误') : coverage({ scope: 'core', codes: 9 })));
     render(<Overview {...base} />);
-    await settle(() => void fireEvent.click(panel().getByRole('button', { name: '全部 33 品种' })));
+    const flip = () => settle(() => void fireEvent.click(panel().getByRole('button', { name: '全部 33 品种' })));
+    await flip();
     expect(panel().getByRole<HTMLButtonElement>('button', { name: '全部 33 品种' }).disabled).toBe(false);
+    expect(screen.getByRole('alert').textContent).toBe('没有切换成功：服务端内部错误');
+    await flip();
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(shown()).toContain('覆盖品种9');
+  });
+
+  it('按钮提示里的刷新节奏用实际的数；有人在看图表时说明会慢一些', () => {
+    const view = render(<Overview {...base} coverage={coverage({ scope: 'core', coreCycleMs: 640_000 })} />);
+    const hint = () => panel().getByRole('button').title;
+    expect(hint()).toBe('只轮询核心 9 个品种，约 11min 刷新一遍');
+    view.rerender(<Overview {...base} coverage={coverage({ coreCycleMs: 276_000, cycleMs: 1_860_000, charts: 2 })} />);
+    expect(hint()).toBe('覆盖全部 33 个品种，核心约 4.6min 一遍，长尾约 31min 一遍；现在有 2 个品种正被看图表，会慢一些');
   });
 });

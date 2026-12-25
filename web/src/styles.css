@@ -1476,6 +1476,11 @@ a {
   border-left: 1px solid var(--line);
 }
 
+.ov-cov .err {
+  max-width: 200px;
+  margin: 8px 0 0;
+}
+
 /* 分组汇总条 */
 .agg-list {
   padding: 6px 14px 12px;
@@ -1535,9 +1540,10 @@ a {
 }
 
 .agg-breadth {
-  font-size: 10.5px;
+  font-size: 11px;
   color: var(--fg-mute);
   text-align: right;
+  white-space: nowrap;
 }
 .agg-breadth i {
   font-style: normal;
@@ -1559,6 +1565,7 @@ a {
 
 .heat-cell {
   position: relative;
+  isolation: isolate;
   display: flex;
   flex-direction: column;
   gap: 1px;
@@ -1579,22 +1586,23 @@ a {
   z-index: 2;
 }
 
-.heat-cell.pending {
-  opacity: 0.5;
+/* 还没有数据、数据太旧，都用虚线框区分出来；字不调淡，照样读得清 */
+.heat-cell.pending,
+.heat-cell.stale {
+  border-style: dashed;
 }
 
-.heat-cell.stale::after {
+/* 旧数据再加一层斜纹，垫在文字下面 */
+.heat-cell.stale::before {
   content: '';
   position: absolute;
   inset: 0;
+  z-index: -1;
   background: repeating-linear-gradient(
     45deg,
-    transparent,
-    transparent 5px,
-    rgba(0, 0, 0, 0.16) 5px,
-    rgba(0, 0, 0, 0.16) 10px
+    transparent 0 5px,
+    color-mix(in srgb, var(--fg-mute) 16%, transparent) 5px 10px
   );
-  pointer-events: none;
 }
 
 .heat-name {
@@ -1608,22 +1616,35 @@ a {
 .heat-pct {
   font-size: 15px;
   font-weight: 680;
-  line-height: 1.15;
+  line-height: 1.25;
   letter-spacing: -0.02em;
+  white-space: nowrap;
 }
 
-.heat-price {
-  font-size: 10.5px;
-  color: var(--fg-mute);
+/* 格子底色和字同一个色系，字要往正文色靠一些，最深的格子上才读得清 */
+.heat-pct.up {
+  color: color-mix(in srgb, var(--up) 70%, var(--fg));
+}
+.heat-pct.down {
+  color: color-mix(in srgb, var(--down) 70%, var(--fg));
 }
 
+.heat-pct i {
+  margin-right: 3px;
+  font-size: 10px;
+  font-style: normal;
+  vertical-align: 1px;
+}
+
+.heat-price,
 .heat-age {
-  position: absolute;
-  right: 7px;
-  top: 7px;
-  font-size: 8.5px;
-  color: var(--fg-mute);
-  opacity: 0.55;
+  font-size: 11px;
+  color: var(--fg-dim);
+}
+
+.heat-cell.stale .heat-age {
+  color: var(--fg);
+  font-weight: 650;
 }
 
 /* ══════════════════════════════════════════════════════════════

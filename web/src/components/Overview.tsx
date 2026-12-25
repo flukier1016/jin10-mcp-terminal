@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import type { QuoteTick } from '../lib/useStream';
-import { setScope, type Coverage, type UniverseMeta } from '../lib/api';
-import { ago, fmtInterval, fmtPct, fmtPrice, sign } from '../lib/format';
+import { ApiError, setScope, type Coverage, type UniverseMeta } from '../lib/api';
+import { ago, fmtInterval, fmtPct, fmtPrice, sign, toNumber } from '../lib/format';
 
 interface Props {
   meta: UniverseMeta | null;
@@ -19,10 +19,11 @@ interface Cell {
   label: string;
   region: string;
   asset: string;
+  /** 还没有报价，或者今开缺失、涨跌算不出来时为 null。 */
   pct: number | null;
   price: string | null;
+  /** 0 表示还没有报价。 */
   at: number;
-  tick?: QuoteTick;
 }
 
 interface Group {
@@ -52,12 +53,56 @@ function heat(pct: number | null): { bg: string; border: string; cls: string } {
   };
 }
 
+/** 超过这么久没更新，就标成旧数据。 */
+const STALE_MS = 15 * 60_000;
+
+/** 一格热力：名称、涨跌幅、价格、更新时间各占一行，窄格子里也不会互相压住。 */
+function HeatCell({ cell, now, onPick }: { cell: Cell; now: number; onPick: (code: string) => void }) {
+  const { label, code, pct, at } = cell;
+  const h = heat(pct);
+  const stale = at > 0 && now - at > STALE_MS;
+  const change = pct === null ? '涨跌未知' : pct === 0 ? '平盘' : `${pct > 0 ? '涨' : '跌'} ${Math.abs(pct).toFixed(2)}%`;
+  // 读屏念的一整句。不到一分钟的不报秒数，否则每秒都在变，念不完
+  const spoken = at
+    ? [label, fmtPrice(cell.price), change, `${now - at < 60_000 ? '1分钟内' : ago(at, now)}更新`, stale && '数据较旧']
+    : [label, '等待数据'];
+
+  return (
+    <button
+      type="button"
+      className={`heat-cell${!at ? ' pending' : stale ? ' stale' : ''}`}
+      style={{ background: h.bg, borderColor: h.border }}
+      onClick={() => onPick(code)}
+      title={`${label} (${code})`}
+      aria-label={spoken.filter(Boolean).join('，')}
+    >
+      <span className="heat-name">{label}</span>
+      <span className={`heat-pct num ${h.cls}`}>
+        {h.cls !== 'flat' && <i>{h.cls === 'up' ? '▲' : '▼'}</i>}
+        {fmtPct(pct)}
+      </span>
+      {at > 0 && <span className="heat-price num">{fmtPrice(cell.price)}</span>}
+      <span className="heat-age num">{at ? ago(at, now) : '等待数据'}</span>
+    </button>
+  );
+}
+
+/** 覆盖范围按钮的提示：刷新多快照实际的数说，不写死。 */
+function scopeHint(cov: Coverage): string {
+  const core = fmtInterval(cov.coreCycleMs);
+  const pace =
+    cov.scope === 'core'
+      ? `只轮询核心 ${cov.coreCodes} 个品种，约 ${core} 刷新一遍`
+      : `覆盖全部 ${cov.codes} 个品种，核心约 ${core} 一遍，长尾约 ${fmtInterval(cov.cycleMs)} 一遍`;
+  return cov.charts ? `${pace}；现在有 ${cov.charts} 个品种正被看图表，会慢一些` : pace;
+}
+
 /** 中心发散条：正负从中线向两侧生长。 */
 function DivergingBar({ value, max }: { value: number | null; max: number }) {
   const w = value !== null && max > 0 ? Math.min(50, (Math.abs(value) / max) * 50) : 0;
   const up = value !== null && value >= 0;
   return (
-    <div className="dbar">
+    <div className="dbar" aria-hidden="true">
       <div className="dbar-axis" />
       {value !== null && (
         <div
@@ -73,6 +118,7 @@ export function Overview({ meta, coverage, quotes, now, onPick }: Props) {
   const [groupBy, setGroupBy] = useState<GroupBy>('region');
   const [switched, setSwitched] = useState<Coverage | null>(null);
   const [switching, setSwitching] = useState(false);
+  const [scopeError, setScopeError] = useState<string | null>(null);
 
   // 刚切换完先用接口的答复，下一次推送一到就以推送为准
   useEffect(() => setSwitched(null), [coverage]);
@@ -81,29 +127,28 @@ export function Overview({ meta, coverage, quotes, now, onPick }: Props) {
   const flipScope = async () => {
     if (!cov || switching) return;
     setSwitching(true);
+    setScopeError(null);
     try {
       setSwitched(await setScope(cov.scope === 'core' ? 'full' : 'core'));
-    } catch {
-      /* 保持原状 */
+    } catch (e) {
+      setScopeError(e instanceof ApiError ? e.message : '请稍后再试');
     } finally {
       setSwitching(false);
     }
   };
 
-  const { groups, movers, breadth, maxAbsAvg, coveredAll, totalAll } = useMemo(() => {
+  const { groups, movers, breadth, maxAbsAvg, knownAll, coveredAll, totalAll } = useMemo(() => {
     const instruments = meta?.instruments ?? [];
     const cells: Cell[] = instruments.map((i) => {
       const tick = quotes.get(i.code);
-      const pct = tick ? Number(tick.quote.ups_percent) : null;
       return {
         code: i.code,
         label: tick?.quote.name || i.label,
         region: i.region,
         asset: i.asset,
-        pct: pct !== null && Number.isFinite(pct) ? pct : null,
-        price: tick ? tick.quote.close : null,
+        pct: toNumber(tick?.quote.ups_percent),
+        price: tick?.quote.close ?? null,
         at: tick?.at ?? 0,
-        ...(tick ? { tick } : {}),
       };
     });
 
@@ -126,7 +171,7 @@ export function Overview({ meta, coverage, quotes, now, onPick }: Props) {
         avg,
         up: known.filter((c) => (c.pct ?? 0) > 0).length,
         down: known.filter((c) => (c.pct ?? 0) < 0).length,
-        covered: known.length,
+        covered: list.filter((c) => c.at > 0).length,
       };
     });
     gs.sort((a, b) => (b.avg ?? -Infinity) - (a.avg ?? -Infinity) || 0);
@@ -150,13 +195,14 @@ export function Overview({ meta, coverage, quotes, now, onPick }: Props) {
         flat: known.filter((c) => (c.pct ?? 0) === 0).length,
       },
       maxAbsAvg: Math.max(0.1, ...gs.map((g) => Math.abs(g.avg ?? 0))),
-      coveredAll: known.length,
+      knownAll: known.length,
+      coveredAll: cells.filter((c) => c.at > 0).length,
       totalAll: cells.length,
     };
   }, [meta, quotes, groupBy]);
 
   const breadthTotal = Math.max(1, breadth.up + breadth.down + breadth.flat);
-  const bullPct = coveredAll ? (breadth.up / breadthTotal) * 100 : null;
+  const bullPct = knownAll ? (breadth.up / breadthTotal) * 100 : null;
 
   return (
     <div className="ov">
@@ -199,7 +245,7 @@ export function Overview({ meta, coverage, quotes, now, onPick }: Props) {
                 <span className="num up">{fmtPct(c.pct)}</span>
               </button>
             ))}
-            {!movers.top.length && <span className="mover-none">{coveredAll ? '无上涨品种' : '等待行情数据'}</span>}
+            {!movers.top.length && <span className="mover-none">{knownAll ? '无上涨品种' : '等待行情数据'}</span>}
           </div>
           <div className="mover-col">
             <label>领跌</label>
@@ -209,7 +255,7 @@ export function Overview({ meta, coverage, quotes, now, onPick }: Props) {
                 <span className="num down">{fmtPct(c.pct)}</span>
               </button>
             ))}
-            {!movers.bottom.length && <span className="mover-none">{coveredAll ? '无下跌品种' : '等待行情数据'}</span>}
+            {!movers.bottom.length && <span className="mover-none">{knownAll ? '无下跌品种' : '等待行情数据'}</span>}
           </div>
         </div>
 
@@ -236,14 +282,15 @@ export function Overview({ meta, coverage, quotes, now, onPick }: Props) {
                 className={`chip${cov.scope === 'core' ? ' on' : ''}`}
                 onClick={flipScope}
                 disabled={switching}
-                title={
-                  cov.scope === 'core'
-                    ? `只轮询核心 ${cov.coreCodes} 个品种，每个约 5 分钟刷新 —— 这是 24/7 额度下的理论上限`
-                    : `覆盖全部 ${cov.codes} 个品种，核心更快、长尾更慢`
-                }
+                title={scopeHint(cov)}
               >
                 {switching ? '切换中…' : cov.scope === 'core' ? `核心 ${cov.coreCodes} 品种` : `全部 ${cov.codes} 品种`}
               </button>
+              {scopeError && (
+                <div className="err" role="alert">
+                  没有切换成功：{scopeError}
+                </div>
+              )}
             </div>
           </div>
         )}
@@ -253,13 +300,18 @@ export function Overview({ meta, coverage, quotes, now, onPick }: Props) {
       <section className="panel">
         <div className="panel-head">
           <span className="panel-title">{groupBy === 'region' ? '按地区汇总' : '按品种汇总'}</span>
-          <div className="tabs" style={{ marginLeft: 8 }}>
-            <button className={`tab${groupBy === 'region' ? ' on' : ''}`} onClick={() => setGroupBy('region')}>
-              地区
-            </button>
-            <button className={`tab${groupBy === 'asset' ? ' on' : ''}`} onClick={() => setGroupBy('asset')}>
-              品种
-            </button>
+          <div className="tabs" style={{ marginLeft: 8 }} role="group" aria-label="汇总方式">
+            {(['region', 'asset'] as const).map((by) => (
+              <button
+                key={by}
+                type="button"
+                className={`tab${groupBy === by ? ' on' : ''}`}
+                aria-pressed={groupBy === by}
+                onClick={() => setGroupBy(by)}
+              >
+                {by === 'region' ? '地区' : '品种'}
+              </button>
+            ))}
           </div>
           <span className="panel-sub">平均涨跌幅</span>
         </div>
@@ -269,8 +321,8 @@ export function Overview({ meta, coverage, quotes, now, onPick }: Props) {
               <span className="agg-label">{g.label}</span>
               <DivergingBar value={g.avg} max={maxAbsAvg} />
               <span className={`num agg-val ${sign(g.avg)}`}>{fmtPct(g.avg)}</span>
-              <span className="agg-breadth num">
-                <i className="up">{g.up}</i>/<i className="down">{g.down}</i>
+              <span className="agg-breadth num" role="img" aria-label={`${g.up} 涨 ${g.down} 跌`}>
+                <i className="up">▲{g.up}</i> <i className="down">▼{g.down}</i>
               </span>
             </div>
           ))}
@@ -289,24 +341,9 @@ export function Overview({ meta, coverage, quotes, now, onPick }: Props) {
               <span className="panel-sub">{g.covered}/{g.cells.length}</span>
             </div>
             <div className="heat-grid">
-              {g.cells.map((c) => {
-                const h = heat(c.pct);
-                const stale = c.at > 0 && now - c.at > 15 * 60_000;
-                return (
-                  <button
-                    key={c.code}
-                    className={`heat-cell${c.pct === null ? ' pending' : ''}${stale ? ' stale' : ''}`}
-                    style={{ background: h.bg, borderColor: h.border }}
-                    onClick={() => onPick(c.code)}
-                    title={`${c.label} (${c.code})${c.at ? ` · ${ago(c.at, now)}` : ''}`}
-                  >
-                    <span className="heat-name">{c.label}</span>
-                    <span className={`heat-pct num ${h.cls}`}>{c.pct === null ? '—' : fmtPct(c.pct)}</span>
-                    <span className="heat-price num">{c.price ? fmtPrice(c.price) : ''}</span>
-                    {c.at > 0 && <span className="heat-age num">{ago(c.at, now)}</span>}
-                  </button>
-                );
-              })}
+              {g.cells.map((c) => (
+                <HeatCell key={c.code} cell={c} now={now} onPick={onPick} />
+              ))}
             </div>
           </section>
         ))}

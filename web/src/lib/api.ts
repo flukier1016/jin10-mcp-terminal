@@ -96,6 +96,8 @@ export interface Coverage {
   quoteIntervalMs: number;
   klineIntervalMs: number;
   dailyCalls: number;
+  /** 正在被人看图表的品种数。K 线要占额度，看的人多，总览就刷新得慢一些；旧版服务端没有。 */
+  charts?: number;
 }
 
 export interface UniverseMeta {
