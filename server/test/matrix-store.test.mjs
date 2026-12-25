@@ -183,6 +183,33 @@ test('重建索引：重新抽标签，并清掉旧版本留下的重复索引',
   assert.equal(matrix.search({ query: '降息预期升温' }).total, 0, '重建之后还能定位到要换掉的那一行');
 });
 
+test('旧库里存的结论就是全文：没重建索引、只读打开，给出去的也最多一半', (t) => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'jin10-old-')), 'matrix.sqlite');
+  t.after(() => fs.rmSync(path.dirname(file), { recursive: true, force: true }));
+  const short = '央行连续十八个月增持黄金。实际利率见顶回落。我们维持超配评级。目标价上调至每盎司四千五百美元。';
+  const long = `## 结论\n维持超配评级，央行购金仍是主线，回调就是买点。\n\n## 背景\n${'背景介绍。'.repeat(300)}`;
+  const writer = new ResearchMatrix(file);
+  for (const [id, content] of [['1', short], ['2', `**${short}**\n![图](https://img.example.com/${'a'.repeat(150)}.png)`], ['3', long]]) {
+    writer.upsertWisburgItem('report:ib', { id, title: `第${id}篇`, time: '' });
+    writer.upsertDetail(`report:ib:${id}`, { id, title: `第${id}篇`, time: '', content, fields: {} });
+  }
+  writer.close();
+  const raw = new Database(file);
+  raw.prepare(`UPDATE matrix_documents SET conclusion = ? WHERE external_id != '3'`).run(short);
+  raw.close();
+
+  const matrix = new ResearchMatrix(file, { readOnly: true });
+  t.after(() => matrix.close());
+  const listed = new Map(matrix.search().items.map((i) => [i.externalId, i]));
+  assert.equal('content' in JSON.parse(JSON.stringify(listed.get('1'))), false, '列表里不带正文');
+  for (const id of ['1', '2']) {
+    for (const { conclusion } of [listed.get(id), matrix.getDocument(`report:ib:${id}`)]) {
+      assert.ok(conclusion.length > 0 && conclusion.length <= short.length / 2 + 1, `${id}：${conclusion}`);
+    }
+  }
+  assert.equal(listed.get('3').conclusion, '维持超配评级，央行购金仍是主线，回调就是买点。');
+});
+
 test('记下的索引行号过期了，也不会误删别的文档的索引', (t) => {
   const matrix = library(t);
   matrix.db.exec("UPDATE matrix_documents SET fts_rowid = (SELECT fts_rowid FROM matrix_documents WHERE external_id = '2') WHERE external_id = '1'");

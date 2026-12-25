@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
 import type { WisburgDetail, WisburgItem } from '../mcp/wisburg.js';
-import { analyzeResearch, type MatrixTag } from './extract.js';
+import { analyzeResearch, extractConclusion, type MatrixTag } from './extract.js';
 
 export type MatrixKind = 'report' | 'article' | 'feed' | 'daily' | 'image';
 
@@ -568,15 +568,19 @@ export class ResearchMatrix {
       .prepare(
         `SELECT d.doc_key, d.kind, d.category, d.external_id, d.title, d.published_at,
                 d.summary, d.conclusion, d.image, d.url, d.detail_status, d.char_count,
-                d.fetched_at, d.updated_at
+                d.fetched_at, d.updated_at,
+                CASE WHEN LENGTH(d.conclusion) * ${RECHECK_RATIO} > d.char_count THEN d.content ELSE '' END AS content
          FROM ${from}
          ${where}
          ORDER BY d.published_at DESC, d.doc_key DESC
          LIMIT ? OFFSET ?`,
       )
-      .all(...params, limit, offset) as Array<Omit<DocumentRow, 'content' | 'fields_json' | 'error'>>;
+      .all(...params, limit, offset) as Array<Omit<DocumentRow, 'fields_json' | 'error'>>;
 
-    const items = rows.map((row) => ({ ...camelDocument(row), tags: this.tagsFor(row.doc_key) }));
+    const items = rows.map(({ content, ...row }) => ({
+      ...camelDocument({ ...row, conclusion: currentConclusion({ ...row, content }) }),
+      tags: this.tagsFor(row.doc_key),
+    }));
     return { items, total };
   }
 
@@ -585,7 +589,7 @@ export class ResearchMatrix {
       | DocumentRow
       | undefined;
     if (!row) return null;
-    const document = camelDocument(row);
+    const document = camelDocument({ ...row, conclusion: currentConclusion(row) });
     if (!includeContent) delete document.content;
     return { ...document, fields: safeJson(row.fields_json), tags: this.tagsFor(docKey) };
   }
@@ -862,6 +866,14 @@ export function sourceDescriptor(
   if (source === 'image') return { docKey: `image:${hashKey(externalId)}`, kind: 'image', category: 'image' };
   throw new Error(`未知矩阵来源 ${source}`);
 }
+
+/**
+ * 给人看的结论。旧规则抽出来的可能就是全文，而缓存专用的库只读，没重建过索引就一直留着旧的，
+ * 所以读的时候按现在的规则重抽一遍。正文有结论二十倍长的，不可能是全文，就不费这个事了。
+ */
+const RECHECK_RATIO = 20;
+const currentConclusion = ({ summary, conclusion, content }: Pick<DocumentRow, 'summary' | 'conclusion' | 'content'>): string =>
+  content && conclusion.length * RECHECK_RATIO > content.length ? extractConclusion(summary, content) : conclusion;
 
 function camelDocument(row: Partial<DocumentRow> & { doc_key: string }): Record<string, unknown> {
   return {
