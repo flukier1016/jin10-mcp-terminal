@@ -168,6 +168,11 @@ test('上游说用完了：先停五分钟再探，之后越隔越久，最长�
 
   for (let i = 0; i < 4; i++) ledger.markExhausted('get_quote'); // 四路同时在调，一起被拒
   restsFor(5); // 只算一次；中间通过过，从头算起
+
+  ledger.markExhausted('get_quote'); // 第二次，要停十分钟
+  t.mock.timers.setTime(beijing(34));
+  ledger.markExhausted('get_quote');
+  restsFor(5); // 到了第二天也从头算
 });
 
 test('间隔随用量平滑变长：不会用到某一次就从几分钟一下子变成几小时', (t) => {
@@ -286,6 +291,7 @@ test('重启后接着当天的计数和封停时间', (t) => {
   t.mock.timers.tick(3 * MIN);
   const second = new QuotaLedger(100, 0.1, 24, file, 0.3);
   assert.equal(second.used('get_kline'), 27);
+  assert.equal(second.suggestIntervalMs('get_kline', FASTEST), first.suggestIntervalMs('get_kline', FASTEST), '用了多少是知道的，节奏不变');
   assert.equal(second.canSpend('get_quote'), false);
   t.mock.timers.tick(2 * MIN);
   assert.equal(second.canSpend('get_quote'), true);
