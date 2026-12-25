@@ -299,6 +299,55 @@ test('同一个库同时只许一个同步；对方太久没动静就接手，�
   assert.equal(matrix.heartbeat(other), false);
 });
 
+test('不等了：只收自己这一次的尾，别的进程正在跑的不受影响', async (t) => {
+  const matrix = new ResearchMatrix(':memory:');
+  t.after(() => matrix.close());
+  t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-07-03T00:00:00+08:00') });
+  const job = () => {
+    let asked;
+    const waiting = new Promise((resolve) => { asked = resolve; });
+    const sync = new WisburgMatrixSync({ listReports: () => { asked(); return new Promise(() => undefined); } }, new QuotaLedger(100, 0, 24), matrix);
+    void sync.run({ ...LIMITS, sources: ['report:ib'] });
+    return { sync, waiting };
+  };
+  const status = (id) => matrix.db.prepare('SELECT status FROM matrix_runs WHERE id = ?').pluck().get(id);
+  const mine = job();
+  await mine.waiting;
+  t.mock.timers.tick(120_000); // 电脑睡过一觉，别的进程接手了
+  const other = job();
+  await other.waiting;
+  mine.sync.abandon();
+  assert.equal(matrix.heartbeat(2), true, '接手的那个还在跑');
+  other.sync.abandon();
+  assert.deepEqual([status(1), status(2)], ['interrupted', 'interrupted']);
+  matrix.finishRun(matrix.startRun({}), 'complete', {});
+  other.sync.abandon();
+});
+
+test('同步在跑时不许重建索引；库被别的程序占着时马上说一声，不把整个进程停在那里等', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'matrix-busy-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'matrix.sqlite');
+  const matrix = new ResearchMatrix(file);
+  t.after(() => matrix.close());
+  matrix.upsertWisburgItem('feed', { id: '1', title: '第一篇', time: '' });
+  const id = matrix.startRun({});
+  assert.throws(() => matrix.reindex(), (error) => error instanceof SyncBusyError && /同步正在写/.test(error.message));
+  matrix.finishRun(id, 'complete', {});
+  assert.equal(matrix.reindex(), 1);
+
+  const other = new Database(file);
+  t.after(() => other.close());
+  other.exec('BEGIN IMMEDIATE');
+  const start = performance.now();
+  assert.throws(() => matrix.startRun({}), (error) => error instanceof SyncBusyError && /占着/.test(error.message));
+  assert.ok(performance.now() - start < 1_000);
+  assert.equal(matrix.db.pragma('busy_timeout', { simple: true }), 5_000, '平时写库照样会等一等');
+  const waiting = new WisburgMatrixSync(archive(1), new QuotaLedger(100, 0, 24), matrix).run({ ...LIMITS, sources: ['report:ib'], patienceMs: 30_000 });
+  setTimeout(() => other.exec('COMMIT'), 50);
+  assert.equal((await waiting).listedItems, 1);
+});
+
 test('翻到智堡允许的最深一页算完成；同一个游标反复出现也会停', async (t) => {
   const deep = archive(100);
   deep.breakOn((_n, page) => (page === 4 ? new McpToolError('list', '分页游标超出限制') : null));

@@ -234,6 +234,8 @@ export class ResearchMatrix {
   reindex(): number {
     return this.db
       .transaction(() => {
+        // 重建要占着写锁几十秒，正在跑的同步等不到锁就会整轮失败
+        if (this.isSyncing()) throw new SyncBusyError('有一个同步正在写这个库，等它结束再重建索引');
         this.db.exec(`DROP TABLE matrix_fts; ${CREATE_FTS} UPDATE matrix_documents SET fts_rowid = NULL;`);
         const keys = this.db.prepare('SELECT doc_key FROM matrix_documents ORDER BY rowid').pluck().all() as string[];
         const read = this.db.prepare('SELECT title, summary, content FROM matrix_documents WHERE doc_key = ?');
@@ -396,23 +398,34 @@ export class ResearchMatrix {
 
   /** 登记一次同步。同一个库同时只许跑一个：两边各翻各的会互相覆盖检查点，中间的新内容就漏了。 */
   startRun(options: Record<string, unknown>): number {
-    return this.db
-      .transaction(() => {
-        const now = Date.now();
-        const other = this.db
-          .prepare(`SELECT 1 FROM matrix_runs WHERE status = 'running' AND heartbeat_at > ?`)
-          .get(now - LEASE_MS);
-        if (other) throw new SyncBusyError('已经有一个同步在写这个库；如果它刚被强行结束，请过两分钟再试');
-        this.interruptRuns();
-        const result = this.db
-          .prepare(
-            `INSERT INTO matrix_runs (started_at, heartbeat_at, status, options_json)
-             VALUES (?, ?, 'running', ?)`,
-          )
-          .run(now, now, JSON.stringify(options));
-        return Number(result.lastInsertRowid);
-      })
-      .immediate();
+    const begin = this.db.transaction(() => {
+      if (this.isSyncing()) throw new SyncBusyError('已经有一个同步在写这个库；如果它刚被强行结束，请过两分钟再试');
+      const now = Date.now();
+      // 被强行结束的同步不会自己收尾，记录会永远停在“进行中”
+      this.db.prepare(`UPDATE matrix_runs SET status = 'interrupted' WHERE status = 'running'`).run();
+      const result = this.db
+        .prepare(
+          `INSERT INTO matrix_runs (started_at, heartbeat_at, status, options_json)
+           VALUES (?, ?, 'running', ?)`,
+        )
+        .run(now, now, JSON.stringify(options));
+      return Number(result.lastInsertRowid);
+    });
+    // 库被占着时要不要等由调用方决定。在这里等的话，整个进程都停着，行情也不走了
+    this.db.pragma('busy_timeout = 0');
+    try {
+      return begin.immediate();
+    } catch (error) {
+      if ((error as { code?: string }).code !== 'SQLITE_BUSY') throw error;
+      throw new SyncBusyError('这个库正被别的程序占着，可能在重建索引，请等它结束再试');
+    } finally {
+      this.db.pragma('busy_timeout = 5000');
+    }
+  }
+
+  private isSyncing(): boolean {
+    const alive = `SELECT 1 FROM matrix_runs WHERE status = 'running' AND heartbeat_at > ?`;
+    return this.db.prepare(alive).get(Date.now() - LEASE_MS) !== undefined;
   }
 
   /** 报一次平安。返回 false 说明太久没动静（比如电脑睡着了），已经被别的同步接手，该停下来了。 */
@@ -424,14 +437,9 @@ export class ResearchMatrix {
     );
   }
 
-  /** 被强行结束的同步不会自己收尾，记录会永远停在“进行中”。 */
-  interruptRuns(): void {
-    this.db.prepare(`UPDATE matrix_runs SET status = 'interrupted' WHERE status = 'running'`).run();
-  }
-
   finishRun(
     id: number,
-    status: 'complete' | 'partial' | 'failed',
+    status: 'complete' | 'partial' | 'failed' | 'interrupted',
     result: Record<string, unknown>,
     error: string | null = null,
   ): void {

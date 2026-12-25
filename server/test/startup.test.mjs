@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 
 import { ResearchMatrix } from '../dist/matrix/store.js';
 import { envelope, startFakeMcp } from '../test-support/fake-mcp.mjs';
-import { openStream } from '../test-support/http.mjs';
+import { openStream, until } from '../test-support/http.mjs';
 
 const dist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../dist');
 
@@ -189,6 +189,13 @@ test('矩阵命令行：只读时不许改库；没开实时连接时说清楚�
     return [await proc.exit, proc.output];
   };
   const readOnly = { MATRIX_READ_ONLY: 'true' };
+  const wrong = [[['--sources='], /要写明同步哪几个来源/], [['--page-size='], /不小于 1 的数/], [['--concurrency=0'], /不小于 1 的数/], [['--max-pages='], /不小于 0 的数/], [['--stats', '--reset-lists'], /不能和 --reset-lists 一起用/]];
+  for (const [i, [code, output]] of (await Promise.all(wrong.map(([args]) => cli(args)))).entries()) {
+    assert.equal(code, 1, output);
+    assert.match(output, wrong[i][1]);
+  }
+  assert.deepEqual(await cli(['--reindex']), [0, '重建索引完成：0 篇文档\n'], '只重建索引，不接着去同步');
+
   const [stats, reindex, refused, offline, typo, unreachable] = await Promise.all([
     cli(['--stats'], readOnly),
     cli(['--reindex', '--stats'], readOnly),
@@ -204,4 +211,20 @@ test('矩阵命令行：只读时不许改库；没开实时连接时说清楚�
     assert.match(output, reason);
     assert.doesNotMatch(output, /\n\s+at /, '不甩一屏堆栈');
   }
+});
+
+test('矩阵同步按一次 Ctrl-C 等手上的请求做完，按第二次立刻退出，并记下是被中断的', { skip: process.platform === 'win32' && 'Windows 上发不出这个信号' }, async (t) => {
+  const dir = temp(t);
+  const file = path.join(dir, 'matrix.sqlite');
+  const wisburg = await startFakeMcp({ answer: ({ method }) => (method === 'tools/call' ? 'hang' : undefined) });
+  t.after(() => wisburg.close());
+  const sync = run(t, 'matrix/cli.js', ['--sources=feed'], { STATE_DIR: dir, MATRIX_DB_PATH: file, WISBURG_LIVE_ENABLED: 'true', WISBURG_TOKEN: 'test-token', WISBURG_MCP_URL: wisburg.url });
+  await until(() => wisburg.count('tools/call') === 1, 10_000);
+  sync.child.kill('SIGINT');
+  await sync.says(/再按一次立即退出/);
+  sync.child.kill('SIGINT');
+  assert.equal(await sync.exit, 130);
+  const matrix = new ResearchMatrix(file);
+  assert.equal(matrix.stats().lastRun.status, 'interrupted');
+  matrix.close();
 });

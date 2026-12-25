@@ -16,7 +16,7 @@ async function main(): Promise<void> {
   try {
     if (args.reindex) console.log(`重建索引完成：${matrix.reindex()} 篇文档`);
     if (args.stats) console.log(JSON.stringify(matrix.stats(), null, 2));
-    else await sync(matrix, args);
+    if (!args.reindex && !args.stats) await sync(matrix, args);
   } finally {
     matrix.close();
   }
@@ -25,19 +25,6 @@ async function main(): Promise<void> {
 async function sync(matrix: ResearchMatrix, args: CliArgs): Promise<void> {
   if (!wisburgEnabled()) {
     throw new Error('智堡实时连接已关闭；只有 WISBURG_LIVE_ENABLED=true 且 token 有效时才能同步研究矩阵');
-  }
-
-  let stopping = false;
-  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-    process.on(signal, () => {
-      // 按第二次就是真的不想等了；检查点每页都存，最多丢掉在途的这一次
-      if (stopping) {
-        matrix.interruptRuns();
-        process.exit(130);
-      }
-      stopping = true;
-      console.log(`\n收到 ${signal}：完成当前请求后保存检查点…（再按一次立即退出）`);
-    });
   }
 
   const mcp = new McpClient({
@@ -53,11 +40,28 @@ async function sync(matrix: ResearchMatrix, args: CliArgs): Promise<void> {
     config.quota.sustainHours,
     path.join(config.stateDir, 'wisburg-quota.json'),
   );
+  const job = new WisburgMatrixSync(new WisburgService(mcp, ledger), ledger, matrix);
+
+  let stopping = false;
+  for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+    process.on(signal, () => {
+      // 按第二次就是真的不想等了；检查点每页都存，最多丢掉在途的这一次
+      if (stopping) {
+        try {
+          job.abandon();
+        } finally {
+          process.exit(130);
+        }
+      }
+      stopping = true;
+      console.log(`\n收到 ${signal}：完成当前请求后保存检查点…（再按一次立即退出）`);
+    });
+  }
 
   try {
     const tools = await mcp.listTools();
     console.log(`智堡连接成功：${tools.length} 个工具；数据库 ${config.matrix.dbPath}`);
-    const result = await new WisburgMatrixSync(new WisburgService(mcp, ledger), ledger, matrix).run({
+    const result = await job.run({
       pageSize: args.pageSize ?? config.matrix.pageSize,
       maxPagesPerSource: args.maxPages ?? config.matrix.maxPagesPerSource,
       maxTotalDetails: args.totalDetails ?? config.matrix.maxTotalDetails,
@@ -65,7 +69,8 @@ async function sync(matrix: ResearchMatrix, args: CliArgs): Promise<void> {
       maxArticleDetails: args.articleDetails ?? config.matrix.maxArticleDetails,
       concurrency: args.concurrency ?? config.matrix.concurrency,
       forceLists: args.resetLists,
-      ...(args.sources.length ? { sources: args.sources } : {}),
+      ...(args.sources ? { sources: args.sources } : {}),
+      patienceMs: 5_000,
       shouldStop: () => stopping,
       onProgress: logProgress,
     });
@@ -88,38 +93,49 @@ interface CliArgs {
   reportDetails?: number;
   articleDetails?: number;
   concurrency?: number;
-  sources: string[];
+  sources?: string[];
 }
 
 function parseArgs(values: string[]): CliArgs {
-  const out: CliArgs = { stats: false, reindex: false, resetLists: false, sources: [] };
+  const out: CliArgs = { stats: false, reindex: false, resetLists: false };
+  let syncOnly = '';
   for (const arg of values) {
     if (arg === '--stats') out.stats = true;
     else if (arg === '--reindex') out.reindex = true;
-    else if (arg === '--reset-lists') out.resetLists = true;
-    else if (arg.startsWith('--page-size=')) out.pageSize = numberArg(arg);
-    else if (arg.startsWith('--max-pages=')) out.maxPages = numberArg(arg);
-    else if (arg.startsWith('--detail-calls=')) out.totalDetails = numberArg(arg);
-    else if (arg.startsWith('--report-details=')) out.reportDetails = numberArg(arg);
-    else if (arg.startsWith('--article-details=')) out.articleDetails = numberArg(arg);
-    else if (arg.startsWith('--concurrency=')) out.concurrency = numberArg(arg);
-    else if (arg.startsWith('--sources=')) {
-      out.sources = arg
-        .slice(arg.indexOf('=') + 1)
-        .split(',')
-        .map((value) => value.trim())
-        .filter(Boolean);
-    } else {
-      throw new Error(`未知参数 ${arg}`);
+    else {
+      syncOnly = arg;
+      if (arg === '--reset-lists') out.resetLists = true;
+      else if (arg.startsWith('--page-size=')) out.pageSize = numberArg(arg, 1);
+      else if (arg.startsWith('--max-pages=')) out.maxPages = numberArg(arg);
+      else if (arg.startsWith('--detail-calls=')) out.totalDetails = numberArg(arg);
+      else if (arg.startsWith('--report-details=')) out.reportDetails = numberArg(arg);
+      else if (arg.startsWith('--article-details=')) out.articleDetails = numberArg(arg);
+      else if (arg.startsWith('--concurrency=')) out.concurrency = numberArg(arg, 1);
+      else if (arg.startsWith('--sources=')) out.sources = listArg(arg);
+      else throw new Error(`未知参数 ${arg}`);
     }
+  }
+  // 一声不吭地忽略掉，会让人以为已经重新翻过了
+  if (syncOnly && (out.stats || out.reindex)) {
+    throw new Error(`--stats 和 --reindex 不会同步，不能和 ${syncOnly} 一起用；请分两次运行`);
   }
   return out;
 }
 
-function numberArg(arg: string): number {
-  const value = Number(arg.slice(arg.indexOf('=') + 1));
-  if (!Number.isFinite(value) || value < 0) throw new Error(`参数必须是非负数：${arg}`);
+const valueOf = (arg: string): string => arg.slice(arg.indexOf('=') + 1).trim();
+
+function numberArg(arg: string, min = 0): number {
+  const text = valueOf(arg);
+  const value = Number(text);
+  // 空着的会被 Number 当成 0
+  if (!text || !Number.isFinite(value) || value < min) throw new Error(`参数要写一个不小于 ${min} 的数：${arg}`);
   return Math.trunc(value);
+}
+
+function listArg(arg: string): string[] {
+  const values = valueOf(arg).split(',').map((value) => value.trim()).filter(Boolean);
+  if (!values.length) throw new Error(`要写明同步哪几个来源，不写 --sources 就是全部：${arg}`);
+  return values;
 }
 
 function logProgress(event: MatrixSyncProgress): void {

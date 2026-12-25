@@ -98,11 +98,18 @@ interface SourceSpec {
 
 /** 按游标续跑的智堡批量同步器；所有远端调用都先经过 QuotaLedger。 */
 export class WisburgMatrixSync {
+  private runId: number | null = null;
+
   constructor(
     private readonly wisburg: WisburgService,
     private readonly ledger: QuotaLedger,
     private readonly matrix: ResearchMatrix,
   ) {}
+
+  /** 不等手上的请求了，马上收尾。只动自己这一次的记录，别的进程可能也在写这个库。 */
+  abandon(): void {
+    if (this.runId !== null) this.matrix.finishRun(this.runId, 'interrupted', {});
+  }
 
   async run(options: MatrixSyncOptions): Promise<MatrixSyncResult> {
     const normalized = normalizeOptions(options);
@@ -120,6 +127,7 @@ export class WisburgMatrixSync {
       forceLists: Boolean(normalized.forceLists),
       sources: normalized.sources ?? null,
     });
+    this.runId = runId;
     let taken = false;
     const heartbeat = setInterval(() => {
       try {
@@ -243,6 +251,7 @@ export class WisburgMatrixSync {
       this.matrix.finishRun(runId, 'failed', result, message);
       throw error;
     } finally {
+      this.runId = null;
       clearInterval(heartbeat);
     }
   }
