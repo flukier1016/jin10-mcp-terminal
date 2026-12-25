@@ -248,6 +248,16 @@ test('tools/call 超时不重放：上游多半已经计数，再发一次就是
   assert.equal(resent, 0);
 });
 
+test('握手一直没有答复：等一个超时就报错，不让人干等三轮；上游好了照常用', async (t) => {
+  let hang = true;
+  const { fake, mcp } = await setup(t, { answer: (rpc) => (hang && rpc.method === 'initialize' ? 'hang' : undefined) }, { requestTimeoutMs: 60 });
+  const calls = [mcp.callTool('get_quote'), mcp.listTools()];
+  for (const { reason } of await Promise.allSettled(calls)) assert.equal(reason.kind, 'timeout');
+  assert.equal(fake.count('initialize'), 1);
+  hang = false;
+  assert.equal((await mcp.listTools()).length, 1);
+});
+
 test('不计额度的请求超时可以重试', async (t) => {
   const { fake, mcp } = await setup(
     t,

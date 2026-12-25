@@ -504,7 +504,9 @@ export class McpClient extends EventEmitter {
         const mayHaveCounted =
           billable && session !== null && !(err instanceof McpTransportError && err.kind === 'unreachable');
         const limit = mayHaveCounted ? Math.min(1, this.opts.maxRetries) : this.opts.maxRetries;
-        if (retries >= limit || !isRetryable(err, mayHaveCounted)) {
+        // 连握手都收下不答，再等两轮多半一样：早点报错，访客不用干等一分钟，页面也能早点说断了
+        const hung = !session && err instanceof McpTransportError && err.kind === 'timeout';
+        if (hung || retries >= limit || !isRetryable(err, mayHaveCounted)) {
           if (billable && !mayHaveCounted) options.onUnsent?.();
           this.emit('status', 'down');
           throw err;

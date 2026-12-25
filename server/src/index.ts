@@ -146,13 +146,23 @@ function connect(tag: string, source: { url: string; token: string; protocolVers
     clientName: 'jin10-mcp-terminal',
     clientVersion: '1.0.0',
   });
-  client.on('status', (s: string) => log(`${tag} MCP 状态: ${s}`));
+  client.on('status', changesOf(`${tag} MCP 状态`));
   client.on('reconnect', (why: string) => log(`${tag} MCP 会话重建: ${why}`));
-  client.on('notifyStream', (s: string) => log(`${tag} MCP 推送流: ${s}`));
+  client.on('notifyStream', changesOf(`${tag} MCP 推送流`));
   client.on('ready', (info: { serverInfo?: { name?: string; version?: string } | null }) => {
     log(`${tag} MCP 就绪: ${info.serverInfo?.name ?? 'unknown'} v${info.serverInfo?.version ?? '?'}`);
   });
   return client;
+}
+
+/** 只记变化。每次重试都记“连接中”“断开”的话，上游断一整天要写几千行，真正要看的就埋掉了。 */
+function changesOf(what: string): (state: string) => void {
+  let last = 'connecting';
+  return (state) => {
+    if (state === 'connecting' || state === last) return;
+    last = state;
+    log(`${what}: ${state}`);
+  };
 }
 
 /** 核对一遍工具清单。连不上只记日志：页面照常打开，各条通道自己会一直重试。 */
