@@ -196,7 +196,7 @@ export class QuotaLedger {
     this.roll();
     const list: ToolQuota[] = tools.map(({ tool, intervalMs }) => {
       // 上游说用完了就按用完显示，哪怕本地只数到一半（同一个 token 可能还有别处在用）；
-      // 直到探通为止，免得每小时探一次时先跳回“还有剩”、被拒后又归零
+      // 直到探通为止，免得每次试探时先跳回“还有剩”、被拒后又归零
       const spent = this.blocked.has(tool);
       return {
         tool,

@@ -33,7 +33,7 @@
 | **手动查询单独限量** | 翻历史 K 线、打开图表、加载更早的快讯这类点击才会额外花额度；它们只能动用剩余额度的三成，单个访客一天最多用掉其中三分之一，再怎么点常驻刷新也不会停 |
 | **额度铺满调度** | `86400s ÷ (1500 × 0.9) = 64 秒/次`，把日额度摊平到 24 小时 |
 | **双通道并行** | `get_quote` 与 `get_kline` 各有 1500 次，合计约 32 秒一次调用 |
-| **加权最陈旧优先** | 宏观锚（黄金、原油、美元、美股、中国）刷得快，长尾慢慢补 |
+| **加权最陈旧优先** | 宏观锚（黄金、原油、美元、美股、中国）刷得快，长尾慢慢补；访客自己加的品种合起来最多占三分之一的轮次，加得再多也不拖慢大家的 |
 | **在途请求合并** | 同一秒 10 个页面点开同一根 K 线，只算 1 次真实调用 |
 | **持久化额度账本** | 按北京时间自然日计数，重启后接着当天的计数；账本丢了就按当天已过去的时间预记，不会加速跑到傍晚断供 |
 
@@ -94,7 +94,7 @@ flowchart LR
 
 快讯和资讯各有独立的 1500 次，按 64 秒轮询只用掉 90%；财经日历每 5 分钟一次，用不到三百次。
 
-**上游出问题时**：断线按 15 秒到 5 分钟退避，恢复后自动续上，页面保留最近一次快照并给出一行提示；只有某一类数据取不到时会说清楚是哪一类。当天次数用完时写明是哪几类，每小时探一次，最迟北京时间零点恢复。单个品种取不到只让它自己歇着，不影响别人。停盘后重新开盘，涨跌先显示“—”，等新的今开到了再算。
+**上游出问题时**：断线按 15 秒到 5 分钟退避，恢复后自动续上，页面保留最近一次快照并给出一行提示；只有某一类数据取不到时会说清楚是哪一类。完整报价取不到而分钟线还在时，先用分钟线给出现价，今开和涨跌显示“—”。当天次数用完时写明是哪几类，先隔五分钟再试，之后越隔越久、最长一小时，最迟北京时间零点恢复。单个品种取不到只让它自己歇着，不影响别人。停盘后重新开盘，涨跌先显示“—”，等新的今开到了再算。
 
 <details>
 <summary><b>MCP 接入实现细节</b></summary>
@@ -216,7 +216,7 @@ railway up                                          # 数据到位后再部署
 | `JIN10_TOKEN` | ✅ | 金十 MCP Bearer Token |
 | `WISBURG_LIVE_ENABLED` | ✅ | 缓存专用部署固定为 `false`；旧 token 单独存在也不会连接 |
 | `WISBURG_TOKEN` | | 缓存专用部署不需要；权限恢复前建议从平台删除 |
-| `STATE_DIR` | ✅ | 额度账本的目录，最好放在可写的持久卷上。缓存专用部署可填 `/tmp/jin10-state`，重新部署会丢掉当天计数，届时按已过去的时间预记 |
+| `STATE_DIR` | ✅ | 额度账本的目录，最好放在可写的持久卷上。缓存专用部署可填 `/tmp/jin10-state`，重新部署会丢掉当天计数，届时按已过去的时间预记；一天之内部署很多次的话，当天的次数仍可能提前用完 |
 | `MATRIX_DB_PATH` | ✅ | 填 `/app/data/wisburg-matrix.sqlite` |
 | `MATRIX_READ_ONLY` | ✅ | 缓存专用部署固定为 `true`；卷上源库不写，运行时使用临时只读副本 |
 | `WISBURG_MATRIX_AUTO_SYNC` | ✅ | 缓存专用部署固定为 `false`。设为 `true` 时，每次启动在后台从断点续跑一次，不会每天自动重来 |
@@ -224,7 +224,7 @@ railway up                                          # 数据到位后再部署
 | `MATRIX_ADMIN_TOKEN` | | Bearer Token；不公开全文时用于受控读取 |
 | `HOST` | | 默认 `0.0.0.0` |
 | `TRUST_PROXY_HOPS` | | 前面隔着几层反向代理，用来认出访客的真实地址。默认 `1`，正好是 Railway；直接对外时填 `0`，否则访客能编造地址绕过限流（Compose 默认就是 `0`） |
-| `SUSTAIN_HOURS` | | 默认 `24`（额度铺满 24 小时 = 64 秒/次） |
+| `SUSTAIN_HOURS` | | 默认 `24`（额度铺满 24 小时 = 64 秒/次）。调小是先快后慢，同样撑得到零点；调大是少用，`48` 每天只用一半，适合同一个 Token 还要留给别处 |
 | `POLL_WHEN_IDLE` | | 默认 `true`（无人访问也持续刷新） |
 | `ALWAYS_ON_UNIVERSE` | | 默认 `true`（始终覆盖 33 个品种） |
 | `DAILY_TOOL_LIMIT` | | 默认 `1500` |
@@ -291,7 +291,7 @@ MATRIX_DB_PATH=/app/data/wisburg-matrix.sqlite
 ```bash
 # 查看库规模与各来源检查点；重跑本地结论和标签抽取，不访问智堡
 npm run matrix:stats
-npm run matrix:reindex       # 升级后跑一次，旧文档的主题和公司标签才会按新规则更新；退回过旧版本再升上来也要跑
+npm run matrix:reindex       # 升级后跑一次，旧文档的结论和主题、地区、公司、观点标签才会按新规则更新；退回过旧版本再升上来也要跑
 
 # 仅在权限恢复后：同时设置 WISBURG_LIVE_ENABLED=true 和有效 token，才允许同步
 WISBURG_LIVE_ENABLED=true npm run matrix:sync
@@ -315,7 +315,7 @@ WISBURG_LIVE_ENABLED=true npm run matrix:sync -- \
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/stream?codes=A,B&focus=A` | **SSE 实时通道**，事件：`hello` `codes` `quote` `kline` `flash` `news` `calendar` `quota` `status` `ping`。`focus` 是正在看图表的品种，不传就没有 `kline` 推送；`flash` `news` 带 `gap: true` 表示中间漏了一段，要整个换掉而不是接着拼 |
+| GET | `/api/stream?codes=A,B&focus=A` | **SSE 实时通道**，事件：`hello` `codes` `quote` `kline` `flash` `news` `calendar` `quota` `status` `ping`。`focus` 是正在看图表的品种，不传就没有 `kline` 推送；`flash` `news` 带 `gap: true` 表示中间漏了一段，要整个换掉而不是接着拼；同一条再推一次是上游更正过，用新的换掉旧的 |
 | POST | `/api/stream/:id/subscribe` | 不断线改订阅 `{"codes":["A"],"focus":"A"}`，`codes` 必填，空数组表示清空；`id` 取自 `hello` 里的 `streamId` |
 | GET | `/api/health` | 健康检查，进程活着就是 `200`；`upstream`（`up` `down` `connecting`）和 `matrix`（`ok` `unavailable`）说明各部分状态 |
 | GET | `/api/config` | 前端需要的运行配置 |
