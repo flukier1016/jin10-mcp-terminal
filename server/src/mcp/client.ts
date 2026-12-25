@@ -23,6 +23,8 @@ export interface McpClientOptions {
   maxRetries?: number;
   /** 第一次重试前的等待毫秒数，之后逐次翻倍。 */
   retryDelayMs?: number;
+  /** 流断线后第一次重连前的等待毫秒数，推送流之后逐次翻倍；上游要求更久就听它的。 */
+  reconnectDelayMs?: number;
 }
 
 export interface JsonRpcError {
@@ -151,7 +153,6 @@ const MAX_BODY_CHARS = 16 * 1024 * 1024;
 
 /** 推送流至少活过这么久才算稳定，之后断线才从头计退避。 */
 const STREAM_STABLE_MS = 30_000;
-const STREAM_BACKOFF_MIN_MS = 1_000;
 const STREAM_BACKOFF_MAX_MS = 60_000;
 
 interface Session {
@@ -181,6 +182,7 @@ export class McpClient extends EventEmitter {
       requestTimeoutMs: 20_000,
       maxRetries: 2,
       retryDelayMs: 300,
+      reconnectDelayMs: 1_000,
       ...options,
     };
   }
@@ -290,7 +292,7 @@ export class McpClient extends EventEmitter {
   }
 
   private async runNotificationStream(): Promise<void> {
-    let backoff = STREAM_BACKOFF_MIN_MS;
+    let backoff = this.opts.reconnectDelayMs;
     let asked = 0; // 上游用 retry 字段要求的重连间隔
     let connected = false; // 推送通道有没有连上过
     let missing = 0;
@@ -346,7 +348,7 @@ export class McpClient extends EventEmitter {
         this.emit('notifyStream', `error: ${errMsg(err)}`);
       }
       // 有的网关一连上就关：不能因为“连上过”就把退避清零，否则会变成每秒一次的重连风暴
-      if (delivered || Date.now() - openedAt >= STREAM_STABLE_MS) backoff = STREAM_BACKOFF_MIN_MS;
+      if (delivered || Date.now() - openedAt >= STREAM_STABLE_MS) backoff = this.opts.reconnectDelayMs;
       await sleep(Math.max(backoff, asked), signal);
       backoff = Math.min(backoff * 2, STREAM_BACKOFF_MAX_MS);
     }
@@ -400,6 +402,7 @@ export class McpClient extends EventEmitter {
   private async doHandshake(): Promise<Session> {
     this.emit('status', 'connecting');
     const id = this.nextId++;
+    const deadline = this.deadline();
     const res = await this.post(
       {
         jsonrpc: '2.0',
@@ -412,10 +415,11 @@ export class McpClient extends EventEmitter {
         },
       },
       null,
+      deadline,
     );
     if (!res.ok) throw await httpError(res, '握手');
 
-    const body = await this.readReply(res, id);
+    const body = await this.readReply(res, id, null, deadline);
     if (body.error) throw new McpProtocolError(body.error);
     const result = body.result as
       | { protocolVersion?: string; serverInfo?: { name?: string; version?: string }; capabilities?: Record<string, unknown> }
@@ -490,10 +494,11 @@ export class McpClient extends EventEmitter {
 
   private async send<T>(session: Session, method: string, params: Record<string, unknown>): Promise<T> {
     const id = this.nextId++;
-    const res = await this.post({ jsonrpc: '2.0', id, method, params }, session);
+    const deadline = this.deadline();
+    const res = await this.post({ jsonrpc: '2.0', id, method, params }, session, deadline);
     if (!res.ok) throw await httpError(res, method, session);
 
-    const body = await this.readReply(res, id);
+    const body = await this.readReply(res, id, session, deadline);
     if (body.error) {
       // 各家用的错误码不一样（-32001 在官方 SDK 里还表示超时），只有文字里说到会话或初始化才算会话失效
       if (/session|initiali[sz]/i.test(body.error.message ?? '')) {
@@ -513,14 +518,19 @@ export class McpClient extends EventEmitter {
     this.emit('reconnect', reason);
   }
 
-  private async post(payload: unknown, session: Session | null): Promise<Response> {
+  /** 从发出请求到拿全答复，一共只等这么久。 */
+  private deadline(): AbortSignal {
+    return AbortSignal.timeout(this.opts.requestTimeoutMs);
+  }
+
+  private async post(payload: unknown, session: Session | null, signal = this.deadline()): Promise<Response> {
     this.assertOpen();
     try {
       return await fetch(this.opts.url, {
         method: 'POST',
         headers: this.headers(session),
         body: JSON.stringify(payload),
-        signal: AbortSignal.timeout(this.opts.requestTimeoutMs),
+        signal,
       });
     } catch (err) {
       throw this.networkError(err);
@@ -533,14 +543,15 @@ export class McpClient extends EventEmitter {
    * 流式响应里拿到自己的那条就立刻返回，不等上游关流：协议只要求服务端“应该”关闭，
    * 有的实现会一直开着，等下去就把已经到手的结果拖成超时。
    */
-  private async readReply(res: Response, wantId: number): Promise<JsonRpcMessage> {
+  private async readReply(
+    res: Response,
+    wantId: number,
+    session: Session | null,
+    deadline: AbortSignal,
+  ): Promise<JsonRpcMessage> {
     try {
       if ((res.headers.get('content-type') ?? '').includes('text/event-stream') && res.body) {
-        for await (const frame of sseFrames(res.body)) {
-          const msg = pickReply(parseJson(frame.data), wantId, (m) => this.notify(m));
-          if (msg) return msg;
-        }
-        throw new McpTransportError('malformed', '响应流在给出结果之前就结束了');
+        return await this.readStreamedReply(res.body, wantId, session, deadline);
       }
       const text = await readText(res);
       const parsed = parseJson(text);
@@ -552,6 +563,46 @@ export class McpClient extends EventEmitter {
       return msg;
     } catch (err) {
       throw this.networkError(err);
+    }
+  }
+
+  /**
+   * 规范允许上游先给一个事件编号就断开，让客户端过一会儿凭编号来取答复；半路断网也能这样接着收，
+   * 不必重发一次白扣额度。没给过编号、或者上游不支持续取，就按原来的失败处理。
+   */
+  private async readStreamedReply(
+    body: ReadableStream<Uint8Array>,
+    wantId: number,
+    session: Session | null,
+    deadline: AbortSignal,
+  ): Promise<JsonRpcMessage> {
+    let lastId: string | undefined;
+    let wait = this.opts.reconnectDelayMs;
+    for (;;) {
+      let broken: unknown = new McpTransportError('malformed', '响应流在给出结果之前就结束了');
+      try {
+        for await (const frame of sseFrames(body)) {
+          if (frame.retryMs !== undefined) wait = Math.max(this.opts.reconnectDelayMs, frame.retryMs);
+          if (frame.complete && frame.id) lastId = frame.id;
+          const msg = pickReply(parseJson(frame.data), wantId, (m) => this.notify(m));
+          if (msg) return msg;
+        }
+      } catch (err) {
+        if (err instanceof McpTransportError) throw err;
+        broken = err;
+      }
+      if (lastId === undefined || deadline.aborted) throw broken;
+      await sleep(wait, deadline);
+      const res = await fetch(this.opts.url, {
+        method: 'GET',
+        headers: { ...this.headers(session), Accept: 'text/event-stream', 'Last-Event-ID': lastId },
+        signal: deadline,
+      });
+      if (!res.ok || !res.body) {
+        await discard(res);
+        throw broken;
+      }
+      body = res.body;
     }
   }
 

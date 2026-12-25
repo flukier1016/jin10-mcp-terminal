@@ -112,6 +112,7 @@ initialize → notifications/initialized → tools/list / resources/list → too
 - 会话：从 `initialize` 响应头取 `mcp-session-id`，后续请求带上；服务端不下发时自动降级为无状态模式
 - 响应体同时支持 `application/json` 与 `text/event-stream`（金十走 SSE 单响应流）
 - **服务端推送通道**：`GET /mcp` 长连接接收 `notifications/*`，支持 `Last-Event-ID` 断点续传与指数退避重连
+- 响应流半路断开时，上游给过事件编号就凭编号取回答复，不必重发、不多扣额度；上游发来的 `ping` 会应答
 - 会话失效（HTTP 404，或错误文字说到 session）自动重新握手，并重放一次原请求
 - 重试只看一件事：上一次有没有可能已经被上游计数。工具调用**超时不重放**；网关 502、连接中断最多重发一次并补记额度；连接都没建立的不计数
 

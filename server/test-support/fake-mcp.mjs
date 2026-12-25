@@ -8,6 +8,7 @@ import http from 'node:http';
  *   { result } / { error }       正常的 JSON-RPC 响应，按 format 包装
  *   { status, headers, body }    原样返回这个 HTTP 响应
  *   { raw }                      200 的 text/event-stream，正文原样写出后关流
+ *   { primed: 'end' | 'reset' }  只给一个事件编号 e-1 就正常关流或掐断，等客户端凭编号来取
  *   'hang'                       收下请求但一直不答
  *   'reset'                      直接掐断连接
  *
@@ -35,6 +36,10 @@ export async function startFakeMcp({ answer = () => undefined, format = 'json', 
     if (out.status) return res.writeHead(out.status, out.headers).end(out.body ?? '');
 
     const headers = rpc.method === 'initialize' ? { 'mcp-session-id': `session-${++sessions}` } : {};
+    if (out.primed) {
+      res.writeHead(200, { ...headers, 'content-type': 'text/event-stream' });
+      return res.write('id: e-1\nretry: 20\ndata:\n\n', () => (out.primed === 'end' ? res.end() : req.socket.destroy()));
+    }
     if (out.raw !== undefined) {
       return res.writeHead(200, { ...headers, 'content-type': 'text/event-stream' }).end(out.raw);
     }

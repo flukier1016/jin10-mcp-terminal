@@ -20,6 +20,7 @@ async function setup(t, server = {}, client = {}) {
     protocolVersion: '2025-11-25',
     requestTimeoutMs: 200,
     retryDelayMs: 1,
+    reconnectDelayMs: 20,
     ...client,
   });
   t.after(async () => {
@@ -295,6 +296,39 @@ test('推送流：派发通知，断线后带 Last-Event-ID 重连', async (t) =
   assert.equal(notified[0], 'notifications/resources/list_changed');
 });
 
+test('上游只给个事件编号就断开：过一会儿凭编号取回答复，不重发、不多扣额度', async (t) => {
+  for (const cut of ['end', 'reset']) {
+    let resumed = 0;
+    const { fake, mcp } = await setup(t, {
+      answer: onCall(() => ({ primed: cut })),
+      stream: (req, res) => {
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        // 第一次来取还没好，再给一个编号让它下次接着来
+        if (++resumed === 1) return res.end('id: e-2\ndata:\n\n');
+        const call = fake.requests.find((r) => r.method === 'tools/call').rpc;
+        return res.end(`data: ${JSON.stringify({ jsonrpc: '2.0', id: call.id, ...envelope({ from: req.headers['last-event-id'] }) })}\n\n`);
+      },
+    }, { requestTimeoutMs: 5_000 });
+    let sent = 1;
+    const data = await mcp.callTool('get_quote', {}, { onResend: () => sent++ });
+    assert.equal(data.from, 'e-2');
+    assert.deepEqual([fake.count('tools/call'), sent], [1, 1], cut);
+    assert.deepEqual(fake.requests.filter((r) => r.http === 'GET').map((r) => r.headers['last-event-id']), ['e-1', 'e-2']);
+  }
+});
+
+test('上游不支持续取、或一直取不到答复：不重发，到了时限就报错', async (t) => {
+  const refused = await setup(t, { answer: onCall(() => ({ primed: 'end' })) }, { requestTimeoutMs: 5_000 });
+  await assert.rejects(refused.mcp.callTool('get_quote'), (err) => err.kind === 'malformed');
+  const never = await setup(t, {
+    answer: onCall(() => ({ primed: 'end' })),
+    stream: (_req, res) => res.writeHead(200, { 'content-type': 'text/event-stream' }).end('id: e-9\ndata:\n\n'),
+  });
+  await assert.rejects(never.mcp.callTool('get_quote'), (err) => err.kind === 'timeout');
+  assert.ok(never.fake.requests.filter((r) => r.http === 'GET').length >= 2);
+  assert.deepEqual([refused.fake.count('tools/call'), never.fake.count('tools/call')], [1, 1]);
+});
+
 test('上游发来的 ping 要应答，别的请求明说不支持，都不当成通知派发', async (t) => {
   const { fake, mcp } = await setup(t, {
     stream: (_req, res) => {
@@ -316,7 +350,8 @@ test('上游发来的 ping 要应答，别的请求明说不支持，都不当�
 });
 
 test('推送流一连上就被关：退避要越来越长，不能每秒重连一次', async (t) => {
-  const { fake, mcp } = await setup(t, { stream: (_req, res) => res.writeHead(200, { 'content-type': 'text/event-stream' }).end() });
+  const stream = (_req, res) => res.writeHead(200, { 'content-type': 'text/event-stream' }).end();
+  const { fake, mcp } = await setup(t, { stream }, { reconnectDelayMs: 100 });
   mcp.openNotificationStream();
   const gets = () => fake.requests.filter((r) => r.http === 'GET');
   await until(() => gets().length === 3, 5_000);
