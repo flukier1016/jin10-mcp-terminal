@@ -1,4 +1,4 @@
-import { UNIVERSE } from '../core/universe.js';
+import { INSTRUMENT_BY_CODE, UNIVERSE, type AssetClass } from '../core/universe.js';
 import type {
   CalendarEvent,
   FlashItem,
@@ -48,6 +48,21 @@ const BASE_PRICE: Record<string, number> = {
   MXX: 57312,
   JKSE: 7864,
 };
+
+/**
+ * 演示行情的走势：周期（分钟）和幅度各不相同的几条正弦叠在一起。
+ * 长的决定当天涨跌，短的让相邻几根分钟线有起伏，加起来一分钟也动不到千分之一。
+ */
+const WAVES: Array<[period: number, size: number]> = [
+  [1_733, 0.008],
+  [397, 0.003],
+  [83, 0.0008],
+  [19, 0.0003],
+  [4.7, 0.0001],
+];
+
+/** 各类资产波动的相对大小，按常见的年化波动率折算：外汇和利率约 8%，股指约 16%，金属约 22%，能源约 35%。 */
+const SWING: Record<AssetClass, number> = { fx: 0.36, rates: 0.36, equity: 0.73, metal: 1, energy: 1.6 };
 
 const FLASH_TEXT = [
   '亚太主要股指午盘多数走高，能源与工业金属板块领涨。',
@@ -107,7 +122,7 @@ export class DemoJin10Client implements Jin10Client {
       case 'get_quote':
         return quoteOf(String(args.code ?? 'XAUUSD')) as T;
       case 'get_kline':
-        return klineOf(String(args.code ?? 'XAUUSD'), Number(args.count ?? 100)) as T;
+        return klineOf(String(args.code ?? 'XAUUSD'), Number(args.count), Number(args.time)) as T;
       case 'list_flash':
         return page(flashes()) as T;
       case 'search_flash':
@@ -126,58 +141,75 @@ export class DemoJin10Client implements Jin10Client {
   }
 }
 
-function quoteOf(rawCode: string): Quote {
-  const code = rawCode.toUpperCase();
-  const instrument = UNIVERSE.find((item) => item.code === code);
-  const base = BASE_PRICE[code] ?? 100 + (hash(code) % 900);
-  const seed = hash(code);
-  const slot = Math.floor(Date.now() / 5_000);
-  const open = base * (1 + Math.sin(seed * 0.17) * 0.002);
-  const change = Math.sin(slot * 0.08 + seed) * 0.004 + Math.cos(slot * 0.031 + seed * 0.3) * 0.0015;
-  const close = open * (1 + change);
-  const high = Math.max(open, close) * (1 + 0.0025);
-  const low = Math.min(open, close) * (1 - 0.0022);
-  const digits = decimals(base);
+/**
+ * 某个品种在某一分钟开头的价格，只取决于品种和时间。
+ *
+ * 报价、分钟线和翻出来的历史都从这里取，所以彼此对得上，什么时候再取一遍也还是一样。
+ */
+function priceAt(code: string, minute: number): number {
+  const phase = hash(code);
+  const drift = WAVES.reduce(
+    (sum, [period, size], i) => sum + size * Math.sin((2 * Math.PI * minute) / period + phase * (i + 1)),
+    0,
+  );
+  return basePrice(code) * (1 + drift * SWING[INSTRUMENT_BY_CODE.get(code)?.asset ?? 'metal']);
+}
+
+/** 这一分钟的线。收盘就是下一分钟的开盘，中间不跳空；影线和成交量同样只看品种和时间。 */
+function barAt(code: string, minute: number): KlineBar {
+  const digits = decimals(basePrice(code));
+  const [open, close] = [priceAt(code, minute), priceAt(code, minute + 1)];
+  const wick = (step: number) => 0.0001 * (1 + Math.sin(minute * step + hash(code)));
   return {
-    code,
-    name: instrument?.label ?? code,
-    time: new Date().toISOString(),
+    time: minute * 60,
     open: open.toFixed(digits),
     close: close.toFixed(digits),
-    high: high.toFixed(digits),
-    low: low.toFixed(digits),
-    volume: 18_000 + (seed % 82_000),
-    ups_price: (close - open).toFixed(digits),
-    ups_percent: (change * 100).toFixed(2),
+    high: (Math.max(open, close) * (1 + wick(1.7))).toFixed(digits),
+    low: (Math.min(open, close) * (1 - wick(2.3))).toFixed(digits),
+    volume: 180 + ((minute * 97 + hash(code)) % 2_400),
   };
 }
 
-function klineOf(rawCode: string, requested: number): KlineSeries {
+/** 到 last 那一分钟为止的 count 根，从旧到新。 */
+const barsUntil = (code: string, last: number, count: number): KlineBar[] =>
+  Array.from({ length: count }, (_, i) => barAt(code, last - count + 1 + i));
+
+const minuteNow = (): number => Math.floor(Date.now() / 60_000);
+
+function quoteOf(rawCode: string): Quote {
+  const code = rawCode.toUpperCase();
+  const digits = decimals(basePrice(code));
+  const now = minuteNow();
+  // 北京时间零点算一天的开头，今开、最高、最低和成交量都从当天的分钟线里来
+  const today = barsUntil(code, now, ((now + 8 * 60) % (24 * 60)) + 1);
+  const { open } = today[0]!;
+  const { close } = today.at(-1)!;
+  const change = Number(close) - Number(open);
+  return {
+    code,
+    name: nameOf(code),
+    time: new Date().toISOString(),
+    open,
+    close,
+    high: Math.max(...today.map((bar) => Number(bar.high))).toFixed(digits),
+    low: Math.min(...today.map((bar) => Number(bar.low))).toFixed(digits),
+    volume: today.reduce((sum, bar) => sum + bar.volume, 0),
+    ups_price: change.toFixed(digits),
+    ups_percent: ((change / Number(open)) * 100).toFixed(2),
+  };
+}
+
+/** before（秒）是翻历史用的，只给它之前的；不填就给最新的。 */
+function klineOf(rawCode: string, requested: number, before: number): KlineSeries {
   const code = rawCode.toUpperCase();
   const count = Math.min(100, Math.max(1, Math.trunc(requested) || 100));
-  const instrument = UNIVERSE.find((item) => item.code === code);
-  const base = BASE_PRICE[code] ?? 100 + (hash(code) % 900);
-  const digits = decimals(base);
-  const nowMinute = Math.floor(Date.now() / 60_000) * 60;
-  const klines: KlineBar[] = [];
-
-  for (let i = count - 1; i >= 0; i--) {
-    const point = count - i;
-    const center = base * (1 + Math.sin((point + hash(code)) * 0.19) * 0.005 + point * 0.000012);
-    const open = center * (1 + Math.sin(point * 0.71) * 0.0007);
-    const close = center * (1 + Math.cos(point * 0.53) * 0.0008);
-    klines.push({
-      time: nowMinute - i * 60,
-      open: open.toFixed(digits),
-      close: close.toFixed(digits),
-      high: (Math.max(open, close) * 1.0008).toFixed(digits),
-      low: (Math.min(open, close) * 0.9992).toFixed(digits),
-      volume: 180 + ((point * 97 + hash(code)) % 2_400),
-    });
-  }
-
-  return { code, name: instrument?.label ?? code, klines };
+  const last = Math.min(minuteNow(), Math.ceil((before || Infinity) / 60) - 1);
+  return { code, name: nameOf(code), klines: barsUntil(code, last, count) };
 }
+
+const nameOf = (code: string): string => INSTRUMENT_BY_CODE.get(code)?.label ?? code;
+
+const basePrice = (code: string): number => BASE_PRICE[code] ?? 100 + (hash(code) % 900);
 
 function flashes(): FlashItem[] {
   return FLASH_TEXT.map((content, index) => ({
@@ -241,9 +273,11 @@ function hash(value: string): number {
   return out;
 }
 
+/** 按各品种报价的习惯：外汇五位，少一位的话一分钟的波动还不到最小变动价位，图上全是横线。 */
 function decimals(value: number): number {
-  if (value < 2) return 4;
-  if (value < 100) return 3;
+  if (value < 2) return 5;
+  if (value < 10) return 4;
+  if (value < 1_000) return 3;
   if (value < 10_000) return 2;
   return 0;
 }
