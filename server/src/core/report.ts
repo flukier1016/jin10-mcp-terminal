@@ -216,6 +216,10 @@ const affectClass = (text: string): string => (/利多|利好/.test(text) ? 'up'
 
 const bull = (d: ReportData): string => (d.breadth.total ? `${d.breadth.bullPct.toFixed(0)}%` : '—');
 
+/** 智堡那边一条都没有，就当这份报告里没有它。 */
+const researchOf = ({ research: r }: ReportData): ReportData['research'] =>
+  r && r.daily.length + r.feed.length + r.missing.length > 0 ? r : undefined;
+
 /** 没有内容的章节整节省略，编号跟着往前补。 */
 function numbering(): () => string {
   let n = 0;
@@ -248,6 +252,7 @@ const md = (text: string): string =>
 export function renderMarkdown(d: ReportData): string {
   const L: string[] = [];
   const next = numbering();
+  const research = researchOf(d);
   const text = (s: string) => md(plain(s));
   // 表格里的竖线会把一格拆成两格
   const cell = (s: string | null | undefined) => md(dash(plain(s ?? ''))).replace(/\|/g, '\\|');
@@ -255,7 +260,7 @@ export function renderMarkdown(d: ReportData): string {
   L.push(`# 市场日报 · ${d.bjStamp.slice(0, 10)}`);
   L.push('');
   L.push(`> 生成时间：${d.bjStamp}（北京时间）`);
-  L.push(`> 数据来源：金十数据 MCP${d.research ? ' · 智堡 Wisburg MCP' : ''}`);
+  L.push(`> 数据来源：金十数据 MCP${research ? ' · 智堡 Wisburg MCP' : ''}`);
   L.push(
     `> 覆盖 ${d.coverage.codes} 个品种，核心刷新 ${Math.round(d.coverage.coreCycleMs / 60000)} 分钟 / 长尾 ${Math.round(d.coverage.cycleMs / 60000)} 分钟`,
   );
@@ -357,26 +362,26 @@ export function renderMarkdown(d: ReportData): string {
     L.push('');
   }
 
-  if (d.research) {
+  if (research) {
     L.push(`## ${next()}、智堡研究`);
     L.push('');
-    if (d.research.daily.length) {
+    if (research.daily.length) {
       L.push('### 市场日报');
       L.push('');
-      for (const i of d.research.daily) L.push(`- **${escapeMd(plain(i.title))}**　\`${when(i.time, d)}\``);
+      for (const i of research.daily) L.push(`- **${escapeMd(plain(i.title))}**　\`${when(i.time, d)}\``);
       L.push('');
     }
-    if (d.research.feed.length) {
+    if (research.feed.length) {
       L.push('### 投研资讯流');
       L.push('');
-      for (const i of d.research.feed) {
+      for (const i of research.feed) {
         L.push(`- **${escapeMd(plain(i.title))}**　\`${when(i.time, d)}\``);
         if (i.summary) L.push(`  ${md(plain(i.summary).slice(0, 220))}`);
       }
       L.push('');
     }
-    if (d.research.missing.length) {
-      L.push(`_${d.research.missing.join('、')}这次没有取到，可稍后重新导出_`);
+    if (research.missing.length) {
+      L.push(`_${research.missing.join('、')}这次没有取到，可稍后重新导出_`);
       L.push('');
     }
   }
@@ -395,6 +400,7 @@ const esc = (s: string): string =>
 export function renderHtml(d: ReportData): string {
   const cls = (v: number | null) => trend(v, 'up', 'down', 'flat', 'flat');
   const next = numbering();
+  const research = researchOf(d);
   const text = (s: string) => esc(plain(s));
   const linked = (title: string, url: string) =>
     webUrl(url) ? `<a href="${esc(webUrl(url))}">${text(title)}</a>` : text(title);
@@ -530,7 +536,7 @@ export function renderHtml(d: ReportData): string {
 <button class="print" onclick="window.print()">🖨 打印 / 存为 PDF</button>
 
 <h1>市场日报 · ${d.bjStamp.slice(0, 10)}</h1>
-<div class="meta">生成于 <code>${d.bjStamp}</code> 北京时间　·　数据来源：金十数据 MCP${d.research ? ' · 智堡 Wisburg MCP' : ''}</div>
+<div class="meta">生成于 <code>${d.bjStamp}</code> 北京时间　·　数据来源：金十数据 MCP${research ? ' · 智堡 Wisburg MCP' : ''}</div>
 <div class="meta">覆盖 ${d.coverage.codes} 个品种　·　核心刷新 ${Math.round(d.coverage.coreCycleMs / 60000)} 分钟　·　长尾刷新 ${Math.round(d.coverage.cycleMs / 60000)} 分钟　·　日调用预算 ${d.coverage.dailyCalls}</div>
 
 <div class="hero">
@@ -596,19 +602,19 @@ ${d.news.map((n) => `<li><time>${when(n.time, d)}</time><b>${linked(n.title, n.u
 }
 
 ${
-  d.research
+  research
     ? `<h2>${next()}、智堡研究</h2>
 ${
-  d.research.daily.length
-    ? `<h3>市场日报</h3><ul>${d.research.daily.map((i) => `<li><time>${when(i.time, d)}</time><b>${text(i.title)}</b></li>`).join('')}</ul>`
+  research.daily.length
+    ? `<h3>市场日报</h3><ul>${research.daily.map((i) => `<li><time>${when(i.time, d)}</time><b>${text(i.title)}</b></li>`).join('')}</ul>`
     : ''
 }
 ${
-  d.research.feed.length
-    ? `<h3>投研资讯流</h3><ul>${d.research.feed.map((i) => `<li><time>${when(i.time, d)}</time><b>${text(i.title)}</b>${i.summary ? `<p>${esc(plain(i.summary).slice(0, 260))}</p>` : ''}</li>`).join('')}</ul>`
+  research.feed.length
+    ? `<h3>投研资讯流</h3><ul>${research.feed.map((i) => `<li><time>${when(i.time, d)}</time><b>${text(i.title)}</b>${i.summary ? `<p>${esc(plain(i.summary).slice(0, 260))}</p>` : ''}</li>`).join('')}</ul>`
     : ''
 }
-${d.research.missing.length ? `<p class="dim">${esc(d.research.missing.join('、'))}这次没有取到，可稍后重新导出。</p>` : ''}`
+${research.missing.length ? `<p class="dim">${esc(research.missing.join('、'))}这次没有取到，可稍后重新导出。</p>` : ''}`
     : ''
 }
 

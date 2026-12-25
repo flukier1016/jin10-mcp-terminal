@@ -192,6 +192,11 @@ test('章节编号连续：中间缺了哪一节，后面的跟着往前补', (t
   for (const out of [html, md]) assert.match(out, /市场日报这次没有取到/);
 });
 
+test('智堡一条都没有时整节省略，不留一个空标题', (t) => {
+  const { html, md } = report(t, { research: { feed: [], daily: [], missing: [] } });
+  for (const out of [html, md]) assert.doesNotMatch(out, /智堡/);
+});
+
 test('今日日历按北京时间的今天取，按时间排序，可以按星级筛', (t) => {
   const calendar = [event({ title: '晚', pub_time: '2026-12-25 21:30' }), event({ title: '早', pub_time: '2026-12-25 09:00', star: 1, actual: '3' }), event({ title: '昨天', pub_time: '2026-12-24 21:30' }), event({ title: '跨区', pub_time: '2026-12-24T18:00:00Z' })];
   const titles = ({ data }) => [data.calendar.released, data.calendar.upcoming].map((list) => list.map((e) => e.title));
