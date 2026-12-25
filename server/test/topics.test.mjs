@@ -39,6 +39,44 @@ test('每个主题都能被自己的名字命中，发给上游的搜索词不�
   }
 });
 
+test('“A股”“日股”这类短词不会从别的词里拆出来', () => {
+  assert.equal(mentions('Meta股价创新高', 'A股'), false);
+  assert.equal(mentions('RISK海力士', 'SK海力士'), false);
+  assert.equal(mentions('沪深A股普涨', 'A股'), true);
+  for (const text of ['Nvidia股价回落', '当日股价上涨5%', '今日股市回顾', '7月10日股市收涨', '每日经济新闻报道', '近日经营数据改善', '中日经贸关系', '中东部地区电厂日耗回升', '中东欧增长放缓', '国庆黄金周出行', '资金价格上行']) {
+    assert.deepEqual(TOPICS.filter((topic) => topicHits(topic, text)).map((topic) => topic.label), [], text);
+    assert.deepEqual(tags('region', text), [], text);
+  }
+  for (const text of ['看多日股', '本周日经225上涨2%', '2026日股展望', '东京东证指数走强']) assert.equal(hits('jp', text), 1, text);
+  assert.equal(hits('geo', '中东局势推升地缘风险'), 2);
+  assert.equal(hits('gold', '金价创新高'), 1);
+});
+
+test('货币只是计价单位时，不算主题也不算地区；换成在谈汇率就都认得', () => {
+  for (const [key, ...texts] of [
+    ['usd', '目标价108美元', '数十亿美元投资', '100多美元', '布伦特原油（美元/桶）', '以美元计价', '中资美元债', '中美元首会晤'],
+    ['jpy', '目标价上调至3500日元'], ['eur', '目标价50欧元'], ['gbp', '目标价25英镑'],
+    ['cny', '营收120亿元人民币', '营收人民币120亿元'],
+  ]) for (const text of texts) {
+    assert.equal(hits(key, text), 0, text);
+    assert.deepEqual(tags('region', text), [], text);
+  }
+  for (const text of ['美元反弹能否持续', '弱势美元与新兴市场', '做空美元拥挤', '美元见顶', '1美元兑人民币报7.11', '美元/日元']) assert.ok(hits('usd', text), text);
+  assert.ok(hits('jpy', '美元日元升破160') && hits('cny', '美元人民币汇率'));
+  assert.deepEqual(tags('region', '富国银行：维持超配评级', '', '目标价上调至108美元。'), []);
+});
+
+test('“国内”“央行”“国债”前面写着别的国家时，不算到中国或美国头上', () => {
+  for (const text of ['扩大国内需求', '国内经济温和修复', '全国国内旅游人次', '市场预期央行降准']) assert.deepEqual(tags('region', text), ['中国'], text);
+  for (const text of ['美国国内生产总值超预期', '美国国内需求稳健', '美国二季度国内最终销售走弱']) assert.deepEqual(tags('region', text), ['美国'], text);
+  assert.deepEqual(tags('region', '德国内需疲弱'), []);
+  for (const text of ['关注央行动态', '预计央行下调利率', '二季度央行货币政策报告', '7月10日央行开展逆回购']) assert.equal(hits('pboc', text), 1, text);
+  for (const text of ['欧央行料再降息', '日央行加息', '印度央行按兵不动', '各国央行', '央行购金支撑金价']) assert.equal(hits('pboc', text), 0, text);
+  assert.ok(hits('ecb', '欧央行料再降息') && hits('boj', '日央行加息'));
+  for (const text of ['美国国债拍卖', '美国10年期国债', '中美国债利差', 'US Treasury yields']) assert.equal(hits('ust', text), 1, text);
+  for (const text of ['日本国债收益率创新高', '中国国债收益率下行', '美国债务上限']) assert.equal(hits('ust', text), 0, text);
+});
+
 test('公司名：基点、普通英文单词不会被当成公司', () => {
   for (const title of ['欧央行料再降25BP', '利差收窄 10 BP', '收益率上行5个BP', 'Artificial Intelligence outlook', 'Base Metals weekly', 'Optical networks 需求', 'Armed conflict 升级']) {
     assert.deepEqual(extractCompanies(title), [], title);
@@ -62,6 +100,26 @@ test('冒号前面是主题、地区、行业时不算公司；真公司照常�
   }
   assert.deepEqual(extractCompanies('富国银行：不良贷款下降'), ['富国银行']);
   assert.deepEqual(extractCompanies('America Movil：2026年第二季度业绩电话会'), ['America Movil']);
+});
+
+test('公司名：字撞在一起的不算，同一系的上市公司各归各', () => {
+  for (const title of ['欧美光伏需求展望', '中美光伏关税落地', '加快手术机器人国产化', '欧美团队扩张', '东京东证指数走强', '航空客运量恢复', '需求略微软化', '晨星三星评级调整', '苹果期货主力合约走弱', 'Meta分析：GLP-1疗效', '特朗普：关税新政', 'IMF：全球增长展望', '美国财政部：发债计划', '国际能源署：需求放缓', '回顾2026年第二季度市场', '黄金需求趋势2026年第二季度报告', '第三方支付：监管落地', '一图看懂：美联储路径', '今日要闻：关税']) {
+    assert.deepEqual(extractCompanies(title), [], title);
+  }
+  for (const [title, name] of [['京东方A：面板价格回升', '京东方'], ['京东方面回应', '京东'], ['阿里健康：业绩点评', '阿里健康'], ['比亚迪电子：业绩点评', '比亚迪电子'], ['空客订单创新高', '空客'], ['微软云加速', '微软']]) {
+    assert.deepEqual(extractCompanies(title), [name], title);
+  }
+});
+
+test('英文电话会标题：长名字、带连字符的名字都认得全，普通英文短语不算公司', () => {
+  const names = ['Lockheed Martin', 'Bank of America', 'American Express', 'Texas Instruments', 'Constellation Energy', 'Norfolk Southern', 'Johnson & Johnson', 'Northrop Grumman', 'General Dynamics', 'Booking Holdings', 'Union Pacific', 'Coca-Cola', 'ServiceNow', 'T-Mobile US', 'Wells Fargo', 'Marsh & McLennan', 'Public Service Enterprise Group', 'Cboe Global Markets', "L'Oréal"];
+  for (const name of names) assert.deepEqual(extractCompanies(`${name} 2026年第二季度业绩电话会`), [name]);
+  // 词典里有中文名的归到中文名下，分面里不会一家拆成两行
+  assert.deepEqual(extractCompanies('Applied Materials 2026年第二季度业绩电话会'), ['应用材料']);
+  assert.deepEqual(extractCompanies('安踏体育-首次覆盖：买入'), ['安踏体育']);
+  for (const title of ['Global Markets Outlook 2026年第二季度', 'Gold Demand Trends 2026年第二季度报告', 'Global Economic Outlook 2026年第二季度业绩前瞻', 'Emerging Markets Equities：维持超配', 'Artificial Intelligence：算力需求持续']) {
+    assert.deepEqual(extractCompanies(title), [], title);
+  }
 });
 
 test('公司分面：长短名合并、同号不同类不互相覆盖、同一篇不重复计数、按篇数排序', () => {

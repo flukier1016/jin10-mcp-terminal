@@ -1,5 +1,5 @@
 import { HTML_TAG } from '../core/html.js';
-import { TOPICS, extractCompanies, mentions, topicHits } from '../core/topics.js';
+import { FOREIGN, TOPICS, TOPIC_BY_KEY, extractCompanies, mentions, topicHits } from '../core/topics.js';
 
 export interface MatrixTag {
   dimension: 'topic' | 'group' | 'company' | 'stance' | 'horizon' | 'region';
@@ -36,13 +36,19 @@ const STANCE_WORDS = {
   bearish: ['卖出', '减持', '低配', '看空', '下调', '利空', '疲弱', '恶化', '下行', '衰退', '收缩', '承压', '悲观'],
 } as const;
 
-const REGIONS: Array<[string, string[]]> = [
-  ['中国', ['中国', '国内', 'A股', '人民币', '中国央行', '港股', '香港']],
-  ['美国', ['美国', '美联储', '美股', '美债', '美元', '华尔街']],
-  ['欧洲', ['欧洲', '欧元区', '欧洲央行', '欧元', '英国', '英镑']],
-  ['日本', ['日本', '日股', '日经', '日本央行', '日元']],
-  ['亚太', ['亚太', '亚洲', '韩国', '澳大利亚', '印度', '东南亚']],
-  ['全球', ['全球', '世界经济', '跨资产']],
+/** 每个地区自己的叫法，加上能说明地区的主题；“目标价108美元”“当日股价”该不该算，由主题那边统一判断。 */
+const REGIONS: Array<[name: string, words: RegExp, topics: string[]]> = [
+  [
+    '中国',
+    // “扩大国内需求”说的是中国；“美国国内需求”“美国二季度国内消费”不是，“国内生产总值”只是 GDP 的全称
+    new RegExp(`中国|香港|(?<!(?:${FOREIGN})[\\d一二三四第上下去今明本半全年季度月份初末的]*)国内(?!生产总值)`, 'g'),
+    ['ashare', 'hk', 'cny', 'pboc'],
+  ],
+  ['美国', /美国|华尔街/g, ['fed', 'us', 'ust', 'usd']],
+  ['欧洲', /欧洲|欧元区|英国/g, ['ecb', 'eur', 'gbp']],
+  ['日本', /日本/g, ['boj', 'jp', 'jpy']],
+  ['亚太', /亚太|亚洲|韩国|澳大利亚|印度|东南亚/g, []],
+  ['全球', /全球|世界经济|跨资产/g, []],
 ];
 
 /** 从智堡正文中抽取可追溯的结论与结构化维度，不凭空生成观点。 */
@@ -69,8 +75,9 @@ export function analyzeResearch(title: string, summary = '', content = ''): Matr
   const horizon = inferHorizon(haystack);
   tags.push({ dimension: 'horizon', value: horizon, score: 0.65 });
 
-  for (const [region, keywords] of REGIONS) {
-    const hits = keywords.filter((keyword) => mentions(haystack, keyword)).length;
+  for (const [region, words, topics] of REGIONS) {
+    const hits =
+      new Set(haystack.match(words)).size + topics.filter((key) => topicHits(TOPIC_BY_KEY.get(key)!, haystack)).length;
     if (hits) tags.push({ dimension: 'region', value: region, score: Math.min(1, 0.5 + hits * 0.12) });
   }
 

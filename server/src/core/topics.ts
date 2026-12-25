@@ -16,9 +16,27 @@ export interface Topic {
   keywords: string[];
   /** 对应的金十行情代码，有则在主题页顶部展示实时报价。 */
   code?: string;
-  /** 光看关键词会误伤的主题，用它代替关键词判断一篇研报是否相关。 */
+  /** 光看关键词会误伤的主题，用它代替关键词判断一篇研报是否相关；要带 g，才数得出命中了几种说法。 */
   match?: RegExp;
 }
+
+/** “今日股市”“近日经营”“7月10日央行公告”里的“日”属于前面的日期，和日本无关；“2026日股展望”不算日期。 */
+const NOT_DATE = '(?<!(?:(?<!\\d)\\d{1,2}|[一两几数今昨明当近每单首次同])\\s?)';
+
+/** 外国和地区。单写“央行”“国内”默认指中国，前面紧跟着这些的不是；单字是为了“欧央行”和“德国内需”。 */
+export const FOREIGN =
+  '(?<![中我全])国|[洲欧美英德法韩泰俄澳]|日本|瑞士|瑞典|挪威|加拿大|新西兰|土耳其|印度|印尼|俄罗斯|乌克兰|波兰|匈牙利|捷克|以色列|沙特|埃及|南非|巴西|墨西哥|阿根廷|智利|越南|马来西亚|菲律宾|新加坡';
+
+/**
+ * 在谈这种货币本身，而不是拿它报数：“目标价108美元”“数十亿欧元”“人民币120亿元”“以美元计价”“美元/桶”都不算。
+ * “中美元首会晤”里的“美元”根本不是一个词。
+ */
+const currency = (name: string, not: string, also: string) =>
+  new RegExp(
+    `(?<![\\d一二两三四五六七八九十百千万亿几]\\s?[多余]?\\s?元?\\s?)${name}` +
+      `(?!首|计|\\s*[\\d.,]*\\s*[百千万亿元]|\\/(?!\\S{0,5}(?:元|币|镑|郎|比索|里拉|卢比))${not})|${also}`,
+    'gi',
+  );
 
 export const TOPIC_GROUP_LABEL: Record<TopicGroup, string> = {
   commodity: '大宗商品',
@@ -30,7 +48,11 @@ export const TOPIC_GROUP_LABEL: Record<TopicGroup, string> = {
 
 export const TOPICS: Topic[] = [
   // 大宗商品
-  { key: 'gold', label: '黄金', group: 'commodity', code: 'XAUUSD', keywords: ['黄金', '金价'] },
+  {
+    key: 'gold', label: '黄金', group: 'commodity', code: 'XAUUSD', keywords: ['黄金', '金价'],
+    // “黄金周”“黄金时段”和“资金价格”“租金价格”都不是在说黄金
+    match: /黄金(?!周|档|坑|时[代段间期]|[地路]段|分割|十年|年代|窗口|赛道|发展)|金价(?![格值])/g,
+  },
   { key: 'silver', label: '白银', group: 'commodity', code: 'XAGUSD', keywords: ['白银'] },
   { key: 'oil', label: '原油', group: 'commodity', code: 'USOIL', keywords: ['原油', '油价', '欧佩克'] },
   { key: 'gas', label: '天然气', group: 'commodity', code: 'NGAS', keywords: ['天然气'] },
@@ -39,59 +61,86 @@ export const TOPICS: Topic[] = [
   // 外汇
   {
     key: 'usd', label: '美元', group: 'fx', keywords: ['美元', '美元指数'],
-    // “目标价108美元”是计价单位，不应把所有美股公司报告都归到美元交易主题
-    match: /美元(?:指数|汇率|周期|资产|流动性|走强|走弱|升值|贬值|兑)|DXY|USD(?:CNH|JPY|CHF|CAD|Index)/i,
+    match: currency('美元', '|债|兑付', '美元兑(?!付)|DXY|USD(?:CNH|JPY|CHF|CAD|Index)'),
   },
   {
     key: 'eur', label: '欧元', group: 'fx', code: 'EURUSD', keywords: ['欧元'],
     // “欧元区通胀”讲的是宏观，不是欧元汇率
-    match: /欧元(?!区)|EURUSD/i,
+    match: currency('欧元', '|区', 'EURUSD'),
   },
-  { key: 'jpy', label: '日元', group: 'fx', code: 'USDJPY', keywords: ['日元'] },
-  { key: 'cny', label: '人民币', group: 'fx', code: 'USDCNH', keywords: ['人民币', '离岸人民币'] },
-  { key: 'gbp', label: '英镑', group: 'fx', code: 'GBPUSD', keywords: ['英镑'] },
+  { key: 'jpy', label: '日元', group: 'fx', code: 'USDJPY', keywords: ['日元'], match: currency('日元', '', 'USDJPY') },
+  {
+    key: 'cny', label: '人民币', group: 'fx', code: 'USDCNH', keywords: ['人民币', '离岸人民币'],
+    match: currency('人民币', '', 'USDCN[HY]'),
+  },
+  { key: 'gbp', label: '英镑', group: 'fx', code: 'GBPUSD', keywords: ['英镑'], match: currency('英镑', '', 'GBPUSD') },
 
   // 利率与央行
   { key: 'fed', label: '美联储', group: 'rates', keywords: ['美联储', 'FOMC', '鲍威尔'] },
-  { key: 'ecb', label: '欧洲央行', group: 'rates', keywords: ['欧洲央行', 'ECB'] },
-  { key: 'boj', label: '日本央行', group: 'rates', keywords: ['日本央行'] },
+  { key: 'ecb', label: '欧洲央行', group: 'rates', keywords: ['欧洲央行', '欧央行', 'ECB'] },
+  {
+    key: 'boj', label: '日本央行', group: 'rates', keywords: ['日本央行'],
+    match: new RegExp(`日本央行|${NOT_DATE}日央行`, 'g'),
+  },
   {
     key: 'pboc', label: '中国央行', group: 'rates', keywords: ['中国央行', '央行', 'LPR', 'MLF'],
-    // 单写“央行”默认指中国央行，但“欧洲央行”“日本央行”“多国央行”不是
-    match: /中国央行|人民银行|(?<![\u4e00-\u9fff])央行|我国央行|(?<![A-Za-z])(?:LPR|MLF|PBOC)(?![A-Za-z])/i,
+    // “市场预期央行降准”说的是中国央行；“欧央行”“日央行”“多国央行”不是，“央行购金”说的是各国
+    match: new RegExp(
+      `中国央行|人民银行|(?<!${FOREIGN}|${NOT_DATE}日|全球|海外|境外|国外|主要|其他|新兴市场|发达市场|经济体|G\\d+|[多数家些大])央行(?!们|[购买]金)|(?<![A-Za-z])(?:LPR|MLF|PBOC)(?![A-Za-z])`,
+      'gi',
+    ),
   },
-  { key: 'ust', label: '美债', group: 'rates', keywords: ['美债', '国债收益率'] },
+  {
+    key: 'ust', label: '美债', group: 'rates', keywords: ['美债', '国债收益率'],
+    // 只写“国债收益率”多半是中国或日本的；“中美国债利差”“美国10年期国债”才算
+    match: /美债|美国?[\d\s一二两三五七十个年月期长中短超端的]*国债(?![务券])|(?<![A-Za-z])(?:Treasury|Treasuries|UST)(?![A-Za-z])/gi,
+  },
 
   // 股票市场
   { key: 'ashare', label: 'A股', group: 'equity', code: '000001', keywords: ['A股', '上证'] },
   { key: 'hk', label: '港股', group: 'equity', code: 'HSI', keywords: ['港股', '恒生'] },
   { key: 'us', label: '美股', group: 'equity', code: 'SPX', keywords: ['美股', '标普'] },
-  { key: 'jp', label: '日股', group: 'equity', code: 'N225', keywords: ['日经', '日股'] },
+  {
+    key: 'jp', label: '日股', group: 'equity', code: 'N225', keywords: ['日经', '日股'],
+    match: new RegExp(
+      `${NOT_DATE}日股(?![价票东权本息])|${NOT_DATE}日经(?![济营纪过理由常历销贸]|新闻|亚洲|中文)|东证(?:股价)?指数`,
+      'g',
+    ),
+  },
 
   // 宏观主题
   { key: 'inflation', label: '通胀', group: 'macro', keywords: ['通胀', 'CPI'] },
   { key: 'jobs', label: '就业', group: 'macro', keywords: ['非农', '就业'] },
   { key: 'tariff', label: '关税', group: 'macro', keywords: ['关税', '贸易'] },
-  { key: 'geo', label: '地缘', group: 'macro', keywords: ['地缘', '中东'] },
+  {
+    key: 'geo', label: '地缘', group: 'macro', keywords: ['地缘', '中东'],
+    // “中东部地区”是国内的中部和东部，“中东欧”是欧洲
+    match: /地缘|中东(?![部欧])/g,
+  },
   { key: 'ai', label: 'AI 算力', group: 'macro', keywords: ['AI', '算力', '半导体'] },
 ];
 
 export const TOPIC_BY_KEY = new Map(TOPICS.map((t) => [t.key, t]));
 
+/** 词的哪一侧是英文，那一侧就得断在词边界上；中文没有词边界，照常按子串算。 */
+const bounded = (term: string, letters: string): string =>
+  (/^[\x21-\x7e]/.test(term) ? `(?<![${letters}])` : '') +
+  escapeRegex(term) +
+  (/[\x21-\x7e]$/.test(term) ? `(?![${letters}])` : '');
+
 /**
  * 词是否真的出现在文中，不分大小写。
  *
- * 英文词要求前后都不是字母：“AI”不该命中 Thailand、said，“ECB”不该命中别的缩写。
- * 中文没有词边界，照常按子串算。
+ * “AI”不该命中 Thailand、said，“A股”也不该命中“Meta股价”。
  */
 export function mentions(text: string, term: string): boolean {
-  if (!/^[\x20-\x7e]+$/.test(term)) return text.toLowerCase().includes(term.toLowerCase());
-  return new RegExp(`(?<![A-Za-z])${escapeRegex(term)}(?![A-Za-z])`, 'i').test(text);
+  if (!/^[\x21-\x7e]|[\x21-\x7e]$/.test(term)) return text.includes(term);
+  return new RegExp(bounded(term, 'A-Za-z'), 'i').test(text);
 }
 
-/** 一段文字命中了某个主题的几个关键词，0 表示不相关。 */
+/** 一段文字用了某个主题的几种说法，0 表示不相关。 */
 export function topicHits(topic: Topic, text: string): number {
-  if (topic.match) return topic.match.test(text) ? 1 : 0;
+  if (topic.match) return new Set(text.match(topic.match)).size;
   return topic.keywords.filter((keyword) => mentions(text, keyword)).length;
 }
 
@@ -115,26 +164,26 @@ const COMPANIES: string[][] = [
   ['Arm', 'ARM'], ['博通', 'Broadcom'], ['甲骨文', 'Oracle'], ['Salesforce'], ['Palantir'], ['Roblox'], ['Uber', '优步'],
   ['SpaceX'], ['OpenAI'], ['Anthropic'], ['Coinbase'], ['Snowflake'], ['Dell', '戴尔'], ['HPE'], ['Cisco', '思科'],
   // 半导体供应链
-  ['台积电', 'TSMC'], ['SK海力士'], ['三星', 'Samsung'], ['美光', 'Micron'], ['阿斯麦', 'ASML'],
-  ['应用材料'], ['中芯国际'], ['海光信息'], ['寒武纪'],
+  ['台积电', 'TSMC'], ['SK海力士', 'SK Hynix', 'SK hynix'], ['三星', 'Samsung'], ['美光', 'Micron'], ['阿斯麦', 'ASML'],
+  ['应用材料', 'Applied Materials'], ['中芯国际', 'SMIC'], ['海光信息'], ['寒武纪'], ['京东方', '京东方面板'],
   // 消费
-  ['耐克', 'Nike'], ['Lululemon'], ['阿迪达斯', 'Adidas'], ['星巴克', 'Starbucks'], ['麦当劳'],
+  ['耐克', 'Nike'], ['Lululemon', 'lululemon'], ['阿迪达斯', 'Adidas'], ['星巴克', 'Starbucks'], ['麦当劳', 'McDonald'],
   ['安踏体育', '安踏'], ['李宁'], ['滔搏'], ['宝胜'], ['茅台'], ['五粮液'], ['农夫山泉'], ['蜜雪冰城'],
-  ['菲利普莫里斯'], ['宝洁'], ['联合利华'],
+  ['菲利普莫里斯', 'Philip Morris'], ['宝洁', 'Procter & Gamble'], ['联合利华', 'Unilever'],
   // 医药生物
-  ['康方生物'], ['三生制药'], ['百济神州'], ['恒瑞医药'], ['药明康德'], ['药明生物'], ['信达生物'],
+  ['康方生物'], ['三生制药'], ['百济神州'], ['恒瑞医药'], ['药明康德'], ['药明生物'], ['信达生物'], ['阿里健康'], ['京东健康'],
   ['礼来', 'Eli Lilly'], ['诺和诺德', 'Novo Nordisk'], ['辉瑞', 'Pfizer'], ['默沙东'],
   // 金融
-  ['摩根士丹利'], ['高盛', 'Goldman Sachs', 'Goldman'], ['摩根大通', 'JPMorgan'], ['花旗'], ['汇丰'], ['瑞银', 'UBS'],
-  ['巴克莱', 'Barclays'], ['野村', 'Nomura'], ['伯克希尔'], ['Stifel'],
+  ['摩根士丹利', 'Morgan Stanley'], ['高盛', 'Goldman Sachs', 'Goldman'], ['摩根大通', 'JPMorgan'], ['花旗', 'Citigroup'], ['汇丰', 'HSBC'], ['瑞银', 'UBS'],
+  ['巴克莱', 'Barclays'], ['野村', 'Nomura'], ['伯克希尔', 'Berkshire Hathaway'], ['Stifel'],
   // 工业能源
   ['GE Vernova'], ['西屋制动', 'Wabtec'], ['TE Connectivity'], ['Teledyne'], ['Range Resources'],
-  ['RPM International'], ['普尔特'], ['卡特彼勒'], ['波音', 'Boeing'], ['空客', 'Airbus'],
-  ['埃克森美孚'], ['雪佛龙'], ['壳牌', 'Shell'], ['BP', '英国石油'], ['道达尔'],
-  ['杰瑞股份'], ['宁德时代'], ['比亚迪'], ['隆基绿能'], ['阳光电源'],
+  ['RPM International'], ['普尔特', 'PulteGroup'], ['卡特彼勒', 'Caterpillar'], ['波音', 'Boeing'], ['空客', 'Airbus'],
+  ['埃克森美孚', 'ExxonMobil', 'Exxon Mobil'], ['雪佛龙', 'Chevron'], ['壳牌', 'Shell'], ['BP', '英国石油'], ['道达尔', 'TotalEnergies'],
+  ['杰瑞股份'], ['宁德时代'], ['比亚迪', 'BYD'], ['比亚迪电子'], ['隆基绿能'], ['阳光电源'],
   // 平台互联网
-  ['腾讯'], ['阿里巴巴', '阿里'], ['美团'], ['京东'], ['拼多多'], ['字节跳动'], ['小米'], ['华为'],
-  ['百度'], ['网易'], ['快手'], ['理想汽车'], ['小鹏汽车'], ['蔚来'], ['月之暗面'],
+  ['腾讯', 'Tencent'], ['阿里巴巴', '阿里', 'Alibaba'], ['美团', 'Meituan'], ['京东', '京东方面', 'JD.com'], ['京东物流'], ['拼多多', 'PDD'], ['字节跳动'], ['小米', 'Xiaomi'], ['华为', 'Huawei'],
+  ['百度', 'Baidu'], ['网易', 'NetEase'], ['快手'], ['理想汽车', 'Li Auto'], ['小鹏汽车', 'XPeng'], ['蔚来', 'NIO'], ['月之暗面'],
 ];
 
 /**
@@ -145,10 +194,12 @@ const COMPANY_PATTERNS = COMPANIES.flatMap((names) => names.map((written) => ({ 
   .sort((a, b) => b.written.length - a.written.length)
   .map(({ name, written }) => ({
     name,
-    pattern: /^[\x20-\x7e]+$/.test(written)
-      ? new RegExp(`(?<![A-Za-z0-9]|[\\d个]\\s?)${escapeRegex(written)}(?![A-Za-z0-9])`, 'g')
-      : new RegExp(escapeRegex(written), 'g'),
+    pattern: new RegExp((/^[\x21-\x7e]/.test(written) ? '(?<![\\d个]\\s?)' : '') + bounded(written, 'A-Za-z0-9'), 'g'),
   }));
+
+/** 欧美光伏、欧美团队、加快手术、东京东证、航空客运、略微软化：字和公司名撞在一起，认公司之前先抹掉。 */
+const LOOKALIKE =
+  /光伏|团[队体]|[加尽]快|[东南北]京|航空|软化|晨星三星|三星级|苹果期货|Meta(?:分析(?!师)|-analysis)/gi;
 
 /** 明显不是公司的前缀词，避免「数据中心：」「减持解析：」被当成公司。 */
 const NOT_COMPANY = new Set([
@@ -165,12 +216,21 @@ const NOT_COMPANY = new Set([
   '化工', '农业', '科技', '人工智能', '新能源', '新能源车', '电动车', '光伏', '储能', '风电', '机器人', '存储', '软件', '硬件',
   '互联网', '医药', '消费', '银行', '保险', '券商', '地产', '房地产', '汽车', '航运', '航空', '公用事业', 'ESG', 'ETF',
   // 数据与事件
-  'GDP', 'PPI', 'PMI', 'PCE', '降息', '加息', '财政', '货币政策', '经济', '周报', '月报', '日报',
+  'GDP', 'PPI', 'PMI', 'PCE', '降息', '加息', '财政', '货币政策', '经济', '周报', '月报', '日报', '第三方支付',
+  // 机构与人物
+  'IMF', 'OECD', 'WTO', 'IEA', 'EIA', 'BIS', '世界银行', '特朗普', '拜登', '贝森特', '拉加德', '植田和男', '马斯克',
   ...TOPICS.flatMap((t) => [t.label, ...t.keywords]),
 ]);
 
 const GENERIC_TAIL =
-  /(行业|市场|板块|指数|策略|综述|前瞻|解读|纪要|报告|展望|月报|周报|日报|晨会|经济|楼市|房地产|股市|债市|出口|进口|通胀|汇率|利率|央行|货币政策|财政|关税|贸易|就业|宏观|价格|产业链?|会议|观察|点评|总结|指南)$/;
+  /(行业|市场|板块|指数|策略|综述|前瞻|解读|纪要|报告|展望|月报|周报|日报|晨会|经济|楼市|房地产|股市|债市|出口|进口|通胀|汇率|利率|央行|货币政策|财政|关税|贸易|就业|宏观|价格|产业链?|会议|观察|点评|总结|指南|回顾|趋势|配置|分析|要闻|[看读]懂|收益率|[部署委]|(?<!招商)局|法院|组织|(?:委员|协|联合|监|理事)会)$/;
+
+/** 英文短语里的这些词说明它是专题而不是公司；财报电话会的标题一定以公司名开头，不用看这个。 */
+const GENERIC_ENGLISH =
+  /\b(?:outlook|weekly|monthly|daily|update|preview|review|earnings|macro|markets?|rates|credit|debt|bonds?|equity|equities|inflation|econom\w*|trends?|stocks|sectors?|demand)\b/i;
+
+/** 英文公司名常超过 14 个字符（Constellation Energy），英文短语也一样长，标题写明是在说公司才放宽。 */
+const ABOUT_COMPANY = /业绩|财报|电话会|目标价|评级|首次覆盖|买入|增持|减持/;
 
 /**
  * 从标题里抽取公司名。
@@ -183,10 +243,10 @@ const GENERIC_TAIL =
 export function extractCompanies(title: string): string[] {
   const found = matchDictionary(title);
 
-  const call = /^(.{2,24}?)\s*20\d{2}\s*(?:年|财年).*(?:季度|财年|业绩|财报|电话会|年报|中报)/.exec(title);
-  const prefix = /^([^：:]{2,14})[：:]/.exec(title);
+  const call = /^(.{2,60}?)\s*20\d{2}\s*(?:年|财年).*(?:季度|财年|业绩|财报|电话会|年报|中报)/.exec(title);
+  const prefix = /^([^：:]{2,60})[：:]/.exec(title);
   for (const raw of [call?.[1], prefix?.[1]]) {
-    const candidate = raw ? cleanCandidate(raw) : null;
+    const candidate = raw ? cleanCandidate(raw, title) : null;
     // 前缀里已经有词典认识的公司（“英伟达与AMD：…”），就不再把整段当成一家新公司
     if (candidate && !matchDictionary(candidate).size) found.add(candidate);
   }
@@ -196,7 +256,7 @@ export function extractCompanies(title: string): string[] {
 
 function matchDictionary(text: string): Set<string> {
   const found = new Set<string>();
-  let rest = text;
+  let rest = text.replace(LOOKALIKE, '\0');
   for (const { name, pattern } of COMPANY_PATTERNS) {
     rest = rest.replace(pattern, () => {
       found.add(name);
@@ -206,15 +266,17 @@ function matchDictionary(text: string): Set<string> {
   return found;
 }
 
-function cleanCandidate(raw: string): string | null {
-  // 去掉括号里的英文别名、破折号后缀，以及首尾标点
+function cleanCandidate(raw: string, title: string): string | null {
+  // 去掉括号里的英文别名、破折号后缀（Coca-Cola 里的连字符不算），以及首尾标点
   // （电话会标题「America Movil：2026年第二季度…」会把冒号一起捕获进来）
   const s = raw
     .replace(/[（(][^）)]*[）)]/g, '')
-    .replace(/[-—–].*$/, '')
+    .replace(/(?:[—–]|(?<![\p{Script=Latin}\d])-|-(?![\p{Script=Latin}\d])).*$/u, '')
     .replace(/^[\s：:，,、.。·|/-]+|[\s：:，,、.。·|/-]+$/g, '')
     .trim();
-  if (!s || s.length < 2 || s.length > 14) return null;
+  const english = /^[\p{Script=Latin}\d\s.,&'’!/+-]+$/u.test(s);
+  if (s.length < 2 || s.length > (english && ABOUT_COMPANY.test(title) ? 48 : 14)) return null;
+  if (english && GENERIC_ENGLISH.test(s) && !/(?:业绩|财报).*电话会/.test(title)) return null;
   if (NOT_COMPANY.has(s)) return null;
   // 纯行业词/纯数字不算公司
   if (/^[\d\s%.]+$/.test(s)) return null;
