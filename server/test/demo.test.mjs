@@ -82,6 +82,7 @@ test('翻历史拿到的是更早的一段，和后一段接得上；同一分�
     assert.ok(all.every((b, i) => i === 0 || b.open === all[i - 1].close), code);
     assert.ok(all.every((b) => Math.abs(Number(b.close) / Number(b.open) - 1) < 0.001 && Number(b.high) / Number(b.low) - 1 < 0.002), code);
     assert.ok(new Set(all.map((b) => b.close)).size > 20, `${code} 的线几乎不动`);
+    assert.ok(all.every((b, i) => i < 4 || !all.slice(i - 3, i + 1).every((x, k) => x.volume > all[i - 4 + k].volume)), `${code} 的成交量一路往上爬，成了锯齿`);
 
     assert.deepEqual((await jin10.getKline(code)).klines, latest, code);
     assert.deepEqual(await jin10.getQuote(code), await jin10.getQuote(code), code);

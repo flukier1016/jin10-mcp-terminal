@@ -166,7 +166,7 @@ function barAt(code: string, minute: number): KlineBar {
     close: close.toFixed(digits),
     high: (Math.max(open, close) * (1 + wick(1.7))).toFixed(digits),
     low: (Math.min(open, close) * (1 - wick(2.3))).toFixed(digits),
-    volume: 180 + ((minute * 97 + hash(code)) % 2_400),
+    volume: 180 + ((minute * 1_499 + hash(code)) % 2_400),
   };
 }
 
