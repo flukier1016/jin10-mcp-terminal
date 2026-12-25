@@ -12,13 +12,15 @@ vi.mock('lightweight-charts', () => import('./fakeCharts'));
 const CARDS = '.heat-cell, .news-item, .tl-item, .res-card, .matrix-card-open, .wb-quote, .wl-main, .wl-del';
 /** 画得小，靠 ::after 上下多接住几个像素或铺满整条，jsdom 量不到。 */
 const CAPSULES = '.tl-chip, .tl-open, .matrix-tags button, .flash-link';
+/** 图表库自带的标志，大小由它定。压在图的角上，再放大，拖着看图时容易误点出去。 */
+const LOGO = '#tv-attr-logo';
 
 const tooShort = () => {
   const controls = all('button, a[href], input, [role="button"]');
   // 页面没画出来的话，后面怎么查都是“没有问题”
   expect(controls.length).toBeGreaterThan(12);
   return controls
-    .filter((el) => !el.matches(`${CARDS}, ${CAPSULES}`))
+    .filter((el) => !el.matches(`${CARDS}, ${CAPSULES}, ${LOGO}`))
     .filter((el) => !(parseFloat(getComputedStyle(el).minHeight) >= 40))
     .map((el) => el.className || el.tagName);
 };

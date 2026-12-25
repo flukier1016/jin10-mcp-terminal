@@ -80,7 +80,8 @@ export function Chart({ code, bars, now, livePrice, digits, scheme, theme, loadi
         textColor: p.text,
         fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace",
         fontSize: 11,
-        attributionLogo: false,
+        // 图表库的许可要求页面上有指向 tradingview.com 的链接，它自带的标志就是，别关
+        attributionLogo: true,
       },
       grid: {
         vertLines: { color: p.grid },
@@ -223,7 +224,9 @@ export function Chart({ code, bars, now, livePrice, digits, scheme, theme, loadi
 
   return (
     <div className="chart-wrap">
-      <div className="chart-host" ref={hostRef} role="img" aria-label={`${code} 分钟 K 线图`} />
+      {/* 名字写在旁边：图里有个链接（图表库的标志），整块当成图片，读屏就进不去了 */}
+      <span className="sr-only" role="img" aria-label={`${code} 分钟 K 线图`} />
+      <div className="chart-host" ref={hostRef} />
       {late && (
         <div className="chart-note">
           图表截至 {bjDate(last.time * 1000) !== bjDate(now) && `${bjDate(last.time * 1000)} `}

@@ -82,6 +82,28 @@ describe('K 线图', () => {
     }
   });
 
+  it('图上留着图表库的标志（许可要求）；它不包在图片里，读屏才碰得到，图自己也有名字', () => {
+    render(<Chart {...base} bars={bars('1')} />);
+    const logo = screen.getByRole<HTMLAnchorElement>('link', { name: 'Charting by TradingView' });
+    expect(logo.href).toBe('https://www.tradingview.com/');
+    expect(logo.closest('[role="img"]')).toBeNull();
+    expect(screen.getByRole('img', { name: 'XAUUSD 分钟 K 线图' })).toBeTruthy();
+  });
+
+  it('坐标文字夜间够亮、日间够暗，图表库才会给标志挑对深浅；切换日夜也跟着换', () => {
+    // 它拿坐标文字的灰度和 160 比，更亮的才当成深色底
+    const gray = () => {
+      const [r, g, b] = [1, 3, 5].map((i) => parseInt(chart().options.layout!.textColor!.slice(i, i + 2), 16));
+      return 0.199 * r! + 0.687 * g! + 0.114 * b!;
+    };
+    const view = render(<Chart {...base} theme="dark" />);
+    expect(gray()).toBeGreaterThan(160);
+    view.rerender(<Chart {...base} theme="light" />);
+    expect(gray()).toBeLessThan(160);
+    view.rerender(<Chart {...base} theme="dark" />);
+    expect(gray()).toBeGreaterThan(160);
+  });
+
   it.each([
     ['EURUSD', ['1.13990', '1.14010'], 5],
     ['USDJPY', ['163.569', '163.6'], 3],

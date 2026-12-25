@@ -38,6 +38,7 @@ export class FakeSeries {
 
 interface ChartOptions {
   [key: string]: unknown;
+  layout?: { attributionLogo?: boolean; textColor?: string };
   timeScale?: { rightOffset?: number; lockVisibleTimeRangeOnResize?: boolean };
 }
 
@@ -58,6 +59,8 @@ export class FakeChart {
   /** 铺满全图的次数：每多一次，用户自己的缩放就被冲掉一次。 */
   fits = 0;
   removed = false;
+  /** 图上自带的那个标志。 */
+  logo?: HTMLAnchorElement;
   width = 300;
   /** 看得到第几根到第几根。 */
   visible = { from: 0, to: 0 };
@@ -99,6 +102,7 @@ export class FakeChart {
 
   remove(): void {
     this.removed = true;
+    this.logo?.remove();
   }
 }
 
@@ -110,8 +114,17 @@ export const ColorType = { Solid: 'solid' };
 export const CrosshairMode = { Normal: 0 };
 export const LineStyle = { Dotted: 1, Dashed: 2 };
 
-export function createChart(_host: unknown, options?: ChartOptions): FakeChart {
+export function createChart(host: HTMLElement, options?: ChartOptions): FakeChart {
   const chart = new FakeChart(options);
+  // 和真库一样：没关掉的话，画布上压着一个指向官网的标志
+  if (options?.layout?.attributionLogo !== false) {
+    chart.logo = Object.assign(document.createElement('a'), {
+      id: 'tv-attr-logo',
+      href: 'https://www.tradingview.com/',
+      title: 'Charting by TradingView',
+    });
+    host.append(chart.logo);
+  }
   charts.push(chart);
   return chart;
 }
