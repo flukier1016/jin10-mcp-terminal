@@ -2,7 +2,7 @@ import { config } from '../config.js';
 import type { FetchOptions, Jin10Service } from '../mcp/jin10.js';
 import type { QuotaLedger } from './quota.js';
 import type { StreamBus } from './bus.js';
-import { McpAuthError, McpRateLimitError, McpToolError, McpTransportError } from '../mcp/client.js';
+import { McpAuthError, McpProtocolError, McpRateLimitError, McpToolError, McpTransportError } from '../mcp/client.js';
 import { toPublicError } from './errors.js';
 import { flashKey, mergeLatest, pageBefore, unbroken } from './feed.js';
 import { reopenedSince, withBars, type QuoteSnapshot } from './price.js';
@@ -60,6 +60,8 @@ const BENCH_MIN_MS = MINUTE;
 const BENCH_MAX_MS = 60 * MINUTE;
 /** 同一通道连续这么多个内置品种都被上游拒绝，就当成通道本身有问题，整体退避。 */
 const BAD_CODE_STREAK = 3;
+/** 维护结束后给被牵连的品种一次马上重试的机会，隔这么久才能再给一次。 */
+const PARDON_MS = 60 * MINUTE;
 /** 被拒过的品种最多占这么多分之一的调用，免得几个坏代码把别人的刷新挤掉。 */
 const RETRY_SHARE = 5;
 /** 访客打开图表时，这么新的 K 线直接复用。 */
@@ -88,7 +90,8 @@ const RESEED_MS = 3 * MINUTE;
  *     报价通道看“多久没取过完整报价”，保证每个品种的今开都会定期更新；
  *     K 线通道看“价格多久没核对过”，自然落在两次完整报价的中间。
  *  4. 每条通道任何时刻只有一条执行链；访客进出只会让它提前跑，不会叠加出第二条。
- *  5. 单个品种取不到只罚它自己歇着，连接故障才让整条通道退避。
+ *  5. 单个品种取不到只罚它自己歇着，连接故障才让整条通道退避。超时、500 这类分不清是谁的问题，
+ *     就换一个品种试：换了能取到，是那个品种的问题；换了也不行，才是上游的问题。
  */
 export class Scheduler {
   private readonly loops = new Map<LoopKey, Loop>();
@@ -115,6 +118,9 @@ export class Scheduler {
   private readonly inflight = new Map<string, Promise<unknown>>();
   /** 最近取不到的品种：先放一放，避免一个坏代码堵住整条通道。 */
   private readonly benched = new Map<string, { failures: number; until: number; err: unknown }>();
+  /** 刚刚超时或报 500 的品种，还分不清是它的问题还是上游的问题。 */
+  private readonly suspect: Record<'quote' | 'kline', { code: string; err: unknown } | null> = { quote: null, kline: null };
+  private readonly pardonedAt = { quote: -Infinity, kline: -Infinity };
   private readonly badStreak = { quote: 0, kline: 0 };
   private readonly turns = { quote: 0, kline: 0 };
   /** 上一次看到的“正在看图表的品种”，用来认出谁是新打开的。 */
@@ -130,6 +136,8 @@ export class Scheduler {
   private idleSince: number | null = null;
   /** 今开早于这一刻的品种按冷启动处理，尽快重取一遍。 */
   private coldBefore = 0;
+  /** 分钟线取回来是空的：没核对到价格，不能算更新过，但也不能让它一直排在最前面。 */
+  private readonly emptyAt = new Map<string, number>();
   /** 今开还是上一场的品种，以及从什么时候起该重取。 */
   private readonly reseedAt = new Map<string, number>();
 
@@ -326,22 +334,45 @@ export class Scheduler {
   private unseeded(code: string): boolean {
     const snap = this.quotes.get(code);
     const cold = !snap || snap.seededAt < this.coldBefore || (this.reseedAt.get(code) ?? Infinity) <= Date.now();
-    return cold && !this.benched.has(`quote:${code}`);
+    return cold && !this.rejected('quote', code);
   }
 
   /** 这一轮能取的品种。被拒过的歇够了也只偶尔轮到，除非已经没有别的可取。 */
   private candidates(kind: 'quote' | 'kline', codes: string[]): string[] {
     const ready = this.available(kind, codes);
-    const good = ready.filter((c) => !this.benched.has(`${kind}:${c}`));
-    const rejected = ready.filter((c) => this.benched.has(`${kind}:${c}`));
+    const good = ready.filter((c) => !this.rejected(kind, c));
+    const rejected = ready.filter((c) => this.rejected(kind, c));
     const theirTurn = ++this.turns[kind] % RETRY_SHARE === 0;
     return !good.length || (theirTurn && rejected.length) ? rejected : good;
   }
 
-  /** 去掉正在歇着的品种。 */
+  /** 去掉正在歇着的品种；刚才失败得不明不白的那个也先放一放，换一个试。 */
   private available(kind: 'quote' | 'kline', codes: string[]): string[] {
     const now = Date.now();
-    return codes.filter((c) => (this.benched.get(`${kind}:${c}`)?.until ?? 0) <= now);
+    const ready = codes.filter((c) => (this.benched.get(`${kind}:${c}`)?.until ?? 0) <= now);
+    const others = ready.filter((c) => c !== this.suspect[kind]?.code);
+    return others.length ? others : ready;
+  }
+
+  /** 被上游拒绝过、之后还没成功过的。刚被赦免的不算，它有一次马上重试的机会。 */
+  private rejected(kind: 'quote' | 'kline', code: string): boolean {
+    return (this.benched.get(`${kind}:${code}`)?.until ?? 0) > 0;
+  }
+
+  /** 记下这个品种取不到，歇一会儿再试；连着失败就越歇越久。 */
+  private bench(key: string, err: unknown): void {
+    const failures = (this.benched.get(key)?.failures ?? 0) + 1;
+    this.benched.set(key, { failures, until: Date.now() + Math.min(BENCH_MAX_MS, BENCH_MIN_MS * 2 ** (failures - 1)), err });
+  }
+
+  /**
+   * 维护结束了：期间被拒的多半是被牵连的，不必等各自的停歇时间，马上再试一次。
+   * 真被拒绝的也混在里面，所以失败次数留着、隔一小时才放一次，否则每次放出来都要重新冲刺一轮，半夜就能把全天额度烧光。
+   */
+  private pardon(kind: 'quote' | 'kline'): void {
+    if (Date.now() - this.pardonedAt[kind] < PARDON_MS) return;
+    this.pardonedAt[kind] = Date.now();
+    for (const [key, entry] of this.benched) if (key.startsWith(`${kind}:`)) entry.until = 0;
   }
 
   /** 加权最陈旧优先：得分 = 已过去的时间 × 权重，取最高分。 */
@@ -350,7 +381,8 @@ export class Scheduler {
     let best: string | null = null;
     let bestScore = -1;
     for (const code of codes) {
-      const score = (now - (this.quotes.get(code)?.[since] ?? 0)) * this.weight(code);
+      const seen = Math.max(this.quotes.get(code)?.[since] ?? 0, since === 'at' ? (this.emptyAt.get(code) ?? 0) : 0);
+      const score = (now - seen) * this.weight(code);
       if (score > bestScore) {
         bestScore = score;
         best = code;
@@ -385,11 +417,7 @@ export class Scheduler {
         return value;
       })
       .catch((err: unknown) => {
-        if (isCodeProblem(err)) {
-          const failures = (this.benched.get(key)?.failures ?? 0) + 1;
-          const rest = Math.min(BENCH_MAX_MS, BENCH_MIN_MS * 2 ** (failures - 1));
-          this.benched.set(key, { failures, until: Date.now() + rest, err });
-        }
+        if (isCodeProblem(err)) this.bench(key, err);
         throw err;
       })
       .finally(() => this.inflight.delete(key));
@@ -400,14 +428,14 @@ export class Scheduler {
   private fetchQuote(code: string, options?: FetchOptions): Promise<QuoteSnapshot> {
     return this.fetchOnce(`quote:${code}`, async () => {
       const quote = await this.jin10.getQuote(code, options);
-      const bars = this.klines.get(code)?.bars ?? [];
+      const { bars, at: barsAt } = this.klines.get(code) ?? { bars: [], at: 0 };
       const at = Date.now();
       const snap = { quote, at, seededAt: at };
       // 刚开盘时上游给的可能还是上一场的报价，隔几分钟再要一次
       if (reopenedSince(snap, bars) === null) this.reseedAt.delete(code);
       else this.reseedAt.set(code, at + RESEED_MS);
       // 完整报价常比分钟线慢几分钟，直接换上去价格会往回跳
-      this.publishQuote(code, withBars(snap, bars), at);
+      this.publishQuote(code, withBars(snap, bars, barsAt), at);
       return this.quotes.get(code)!;
     });
   }
@@ -423,7 +451,7 @@ export class Scheduler {
         this.klines.delete(old);
       }
       this.bus.broadcast({ type: 'kline', code, ...snap });
-      this.refreshPriceFromBars(code, snap.bars);
+      this.refreshPriceFromBars(code, snap);
       return snap;
     });
   }
@@ -562,15 +590,18 @@ export class Scheduler {
    * 只数内置品种：它们肯定存在，接连被拒说明是上游在维护；访客加进来的代码取不到是常事，不能拖累大家。
    */
   private async tolerate(kind: 'quote' | 'kline', code: string, work: Promise<unknown>): Promise<void> {
+    const suspect = this.suspect[kind];
+    this.suspect[kind] = null;
     try {
       await work;
-      // 维护结束了：期间被拒的品种都是被牵连的，不必再等各自的停歇时间
-      if (this.badStreak[kind] >= BAD_CODE_STREAK) {
-        for (const key of this.benched.keys()) if (key.startsWith(`${kind}:`)) this.benched.delete(key);
-      }
+      if (suspect && suspect.code !== code) this.bench(`${kind}:${suspect.code}`, suspect.err);
+      if (this.badStreak[kind] >= BAD_CODE_STREAK) this.pardon(kind);
       this.badStreak[kind] = 0;
     } catch (err) {
-      if (!isCodeProblem(err)) throw err;
+      if (!isCodeProblem(err)) {
+        if (!suspect && isAmbiguous(err)) this.suspect[kind] = { code, err };
+        throw err;
+      }
       if (INSTRUMENT_BY_CODE.has(code) && ++this.badStreak[kind] >= BAD_CODE_STREAK) throw err;
       this.noteFailure(code, err);
     }
@@ -581,11 +612,12 @@ export class Scheduler {
    *
    * 停盘后重新开盘，手上的今开就是上一场的，马上补一份完整报价；拿到之前涨跌先留空。
    */
-  private refreshPriceFromBars(code: string, bars: KlineBar[]): void {
+  private refreshPriceFromBars(code: string, { bars, at }: KlineSnapshot): void {
     const snap = this.quotes.get(code);
     if (!snap) return;
+    if (!bars.length) return void this.emptyAt.set(code, at);
     if (reopenedSince(snap, bars) !== null) this.reseedAt.set(code, Date.now());
-    this.publishQuote(code, withBars(snap, bars));
+    this.publishQuote(code, withBars(snap, bars, at));
     if (this.unseeded(code)) this.kick('quote');
   }
 
@@ -709,8 +741,13 @@ export class Scheduler {
 
 export type Coverage = ReturnType<Scheduler['coverage']>;
 
-/** 上游明确说这个品种不行（不存在、已下架、没有报价），和连接、额度都无关。 */
-const isCodeProblem = (err: unknown): boolean => err instanceof McpToolError && !(err instanceof McpRateLimitError);
+/** 上游收到了、也答复了，但说这个品种不行（不存在、已下架、处理时出错），和连接、额度都无关。 */
+const isCodeProblem = (err: unknown): boolean =>
+  err instanceof McpProtocolError || (err instanceof McpToolError && !(err instanceof McpRateLimitError));
+
+/** 超时、500、读不懂的答复：可能是上游整体有问题，也可能只是这一个品种把它弄坏了。 */
+const isAmbiguous = (err: unknown): boolean =>
+  err instanceof McpTransportError && !(err instanceof McpAuthError) && err.kind !== 'unreachable' && err.status !== 429;
 
 /** 挑出没见过的条目并记住它们；记录条数封顶，先忘掉最早的。 */
 function takeFresh<T>(items: T[], seen: Set<string>, keyOf: (item: T) => string, max: number): T[] {

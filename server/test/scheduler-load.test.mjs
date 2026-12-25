@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 
 import { UNIVERSE, weightOf } from '../dist/core/universe.js';
-import { McpRateLimitError, McpToolError, McpTransportError } from '../dist/mcp/client.js';
+import { McpProtocolError, McpRateLimitError, McpToolError, McpTransportError } from '../dist/mcp/client.js';
 import { bar, beijing, offline, simulate } from '../test-support/sim.mjs';
 
 const MIN = 60_000;
@@ -277,11 +277,45 @@ test('完整报价比分钟线慢几分钟时，推给页面的时间不往回�
   assert.equal(times.filter((v, i) => i && v < times[i - 1]).length, 0);
 });
 
-test('总返回空分钟线的品种算核对过，不会一直霸着 K 线通道', async (t) => {
+test('总返回空分钟线的品种不会一直霸着 K 线通道，也不冒充刚核对过价格', async (t) => {
   const s = await sim(t, { start: beijing(9), reply: (tool, { code }) => (tool === 'get_kline' && code === 'BVSP' ? { code, klines: [] } : undefined) });
-  await s.advance(6 * HOUR, 5_000);
+  await s.advance(5 * MIN);
+  for (let i = 0; i < 36; i++) {
+    await s.advance(10 * MIN, 5_000);
+    const snap = s.scheduler.quotes.get('BVSP');
+    assert.equal(snap.at, snap.seededAt, '没核对到价格，更新时间还是上一次完整报价的');
+  }
   const calls = s.calls.filter((c) => c.tool === 'get_kline');
   assert.ok(calls.filter((c) => c.code === 'BVSP').length <= calls.length * 0.04);
+});
+
+for (const [name, fault] of [
+  ['协议错误', () => new McpProtocolError({ code: -32603, message: 'internal' })],
+  ['500', () => new McpTransportError('http', 'HTTP 500', { status: 500 })],
+  ['超时', () => new McpTransportError('timeout', '请求超时')],
+  ['读不懂的答复', () => new McpTransportError('malformed', '不是 JSON')],
+]) {
+  test(`一个品种总让上游报“${name}”，还有人开着它的图表：只有它自己停歇，别的照常`, async (t) => {
+    const s = await sim(t, { start: beijing(9), reply: (_tool, { code }) => { if (code === 'USOIL') throw fault(); } });
+    s.connect(['USOIL'], 'USOIL');
+    s.connect(['XAUUSD'], 'XAUUSD');
+    await s.advance(HOUR, 2_000);
+    assert.equal(s.scheduler.quotes.size, UNIVERSE.length - 1);
+    const gold = s.calls.filter((c) => c.tool === 'get_kline' && c.code === 'XAUUSD').length;
+    assert.ok(gold >= 35, `黄金的图表一小时只更新了 ${gold} 次`);
+    const bad = s.calls.filter((c) => c.code === 'USOIL').length;
+    assert.ok(bad <= 24, `在坏品种上花了 ${bad} 次`);
+    assert.equal(s.scheduler.status.upstream.mcp, 'up');
+  });
+}
+
+test('列表里相邻的三个品种从开机起就一直被拒：只在开头多试几次，不会反复冲刺把额度烧光', async (t) => {
+  const bad = UNIVERSE.slice(10, 13).map((i) => i.code);
+  const s = await sim(t, { start: beijing(0), reply: (tool, { code }) => { if (bad.includes(code)) throw new McpToolError(tool, '暂无报价'); } });
+  await s.advance(3 * HOUR, 5_000);
+  const used = s.count('get_quote');
+  assert.ok(used <= 33 + 3 * 56 + 20, `三个小时用了 ${used} 次`);
+  assert.equal(s.scheduler.quotes.size, UNIVERSE.length - 3);
 });
 
 test('品种列表晚到：已经打开的页面收得到，正在看的新品种马上有图；没到之前不去轮询不认识的代码', async (t) => {

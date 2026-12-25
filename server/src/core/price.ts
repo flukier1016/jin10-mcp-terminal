@@ -50,15 +50,16 @@ export function reopenedSince({ quote, seededAt }: QuoteSnapshot, bars: KlineBar
  * 用报价之后的分钟线把它往前推：现价取最后一根，最高最低把中间每一根都算进去（只看最后一根会漏掉尖峰，
  * 和同屏的图表对不上），涨跌按同一个基准重算。成交量是分钟量不是累计量，保持原值。
  *
- * 分钟线还没有报价新时原样返回，价格不能倒退。
+ * 分钟线还没有报价新时原样返回，价格不能倒退。还没走完的那一根只新到取回来的那一刻（barsAt），
+ * 不能当成已经走到这一分钟的末尾，否则会盖掉在它之后取的报价。
  *
  * 报价是上一场的，今开就不能再用：今开和涨跌留空，最高最低只算新一场的，等下一份完整报价来补齐。
  */
-export function withBars(snap: QuoteSnapshot, bars: KlineBar[]): Quote {
+export function withBars(snap: QuoteSnapshot, bars: KlineBar[], barsAt: number): Quote {
   const { quote, at } = snap;
   // 报价不可能来自取到它之后；自带的时间读不懂或跑到了未来，就按取到的时刻算
   const quotedAt = Math.min(parseTime(quote.time) || at, at);
-  const newer = bars.filter((b) => (b.time + 60) * 1000 > quotedAt);
+  const newer = bars.filter((b) => Math.min((b.time + 60) * 1000, barsAt) > quotedAt);
   const last = newer.at(-1);
   if (!last) return quote;
 
