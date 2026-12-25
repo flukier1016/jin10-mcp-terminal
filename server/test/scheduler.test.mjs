@@ -126,14 +126,16 @@ test('上游要求等多久就等多久，但最多听它一小时', async (t) =
 test('浏览器反复进出不多花额度，也不会叠出第二条轮询链', async (t) => {
   const s = await sim(t, { latency: 400 });
   await s.advance(2 * MIN);
-  const before = s.count('get_kline');
+  const before = { get_kline: s.count('get_kline'), get_quote: s.count('get_quote') };
   for (let i = 0; i < 20; i++) {
     const page = s.connect(['XAUUSD'], 'XAUUSD');
     await s.advance(300, 100);
     page.close();
     await s.advance(300, 100);
   }
-  assert.ok(s.count('get_kline') - before <= 2, `20 次进出触发了 ${s.count('get_kline') - before} 次调用`);
+  for (const [tool, count] of Object.entries(before)) {
+    assert.ok(s.count(tool) - count <= 2, `20 次进出触发了 ${s.count(tool) - count} 次 ${tool}`);
+  }
 
   const mark = Date.now();
   await s.advance(20 * MIN);

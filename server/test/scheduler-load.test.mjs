@@ -299,21 +299,29 @@ test('外汇换日不停盘：一个品种的今开变了，别的外汇几分�
   assert.ok(s.count('get_quote') - before <= FX.length + 6);
 });
 
-test('外汇换日时，有几个品种上游慢十分钟才给新的今开：每隔几分钟再要，不等到下一轮', async (t) => {
-  const slow = new Set(['USDCHF', 'NZDUSD', 'USDCAD', 'EURUSD']);
-  const s = await sim(t, { start: beijing(3), reply: fxQuotes((code) => (Date.now() >= beijing(5) + (slow.has(code) ? 10 * MIN : 0) ? 100.5 : 100)) });
+test('外汇换日时，排在最前面的几个上游慢十八分钟才给新的今开：每隔几分钟再要，不等到下一轮；今开真没变的不一直追', async (t) => {
+  const slow = FX.slice(0, 4);
+  const same = FX.at(-1);
+  const rolled = (code) => code !== same && Date.now() >= beijing(5) + (slow.includes(code) ? 18 * MIN : 0);
+  const s = await sim(t, { start: beijing(3), reply: fxQuotes((code) => (rolled(code) ? 100.5 : 100)) });
   await s.advance(2 * HOUR, 5_000);
   const before = s.count('get_quote');
-  const took = await minutesUntil(s, () => FX.every((c) => s.scheduler.quotes.get(c).quote.open === '100.50'), 60);
-  assert.ok(took <= 14, `换日后 ${took.toFixed(1)} 分钟才全部换新`);
-  assert.ok(s.count('get_quote') - before <= FX.length + 5 * slow.size + 14);
+  const took = await minutesUntil(s, () => FX.every((c) => c === same || s.scheduler.quotes.get(c).quote.open === '100.50'), 60);
+  assert.ok(took <= 22, `换日后 ${took.toFixed(1)} 分钟才全部换新`);
+  assert.ok(s.count('get_quote') - before <= FX.length + 5 * (slow.length + 1) + 22);
+
+  await s.advance(10 * MIN, 5_000);
+  const settled = Date.now();
+  await s.advance(2 * HOUR, 5_000);
+  const chased = s.calls.filter((c) => c.tool === 'get_quote' && c.code === same && c.at > settled).length;
+  assert.ok(chased <= 5, `之后两小时又问了 ${chased} 次`);
 });
 
 test('有个外汇品种的今开每次都不一样：整组重取一小时最多一次，不会把额度烧光', async (t) => {
   let n = 0;
   const s = await sim(t, { start: beijing(3), reply: fxQuotes((code) => (code === 'EURUSD' ? 100 + (++n % 2) / 10 : 100)) });
   await s.advance(3 * HOUR, 5_000);
-  assert.ok(s.count('get_quote') <= UNIVERSE.length + 3 * 57 + 4 * FX.length, `用了 ${s.count('get_quote')} 次`);
+  assert.ok(s.count('get_quote') <= UNIVERSE.length + 3 * 57 + 3 * (FX.length - 1), `用了 ${s.count('get_quote')} 次`);
 });
 
 test('完整报价比分钟线慢几分钟时，推给页面的时间不往回跳', async (t) => {
@@ -400,6 +408,14 @@ test('列表里相邻的三个品种从开机起就一直被拒：只在开头�
   const used = s.count('get_quote');
   assert.ok(used <= 33 + 3 * 56 + 20, `三个小时用了 ${used} 次`);
   assert.equal(s.scheduler.quotes.size, UNIVERSE.length - 3);
+});
+
+test('一个品种被拒了四十分钟才恢复：停歇时间一过就重新取，不用等别的品种也出问题', async (t) => {
+  const s = await sim(t, { start: beijing(9), reply: (tool, { code }) => { if (code === 'NGAS' && Date.now() < beijing(9, 40)) throw new McpToolError(tool, '暂无数据'); } });
+  await s.advance(40 * MIN, 5_000);
+  assert.equal(s.scheduler.quotes.has('NGAS'), false);
+  const took = await minutesUntil(s, () => s.scheduler.quotes.has('NGAS'), 90);
+  assert.ok(took <= 40, `恢复后 ${took.toFixed(0)} 分钟才有报价`);
 });
 
 test('品种列表晚到：已经打开的页面收得到，正在看的新品种马上有图；没到之前不去轮询不认识的代码', async (t) => {
