@@ -6,7 +6,7 @@ interface Subscriber {
   id: string;
   res: Response;
   codes: Set<string>;
-  /** 当前前台聚焦的品种，享受更高轮询权重。 */
+  /** 正在看哪个品种的图表。 */
   focus: string | null;
   visitor: string;
 }
@@ -53,11 +53,13 @@ export class StreamBus {
     return [...set];
   }
 
-  /** 被至少一个客户端聚焦的品种（轮询权重更高）。 */
-  focusedCodes(): Set<string> {
-    const set = new Set<string>();
-    for (const s of this.subs.values()) if (s.focus) set.add(s.focus);
-    return set;
+  /** 正在被人看图表的品种，各有哪些访客在看。 */
+  charts(): Map<string, Set<string>> {
+    const charts = new Map<string, Set<string>>();
+    for (const { focus, visitor } of this.subs.values()) {
+      if (focus) charts.set(focus, (charts.get(focus) ?? new Set()).add(visitor));
+    }
+    return charts;
   }
 
   /** 有人来、有人走、有人改订阅时触发。 */

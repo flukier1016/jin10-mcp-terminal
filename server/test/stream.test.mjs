@@ -25,7 +25,9 @@ async function setup(t) {
     latestFlash: (n) => scheduler.flashes.slice(0, n),
     latestNews: (n) => scheduler.news.slice(0, n),
     opened: [],
+    asked: [],
     openChart(code, admit) { admit(); scheduler.opened.push(code); },
+    openQuotes(codes, admit) { scheduler.asked.push(codes.join()); scheduler.charge = admit; },
     quotaSnapshot: () => ({ day: '2026-12-25', resetInMs: 1, tools: [] }),
     coverage: () => ({ codes: 33 }),
   };
@@ -64,7 +66,7 @@ test('没说在看哪张图，就不占用图表通道', async (t) => {
   const { bus, open, scheduler } = await setup(t);
   const page = await open('?codes=XAUUSD');
   await page.until((e) => e.length > 2);
-  assert.deepEqual([...bus.focusedCodes()], []);
+  assert.deepEqual([...bus.charts()], []);
   assert.deepEqual([page.of('kline').length, scheduler.opened], [0, []]);
 });
 
@@ -88,7 +90,7 @@ test('关掉页面后立刻退订', async (t) => {
   await until(() => bus.size === 1);
   await page.close();
   await until(() => bus.size === 0);
-  assert.equal(bus.focusedCodes().size, 0);
+  assert.equal(bus.charts().size, 0);
 });
 
 test('凭 streamId 可以不断线改订阅；猜编号改不了别人的', async (t) => {
@@ -102,8 +104,11 @@ test('凭 streamId 可以不断线改订阅；猜编号改不了别人的', asyn
 
   assert.equal((await subscribe(page.events[0].streamId, { codes: ['usoil', '<bad>'], focus: 'usoil' })).status, 200);
   assert.deepEqual(bus.subscribedCodes(), ['USOIL']);
-  assert.deepEqual([...bus.focusedCodes()], ['USOIL']);
+  assert.deepEqual([...bus.charts().keys()], ['USOIL']);
   assert.deepEqual([scheduler.opened, guarded.length], [['USOIL'], 1], '换图表也算在这个访客头上');
+  assert.deepEqual(scheduler.asked, ['XAUUSD', 'USOIL'], '连上和改自选时，都看看有没有要现取的品种');
+  scheduler.charge();
+  assert.equal(guarded.length, 2, '现取的也算在他头上');
   await page.until(() => page.of('kline').some((e) => e.code === 'USOIL' && e.at === 14));
   assert.equal(page.of('quote').at(-1).at, 12, '新订阅的品种手上有报价就马上给，不用等下一轮');
 

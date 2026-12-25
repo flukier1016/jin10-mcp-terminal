@@ -1,7 +1,11 @@
 import '../test-support/env.mjs';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 
+import { config } from '../dist/config.js';
 import { CORE_CODES, UNIVERSE, weightOf } from '../dist/core/universe.js';
 import { McpAuthError, McpProtocolError, McpRateLimitError, McpToolError, McpTransportError } from '../dist/mcp/client.js';
 import { bar, beijing, offline, simulate } from '../test-support/sim.mjs';
@@ -17,11 +21,11 @@ const sim = async (t, options) => {
 };
 const gaps = (calls) => calls.slice(1).map((c, i) => c.at - calls[i].at);
 /** 往前走，直到条件成立，返回花了多少分钟；超过 max 分钟还不成立就返回 Infinity。 */
-const minutesUntil = async (s, check, max) => {
+const minutesUntil = async (s, check, max, step = 5_000) => {
   const from = Date.now();
   while (!check()) {
     if (Date.now() - from >= max * MIN) return Infinity;
-    await s.advance(5_000, 5_000);
+    await s.advance(step, step);
   }
   return (Date.now() - from) / MIN;
 };
@@ -522,4 +526,166 @@ test('上游让某一条通道多等一会儿：别的通道恢复时，它也�
   assert.equal(s.count('list_news', from + 1), 1);
   await s.advance(10 * MIN);
   assert.ok(s.count('list_news', from + 1) >= 2);
+});
+
+/** 官方列表里除了内置的，还有几百个别的品种。 */
+const EXTRA = Array.from({ length: 300 }, (_, i) => `X${i}`);
+const wideList = (tool) => (tool === 'codes' ? [...UNIVERSE.map(({ code }) => code), ...EXTRA].map((code) => ({ code, name: code })) : undefined);
+/** 按规定每个访客能连着现取二十次，之后就被拦下。 */
+const limited = (left = 20) => () => { if (left-- <= 0) throw new Error('操作太快了'); };
+/** 内置品种里，从 since 起最久多少分钟没更新。 */
+const stalest = (s, since, tool = 'get_quote') => Math.max(...UNIVERSE.map(({ code }) => {
+  const at = [since, ...s.calls.filter((c) => c.code === code && c.at >= since && (!tool || c.tool === tool)).map((c) => c.at), Date.now()];
+  return Math.max(...at.slice(1).map((v, i) => v - at[i])) / MIN;
+}));
+
+test('一个访客每分钟往自选里换一个没人看过的品种：大家都在看的照常轮流刷新', async (t) => {
+  const s = await sim(t, { start: beijing(9), reply: wideList });
+  await s.advance(HOUR, 5_000);
+  const mark = Date.now();
+  const greedy = s.connect(['XAUUSD'], null, '捣乱的', limited());
+  for (let i = 0; i < 180; i++) {
+    greedy.watch(['XAUUSD', EXTRA[i]]);
+    await s.advance(MIN, 5_000);
+  }
+  const quotes = s.calls.filter((c) => c.tool === 'get_quote' && c.at >= mark);
+  const spare = quotes.filter((c) => EXTRA.includes(c.code)).length;
+  assert.ok(spare <= quotes.length * 0.45, `${quotes.length} 次报价里有 ${spare} 次花在他换来的品种上`);
+  assert.ok(stalest(s, mark, null) <= 60, `内置品种最久 ${stalest(s, mark, null).toFixed(0)} 分钟没更新`);
+  assert.ok(stalest(s, mark) <= 110, `今开最久 ${stalest(s, mark).toFixed(0)} 分钟没更新`);
+});
+
+test('访客们一共加了一百个内置之外的品种：大家都在看的最多慢一半，页面上写的周期也跟着变', async (t) => {
+  const s = await sim(t, { start: beijing(9), reply: wideList });
+  await s.advance(5 * MIN);
+  const alone = s.scheduler.coverage();
+  for (let v = 0; v < 20; v++) s.connect(EXTRA.slice(v * 5, v * 5 + 5), null, `访客${v}`, limited());
+  await s.advance(MIN);
+  const crowded = s.scheduler.coverage();
+  assert.equal(crowded.codes, UNIVERSE.length + 100);
+  // 除掉调用间隔本身的变化（一百次现取花掉了额度），一圈的长度正好变成一倍半
+  const turns = (c) => c.cycleMs * (1 / c.quoteIntervalMs + 1 / c.klineIntervalMs);
+  assert.ok(Math.abs(turns(crowded) / turns(alone) - 1.5) < 0.01, `一圈是原来的 ${(turns(crowded) / turns(alone)).toFixed(2)} 倍`);
+
+  const mark = Date.now();
+  await s.advance(6 * HOUR, 5_000);
+  const own = s.calls.filter((c) => c.at >= mark && c.code && !EXTRA.includes(c.code)).length;
+  const all = s.calls.filter((c) => c.at >= mark && c.code).length;
+  assert.ok(Math.abs(own / all - 2 / 3) < 0.03, `内置品种占了 ${((own / all) * 100).toFixed(0)}% 的调用`);
+  assert.ok(EXTRA.slice(0, 100).every((c) => s.scheduler.quotes.get(c).at >= mark), '访客加的也都更新过');
+});
+
+test('访客新加一个内置之外的品种：马上现取，算在他头上；被限速拦下的，几分钟内也会轮到', async (t) => {
+  const s = await sim(t, { start: beijing(9), reply: wideList });
+  await s.advance(5 * MIN);
+  let charged = 0;
+  const page = s.connect(['XAUUSD', 'X1'], null, '甲', () => { charged++; });
+  await s.flush();
+  assert.equal(page.of('quote').filter((e) => e.quote.code === 'X1').length, 1);
+  assert.equal(charged, 1, '内置的黄金不算');
+  s.connect(['X1'], null, '乙', () => assert.fail('刚取过的不用再取'));
+
+  const blocked = s.connect(['X2'], null, '丙', limited(0));
+  await s.flush();
+  assert.equal(blocked.of('quote').length, 0);
+  await s.advance(5 * MIN);
+  assert.ok(blocked.of('quote').length >= 1);
+});
+
+test('一个人同时开着三十张不同的图：别人的图表照样两三分钟内刷新', async (t) => {
+  const s = await sim(t, { start: beijing(9) });
+  await s.advance(5 * MIN);
+  for (const { code } of UNIVERSE.filter((i) => i.code !== 'XAUUSD').slice(0, 30)) s.connect([code], code, '开了一堆的');
+  s.connect(['XAUUSD'], 'XAUUSD', '只看黄金的');
+  await s.advance(5 * MIN);
+  const mark = Date.now();
+  await s.advance(2 * HOUR, 2_000);
+  const gold = [mark, ...s.calls.filter((c) => c.tool === 'get_kline' && c.code === 'XAUUSD' && c.at >= mark).map((c) => c.at)];
+  assert.ok(Math.max(...gold.slice(1).map((v, i) => v - gold[i])) <= 3 * MIN);
+  const others = new Set(s.calls.filter((c) => c.tool === 'get_kline' && c.at >= mark && c.code !== 'XAUUSD').map((c) => c.code));
+  assert.equal(others.size, 30, '他自己的三十张也轮着来');
+});
+
+test('断网三小时后恢复：落下的一口气补齐，不用再等半小时一轮', async (t) => {
+  let down = false;
+  const s = await sim(t, { start: beijing(9), reply: () => { if (down) throw offline(); } });
+  await s.advance(HOUR, 5_000);
+  down = true;
+  await s.advance(3 * HOUR, 5_000);
+  down = false;
+  const back = Date.now();
+  const took = await minutesUntil(s, () => [...s.scheduler.quotes.values()].every((q) => q.seededAt > back), 60, 1_000);
+  assert.ok(took <= 6, `恢复后 ${took.toFixed(1)} 分钟才全部换新`); // 退避最长 5 分钟，补齐再要一分钟左右
+});
+
+test('核心档位开了六小时再切回全量：落下的品种一分钟内补齐', async (t) => {
+  const s = await sim(t, { start: beijing(9) });
+  await s.advance(5 * MIN);
+  s.scheduler.scope = 'core';
+  await s.advance(6 * HOUR, 5_000);
+  s.scheduler.scope = 'full';
+  const mark = Date.now();
+  const tail = UNIVERSE.map((i) => i.code).filter((c) => !CORE_CODES.includes(c));
+  const took = await minutesUntil(s, () => tail.every((c) => s.scheduler.quotes.get(c).seededAt > mark), 60, 1_000);
+  assert.ok(took <= 1, `切回后 ${took.toFixed(1)} 分钟才补齐`);
+});
+
+test('没人看就停的模式，每十分钟有人来看一分钟：他看到的不会是几个小时前的价格', async (t) => {
+  config.quota.pollWhenIdle = false;
+  t.after(() => { config.quota.pollWhenIdle = true; });
+  const s = await sim(t, { start: beijing(9) });
+  let oldest = 0;
+  for (let i = 0; i < 50; i++) {
+    const visit = s.connect(['XAUUSD'], null, '常客');
+    await s.advance(MIN, 5_000);
+    oldest = Math.max(oldest, ...[...s.scheduler.quotes.values()].map((q) => (Date.now() - q.at) / MIN));
+    visit.close();
+    await s.advance(9 * MIN, 5_000);
+  }
+  assert.ok(oldest <= 150, `离开时最旧的价格有 ${oldest.toFixed(0)} 分钟`);
+});
+
+test('下午连着重启三十次：补齐只动用富余的额度，当天的行情不会断', async (t) => {
+  const stateFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'jin10-')), 'quota.json');
+  t.after(() => fs.rmSync(path.dirname(stateFile), { recursive: true }));
+  fs.writeFileSync(stateFile, JSON.stringify({ version: 1, day: '2026-12-25', counts: { get_quote: 787, get_kline: 787 }, blocked: [] }));
+  let start = beijing(14);
+  for (let i = 0; i < 30; i++, start += 2 * MIN) {
+    const crashed = await simulate({ start, stateFile });
+    await crashed.advance(2 * MIN);
+    crashed.stop();
+  }
+  const s = await sim(t, { start, stateFile });
+  await s.advance(beijing(24) - start - MIN, 5_000);
+  const longest = longestGap(s, 'get_quote', start) / MIN;
+  assert.ok(longest <= 4, `完整报价最长停了 ${longest.toFixed(0)} 分钟`);
+});
+
+test('核心档位下反复要圈外品种的分钟线：不会连带多花完整报价', async (t) => {
+  const s = await sim(t, { start: beijing(8), reply: newDay(beijing(8, 30), beijing(9, 30)) });
+  await s.advance(5 * MIN);
+  s.scheduler.scope = 'core';
+  await s.advance(2 * HOUR, 5_000);
+  const mark = Date.now();
+  for (let i = 0; i < 60; i++) {
+    await s.scheduler.kline('BVSP').catch(() => undefined);
+    await s.advance(31_000, 1_000);
+  }
+  assert.ok(s.count('get_quote', mark) <= 32, `31 分钟里取了 ${s.count('get_quote', mark)} 次完整报价`);
+});
+
+test('上游随机有一成失败：页面上不会来回闪“断线”；真断了一分钟左右就说出来', async (t) => {
+  let down = false;
+  let seed = 7;
+  const random = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31;
+  const s = await sim(t, { start: beijing(9), reply: () => { if (down || random() < 0.1) throw offline(); } });
+  const page = s.connect(['XAUUSD'], 'XAUUSD');
+  await s.advance(6 * HOUR, 5_000);
+  const reports = () => page.of('status').filter((e) => e.mcp === 'down').length;
+  assert.ok(reports() <= 5, `六小时里说了 ${reports()} 次断线`); // 两千多次调用里，连着失败三次平均碰上两三回
+  await minutesUntil(s, () => s.scheduler.status.upstream.mcp === 'up', 10);
+  const before = reports();
+  down = true;
+  const took = await minutesUntil(s, () => reports() > before, 10, 1_000);
+  assert.ok(took <= 1.2, `断了 ${took.toFixed(1)} 分钟才说`);
 });

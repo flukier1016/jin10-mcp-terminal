@@ -34,8 +34,8 @@ interface Loop {
   held: boolean;
 }
 
-/** 别的通道通着、它却一直失败，就是它自己的问题；上游刚恢复、它还没来得及重试的不算。 */
-const isStuck = ({ failures, misses }: Loop): boolean => failures >= 2 && misses >= 1;
+/** 别的通道通着、它却一直失败，就是它自己的问题；上游刚恢复、它还没来得及重试的不算。连着碰上两个坏品种是常事，也不算。 */
+const isStuck = ({ failures, misses }: Loop): boolean => failures >= 3 && misses >= 1;
 
 /** 给人看的通道名。 */
 const LABEL_OF: Partial<Record<LoopKey, string>> = {
@@ -66,8 +66,8 @@ const BENCH_MIN_MS = MINUTE;
 const BENCH_MAX_MS = 60 * MINUTE;
 /** 同一通道连续这么多个内置品种都被上游拒绝，就当成通道本身有问题，整体退避。 */
 const BAD_CODE_STREAK = 3;
-/** 偶尔一次失败很常见，中间没有一次成功、连着失败这么多次，才告诉用户上游断了。 */
-const OUTAGES_TO_REPORT = 2;
+/** 偶尔一两次失败很常见，中间没有一次成功、连着失败这么多次，才告诉用户上游断了。 */
+const OUTAGES_TO_REPORT = 3;
 /** 维护结束后给被牵连的品种一次马上重试的机会，隔这么久才能再给一次。 */
 const PARDON_MS = 60 * MINUTE;
 /** 超时、500 要在这么多轮里都出现，才算品种自己的问题：只有一轮，多半是正好赶上上游出故障。 */
@@ -83,6 +83,12 @@ const MAX_KLINE_SNAPSHOTS = 60;
 /** 轮询覆盖不到的品种，手动查询的结果最多复用这么久。 */
 const UNCOVERED_FRESH_MS = MINUTE;
 const CODES_REFRESH_MS = 6 * 60 * MINUTE;
+/** 访客加进来的品种，合起来最多占这么多的轮次。加得再多，大家都在看的也还有三分之二。 */
+const GUEST_SHARE = 1 / 3;
+/** 访客新加的品种，手上的报价比这还旧就现取一份。 */
+const GUEST_FRESH_MS = 30 * MINUTE;
+/** 比正常周期晚了一倍还没更新，说明断过网、停过轮询，或刚切回全量，值得一口气补齐。 */
+const OVERDUE = 2;
 /** 刚开盘、上游的完整报价还没跟上时，隔这么久再要一次。 */
 const RESEED_MS = 3 * MINUTE;
 /** 外汇换日时整组重取一遍，隔这么久才能再来一次：万一哪个品种的今开老在变，也花不了多少额度。 */
@@ -139,8 +145,14 @@ export class Scheduler {
   private readonly pardonedAt = { quote: -Infinity, kline: -Infinity };
   private readonly badStreak = { quote: 0, kline: 0 };
   private readonly turns = { quote: 0, kline: 0 };
-  /** 上一次看到的“正在看图表的品种”，用来认出谁是新打开的。 */
-  private charts: string[] = [];
+  /** 访客加进来的品种攒了几轮，攒满一轮就轮到他们一次。 */
+  private readonly guestTurns = { quote: 0, kline: 0 };
+  /** 正在被人看图表的品种，各有哪些访客在看。 */
+  private charts = new Map<string, Set<string>>();
+  /** 上次给每个访客补图表的时刻。 */
+  private readonly servedAt = new Map<string, number>();
+  /** 报价通道上一次正常轮到的时刻。补齐是额外的，不算在内。 */
+  private turnedAt = 0;
 
   private lastError: string | null = null;
   private outages = 0;
@@ -148,8 +160,6 @@ export class Scheduler {
   private upstreamState: { mcp: 'up' | 'down' | 'connecting'; detail?: string } = { mcp: 'connecting' };
   private lastQuota = { signature: '', at: 0 };
   private startedAt = Date.now();
-  /** 没人在线而停下轮询的时刻，只在 POLL_WHEN_IDLE=false 时有值。 */
-  private idleSince: number | null = null;
   /** 分钟线取回来是空的：没核对到价格，不能算更新过，但也不能让它一直排在最前面。 */
   private readonly emptyAt = new Map<string, number>();
   /** 今开还是上一场的品种，以及从什么时候起该重取。 */
@@ -252,8 +262,8 @@ export class Scheduler {
 
   private backoff(key: LoopKey, loop: Loop, err: unknown): number {
     this.noteFailure(key, err);
-    // 只数刚开始失败的：早就取不到的那几条，再失败多少次也说明不了上游断了
-    const news = err instanceof McpTransportError && loop.failures <= OUTAGES_TO_REPORT;
+    // 每条通道最多数两次：早就取不到的那几条，再失败多少次也说明不了上游断了
+    const news = err instanceof McpTransportError && loop.failures <= 2;
     if (news && ++this.outages >= OUTAGES_TO_REPORT) this.loseUpstream();
     // 额度用完不是故障：等账本放行即可，没有必要越等越久
     loop.held = err instanceof McpRateLimitError;
@@ -273,25 +283,11 @@ export class Scheduler {
     return this.ledger.suggestIntervalMs(TOOL_OF[key], config.poll[key].min, RETRY_MAX_MS);
   }
 
-  /**
-   * 有人来、有人走、有人换品种。
-   *
-   * 进出不动用额度，只有出现从没取过报价的品种时才催一下；打开图表另走 `openChart`，算在那个访客头上。
-   */
+  /** 有人来、有人走、有人换品种。进出本身不动用额度；有该补的内置品种就马上补，新打开的图表另走 `openChart`。 */
   private onAudienceChange(): void {
     if (this.stopped) return;
-    this.charts = [...this.bus.focusedCodes()].filter((c) => this.pollable(c));
-    if (this.idle()) {
-      this.idleSince ??= Date.now();
-      return;
-    }
-    const codes = this.targetCodes();
-    // 停了很久才有人来：手上全是旧价。闲置省下的额度够补一整轮时，就按冷启动连着补完
-    if (this.idleSince !== null && Date.now() - this.idleSince >= codes.length * this.pace('quote')) {
-      for (const c of codes) this.reseedAt.set(c, Date.now());
-    }
-    this.idleSince = null;
-    if (codes.some((c) => this.unseeded(c))) this.kick('quote');
+    this.charts = new Map([...this.bus.charts()].filter(([code]) => this.pollable(code)));
+    if (!this.idle()) this.kick('quote');
   }
 
   // ── 上游状态 ───────────────────────────────────────────────────
@@ -356,17 +352,62 @@ export class Scheduler {
    * 有人在看的排前面：刚启动、或停了很久才有人来时，先补他屏幕上的那几个。
    */
   private targetCodes(): string[] {
-    if (this.scope === 'core') return [...new Set([...this.charts, ...CORE_CODES])];
+    if (this.scope === 'core') return [...new Set([...this.charts.keys(), ...CORE_CODES])];
     const base = config.quota.alwaysOnUniverse ? config.universe : [];
     const set = new Set<string>([...this.bus.subscribedCodes().filter((c) => this.pollable(c)), ...base]);
     if (!set.size) for (const c of config.watchlist) set.add(c);
     return [...set];
   }
 
-  /** 值得插队去取完整报价的：还没取过，或者手上的今开是停下轮询之前、上一场交易的；上游拒绝过的不算。 */
+  /** 急着要完整报价的：还没取过，或者手上的今开是上一场交易的；上游拒绝过的不算。 */
   private unseeded(code: string): boolean {
     const cold = !this.quotes.has(code) || (this.reseedAt.get(code) ?? Infinity) <= Date.now();
     return cold && !this.rejected('quote', code);
+  }
+
+  /**
+   * 值得插队一口气补齐的内置品种：急着要的，还有比正常周期晚了一倍还多的。
+   * 刚启动、断网恢复、隔很久才有人来看、从核心切回全量，都归到这一条。
+   */
+  private overdue(codes: string[]): string[] {
+    const { ours, cycle } = this.rota(codes);
+    const late = (c: string) => (Date.now() - (this.quotes.get(c)?.seededAt ?? 0)) * this.weight(c) > OVERDUE * cycle;
+    return ours.filter((c) => this.unseeded(c) || (late(c) && !this.rejected('quote', c)));
+  }
+
+  /** 内置品种和访客加进来的各占多少轮次；cycle 是完整报价轮一圈的毫秒数（权重为 1 的品种）。 */
+  private rota(codes: string[]) {
+    const ours = codes.filter(isOurs);
+    const weight = ours.reduce((sum, c) => sum + this.weight(c), 0);
+    const guests = codes.length - ours.length;
+    const guestShare = guests && ours.length ? Math.min(GUEST_SHARE, guests / (weight + guests)) : 0;
+    const total = (ours.length ? weight : guests) / (1 - guestShare);
+    return { ours, guestShare, total, cycle: total * this.pace('quote') };
+  }
+
+  /**
+   * 这一轮轮到哪一队。内置的和访客加进来的分开排：混在一起的话，一个人不停换新品种，
+   * 没取过的总排在最前，大家都在看的就再也轮不到了。访客刚加、还没取过的，按上限给轮次。
+   */
+  private nextLine(kind: 'quote' | 'kline', ready: string[]): string[] {
+    const ours = ready.filter(isOurs);
+    const guests = ready.filter((c) => !isOurs(c));
+    if (!ours.length || !guests.length) return ready;
+    this.guestTurns[kind] += guests.some((c) => this.unseeded(c)) ? GUEST_SHARE : this.rota(ready).guestShare;
+    if (this.guestTurns[kind] < 1) return ours;
+    this.guestTurns[kind] -= 1;
+    return guests;
+  }
+
+  /** 几个人在看不同的图时轮流来：先给等得最久的那个人，补他最旧的那张。不然一个人开三十张图，别人的就没得刷了。 */
+  private nextChart(due: string[]): string | undefined {
+    const waiting = (c: string) => Math.min(...[...this.charts.get(c)!].map((visitor) => this.servedAt.get(visitor) ?? 0));
+    const age = (c: string) => ageOf(this.klines.get(c)?.at);
+    const code = [...due].sort((a, b) => waiting(a) - waiting(b) || age(b) - age(a))[0];
+    if (!code) return undefined;
+    for (const [visitor, at] of this.servedAt) if (Date.now() - at > 60 * MINUTE) this.servedAt.delete(visitor);
+    for (const visitor of this.charts.get(code)!) this.servedAt.set(visitor, Date.now());
+    return code;
   }
 
   /** 这一轮能取的品种。被拒过的歇够了也只偶尔轮到，除非已经没有别的可取。 */
@@ -436,8 +477,7 @@ export class Scheduler {
    */
   private stagger(code: string): void {
     const turn = (this.staggered++ * 0.618) % 1; // 按黄金分割取，先后取到的几个自然散开
-    const total = this.targetCodes().reduce((sum, c) => sum + this.weight(c), 0);
-    const ahead = (turn * total * this.pace('quote')) / this.weight(code);
+    const ahead = (turn * this.rota(this.targetCodes()).cycle) / this.weight(code);
     this.headStart.seededAt.set(code, ahead);
     // K 线通道在两次完整报价的正中间补一次：完整报价还早的由它先来，马上就到的不用它管
     if (turn < 0.5) this.headStart.at.set(code, ahead);
@@ -450,7 +490,7 @@ export class Scheduler {
    */
   private weight(code: string): number {
     const unserved =
-      this.charts.includes(code) && !(this.ledger.canSpend('get_kline') && this.available('kline', [code]).length);
+      this.charts.has(code) && !(this.ledger.canSpend('get_kline') && this.available('kline', [code]).length);
     return weightOf(code) * (unserved ? config.quota.focusBoost : 1);
   }
 
@@ -479,13 +519,12 @@ export class Scheduler {
     return p;
   }
 
-  private fetchQuote(code: string, options?: FetchOptions): Promise<QuoteSnapshot> {
+  private fetchQuote(code: string, options?: FetchOptions, sprint = false): Promise<QuoteSnapshot> {
     return this.fetchOnce(`quote:${code}`, async () => {
       const quote = await this.jin10.getQuote(code, options);
       const { bars, at: barsAt } = this.klines.get(code) ?? { bars: [], at: 0 };
       const at = Date.now();
       const snap = { quote, at, seededAt: at };
-      const sprint = this.unseeded(code);
       // 刚开盘、刚换日时上游给的可能还是上一场的报价，隔几分钟再要一次
       const behind = this.behindFxRoll(code, this.quotes.get(code)?.quote.open, quote.open);
       if (behind || reopenedSince(snap, bars) !== null) this.reseedAt.set(code, at + RESEED_MS);
@@ -539,6 +578,18 @@ export class Scheduler {
     if (!this.stopped && this.pollable(code)) void this.kline(code, admit).catch(() => undefined);
   }
 
+  /**
+   * 访客加了内置之外的品种：不等轮到，马上一个个取报价，算在他头上。被限速拦下也不要紧，过几分钟会轮到。
+   * 内置的不用管，本来就一直在取。
+   */
+  async openQuotes(codes: string[], admit?: () => void): Promise<void> {
+    for (const code of codes) {
+      if (this.stopped || isOurs(code) || !this.pollable(code)) continue;
+      if (ageOf(this.quotes.get(code)?.seededAt) < GUEST_FRESH_MS) continue;
+      await this.onDemand('quote', code, undefined, admit, () => this.fetchQuote(code, { onDemand: true })).catch(() => undefined);
+    }
+  }
+
   /** 取不到时，有旧快照就先给旧的（自带时间，页面看得出有多旧）；上游刚说过没有这个品种，就不再问第二遍。 */
   private async onDemand<T>(
     kind: 'quote' | 'kline',
@@ -590,7 +641,7 @@ export class Scheduler {
       // 已经打开的页面等着用它填选择器；刚才因为不认识而没轮询的品种，现在也可以取了
       this.bus.broadcast({ type: 'codes', codes });
       this.onAudienceChange();
-      if (this.charts.some((c) => !this.klines.has(c))) this.kick('kline');
+      if ([...this.charts.keys()].some((c) => !this.klines.has(c))) this.kick('kline');
     }
     return CODES_REFRESH_MS;
   }
@@ -603,21 +654,27 @@ export class Scheduler {
   /**
    * 行情主通道：完整快照（今开/最高/最低/成交量/涨跌幅）。
    *
-   * 冷启动阶段（还有品种一次都没取过）用最小间隔连续打完 —— 33 个品种一次性
-   * 花掉约 2% 的日额度，换来打开就是满屏数据，而不是等十几分钟慢慢长出来。
+   * 平时按账本给的节奏一个个轮。有品种落下太多时（刚启动最典型，三十三个一个都没有），就在两轮之间
+   * 用最小间隔连着补：花掉约 2% 的日额度，换来打开就是满屏数据，而不是等十几分钟慢慢长出来。
    */
   private async tickQuote(): Promise<number> {
     if (this.idle()) return 3_000;
     if (!this.ledger.canSpend('get_quote')) return RETRY_MAX_MS;
 
     const codes = this.targetCodes();
-    const ready = this.candidates('quote', codes);
-    const code = ready.find((c) => this.unseeded(c)) ?? this.pickStalest(ready, 'seededAt');
-    if (!code) return 5_000;
-    await this.tolerate('quote', code, this.fetchQuote(code));
-
-    // 还有没播种的品种就继续冲刺
-    return codes.some((c) => this.unseeded(c)) ? COLD_START_MS : this.pace('quote');
+    const missing = () => (this.ledger.canSprint('get_quote') ? this.available('quote', this.overdue(codes))[0] : undefined);
+    const wait = () => this.pace('quote') - ageOf(this.turnedAt);
+    if (wait() > 0) {
+      const extra = missing();
+      if (extra) await this.tolerate('quote', extra, this.fetchQuote(extra, undefined, true));
+    } else {
+      const line = this.nextLine('quote', this.candidates('quote', codes));
+      const code = line.find((c) => this.unseeded(c)) ?? this.pickStalest(line, 'seededAt');
+      if (!code) return 5_000;
+      await this.tolerate('quote', code, this.fetchQuote(code));
+      this.turnedAt = Date.now();
+    }
+    return missing() ? COLD_START_MS : Math.max(0, wait());
   }
 
   /**
@@ -631,13 +688,11 @@ export class Scheduler {
     if (this.idle()) return 5_000;
     if (!this.ledger.canSpend('get_kline')) return RETRY_MAX_MS;
 
-    // 几个人在看不同的品种时轮流来，先补最旧的那张
-    const age = (c: string) => ageOf(this.klines.get(c)?.at);
-    const due = (c: string) => this.charts.includes(c) && age(c) >= CHART_DUE_MS;
+    const due = (c: string) => this.charts.has(c) && ageOf(this.klines.get(c)?.at) >= CHART_DUE_MS;
     // 没有 get_quote 播种过的品种拿不到今开，除了要画图表的，先不考虑
-    const codes = [...new Set([...this.charts, ...this.targetCodes()])].filter((c) => due(c) || this.quotes.has(c));
+    const codes = [...new Set([...this.charts.keys(), ...this.targetCodes()])].filter((c) => due(c) || this.quotes.has(c));
     const ready = this.candidates('kline', codes);
-    const code = ready.filter(due).sort((a, b) => age(b) - age(a))[0] ?? this.pickStalest(ready, 'at');
+    const code = this.nextChart(ready.filter(due)) ?? this.pickStalest(this.nextLine('kline', ready), 'at');
     if (!code) return 5_000;
     await this.tolerate('kline', code, this.fetchKline(code));
     return this.pace('kline');
@@ -789,21 +844,16 @@ export class Scheduler {
     ]);
   }
 
-  /**
-   * 当前覆盖度 —— 前端把这些数字如实显示出来，不做"看起来很实时"的粉饰。
-   *
-   * 单品种刷新周期 = 总权重 / 合成调用速率 × (1/该品种权重)。
-   */
+  /** 当前覆盖度：前端把这些数字如实显示出来，不假装每个品种都很实时。 */
   coverage() {
     const codes = this.targetCodes();
     const quoteMs = this.pace('quote');
     const klineMs = this.pace('kline');
     // 两条通道并行，合成调用速率取倒数之和；K 线通道要先扣掉补图表用掉的部分
     const rate = (key: 'quote' | 'kline', ms: number) => (this.ledger.canSpend(TOOL_OF[key]) ? 1 / ms : 0);
-    const callsPerMs =
-      rate('quote', quoteMs) + Math.max(0, rate('kline', klineMs) - this.charts.length / CHART_REFRESH_MS);
+    const callsPerMs = rate('quote', quoteMs) + Math.max(0, rate('kline', klineMs) - this.charts.size / CHART_REFRESH_MS);
     // 额度用完时要等到零点才会再刷新，最多就显示一天
-    const unit = Math.min(24 * 60 * MINUTE, codes.reduce((sum, c) => sum + this.weight(c), 0) / callsPerMs);
+    const unit = Math.min(24 * 60 * MINUTE, this.rota(codes).total / callsPerMs);
     const maxW = Math.max(1, ...codes.filter((c) => CORE_CODES.includes(c)).map(weightOf));
 
     return {
@@ -811,7 +861,7 @@ export class Scheduler {
       codes: codes.length,
       coreCodes: CORE_CODES.length,
       /** 正在被人盯着看图表的品种数，大于 0 时总览会相应变慢 */
-      charts: this.charts.length,
+      charts: this.charts.size,
       /** 权重最高（核心锚）品种的刷新周期 */
       coreCycleMs: Math.round(unit / maxW),
       /** 权重为 1 的长尾品种的刷新周期 */
@@ -825,6 +875,9 @@ export class Scheduler {
 }
 
 export type Coverage = ReturnType<Scheduler['coverage']>;
+
+/** 内置的和配置里写明的品种，有没有人看都在轮询；其余是访客自己加进来的。 */
+const isOurs = (code: string): boolean => INSTRUMENT_BY_CODE.has(code) || config.watchlist.includes(code);
 
 /** 上游收到了、也答复了，但说这个品种不行（不存在、已下架、处理时出错），和连接、额度都无关。 */
 const isCodeProblem = (err: unknown): boolean =>

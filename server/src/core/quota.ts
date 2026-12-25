@@ -14,6 +14,9 @@ const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
 const BEIJING_OFFSET_MS = 8 * HOUR_MS;
 
+/** 补齐落下的品种最多动用这么多的富余。比默认给访客的三成多留一截，访客把他们那份用光了，换日、开盘也还能马上补。 */
+const SPRINT_RATIO = 0.5;
+
 export function beijingDayKey(now = Date.now()): string {
   return new Date(now + BEIJING_OFFSET_MS).toISOString().slice(0, 10);
 }
@@ -96,17 +99,23 @@ export class QuotaLedger {
     return Math.max(0, this.remaining(tool) - (this.limit - this.budget));
   }
 
-  /**
-   * 现在还能不能调用。
-   *
-   * 访客临时触发的调用要多过一关：剩下的必须还够常驻轮询按正常节奏的 (1 - demandRatio) 跑到零点。
-   * 看的是“还剩多少”而不是“访客用了多少”，所以傍晚再集中查询也只会让刷新变慢，不会让它停下来。
-   */
+  /** 现在还能不能调用。访客临时触发的调用只能动用富余的那部分。 */
   canSpend(tool: string, onDemand = false): boolean {
-    const left = this.spendable(tool);
-    if (!onDemand) return left > 0;
-    const keep = Math.round(this.budget * (1 - this.demandRatio) * this.plannedLeft());
-    return left - this.budget * this.presumedShare > keep;
+    return onDemand ? this.hasSlack(tool, this.demandRatio) : this.spendable(tool) > 0;
+  }
+
+  /** 轮询自己能不能连着多取一批，把落下的品种一口气补齐。不够富余就按正常节奏慢慢来，反复重启也不会把当天用光。 */
+  canSprint(tool: string): boolean {
+    return this.hasSlack(tool, SPRINT_RATIO);
+  }
+
+  /**
+   * 剩下的够不够常驻轮询按正常节奏的 (1 - ratio) 跑到零点。
+   * 看的是“还剩多少”而不是“已经多用了多少”，所以傍晚再集中查询也只会让刷新变慢，不会让它停下来。
+   */
+  private hasSlack(tool: string, ratio: number): boolean {
+    const keep = Math.round(this.budget * (1 - ratio) * this.plannedLeft());
+    return this.spendable(tool) - this.budget * this.presumedShare > keep;
   }
 
   record(tool: string): void {

@@ -58,8 +58,8 @@ export async function simulate({ start = beijing(0), reply = () => undefined, li
       Date.now = () => now() - ms;
     },
     count: (tool, since = 0) => calls.filter((c) => c.tool === tool && c.at >= since).length,
-    /** 模拟一个浏览器连上来，events 里是它收到的全部事件。 */
-    connect(codes = ['XAUUSD'], focus = null) {
+    /** 模拟一个浏览器连上来，events 里是它收到的全部事件。admit 是这个访客的限速，抛错就是被拦下。 */
+    connect(codes = ['XAUUSD'], focus = null, visitor = '', admit = undefined) {
       const events = [];
       const res = {
         writableLength: 0,
@@ -68,9 +68,19 @@ export async function simulate({ start = beijing(0), reply = () => undefined, li
         end() {},
         destroy() { this.destroyed = true; },
       };
-      const id = bus.add(res, codes, focus);
-      if (focus) scheduler.openChart(focus);
-      return { id, res, events, of: (type) => events.filter((e) => e.type === type), close: () => bus.remove(id) };
+      const id = bus.add(res, codes, focus, visitor);
+      const open = (list, chart) => {
+        if (chart) scheduler.openChart(chart, admit);
+        void scheduler.openQuotes(list, admit);
+      };
+      open(codes, focus);
+      return {
+        id, res, events,
+        of: (type) => events.filter((e) => e.type === type),
+        /** 不断线改订阅。 */
+        watch(list, chart = null) { bus.update(id, list, chart); open(list, chart); },
+        close: () => bus.remove(id),
+      };
     },
     stop() {
       scheduler.stop();
