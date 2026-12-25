@@ -117,7 +117,7 @@ export class WisburgService {
     const count = () => this.ledger.record(tool);
     count();
     try {
-      const res = await this.mcp.callToolRaw(tool, args, { onResend: count });
+      const res = await this.mcp.callToolRaw(tool, args, { onResend: count, onUnsent: () => this.ledger.refund(tool) });
       const text = (res.content ?? [])
         .filter((c) => c.type === 'text' && c.text)
         .map((c) => c.text)

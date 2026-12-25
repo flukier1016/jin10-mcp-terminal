@@ -324,3 +324,84 @@ test('关闭时通知上游释放会话，之后的调用直接失败', async (t
   await assert.rejects(mcp.callToolRaw('get_quote'), /已关闭/);
   assert.equal(fake.count('initialize'), 1);
 });
+
+test('initialized 通知被网关吞掉时整个握手重来，不会从此每次调用都失败', async (t) => {
+  const { fake, mcp } = await setup(t, {
+    answer: (rpc, info) => (rpc.method === 'notifications/initialized' && info.seen === 1 ? { status: 502 } : undefined),
+  });
+  assert.equal((await mcp.listTools()).length, 1);
+  assert.equal(fake.count('initialize'), 2);
+});
+
+test('会话失效只看文字里有没有说到会话：各种错误码都能恢复，-32001 表示超时时不重放', async (t) => {
+  for (const code of [-32600, -32000, -32002, -32001]) {
+    const lost = await setup(t, { answer: onCall((_rpc, info) => (info.seen === 1 ? { error: { code, message: 'Session not found' } } : envelope('好了'))) });
+    assert.equal(await lost.mcp.callTool('get_quote'), '好了');
+    assert.equal(lost.fake.count('initialize'), 2);
+  }
+  const slow = await setup(t, { answer: onCall(() => ({ error: { code: -32001, message: 'Request timed out' } })) });
+  await assert.rejects(slow.mcp.callTool('get_quote'), McpProtocolError);
+  assert.equal(slow.fake.count('tools/call'), 1);
+});
+
+test('调用没发出去就告诉账本退回：连接被拒、连接阶段超时、握手失败都算', async (t) => {
+  const unsent = async (mcp) => {
+    let n = 0;
+    await assert.rejects(mcp.callTool('get_quote', {}, { onUnsent: () => n++ }));
+    return n;
+  };
+  const off = await setup(t);
+  await off.fake.close();
+  assert.equal(await unsent(off.mcp), 1);
+  const refused = await setup(t, { answer: (rpc) => (rpc.method === 'initialize' ? { status: 500 } : undefined) });
+  assert.equal(await unsent(refused.mcp), 1);
+  const answered = await setup(t, { answer: onCall(() => ({ status: 422 })) });
+  assert.equal(await unsent(answered.mcp), 0, '上游已经答复的不能退');
+
+  const { mcp } = await setup(t);
+  await mcp.listTools();
+  const socket = (syscall) => Object.assign(new TypeError('fetch failed'), { cause: { code: 'ETIMEDOUT', syscall } });
+  const real = globalThis.fetch;
+  t.after(() => { globalThis.fetch = real; });
+  globalThis.fetch = async () => { throw socket('connect'); };
+  assert.equal(await unsent(mcp), 1);
+  globalThis.fetch = async () => { throw socket('read'); };
+  assert.equal(await unsent(mcp), 1, '会话已丢、重新握手也没成功，同样没发出去');
+});
+
+test('通知的监听方抛错，不影响已经到手的答复', async (t) => {
+  const { fake, mcp } = await setup(t, {
+    answer: onCall((rpc) => ({
+      status: 200,
+      headers: { 'content-type': 'text/event-stream' },
+      body: `data: {"jsonrpc":"2.0","method":"notifications/message"}\n\ndata: ${JSON.stringify({ jsonrpc: '2.0', id: rpc.id, ...envelope('到手') })}\r\n\n`,
+    })),
+  });
+  mcp.on('notification', () => { throw new Error('监听方坏了'); });
+  assert.equal(await mcp.callTool('get_quote'), '到手');
+  assert.equal(fake.count('tools/call'), 1);
+});
+
+test('不计额度的请求遇到 500 也重试；422 这类明确答复不必重新握手', async (t) => {
+  const { fake, mcp } = await setup(t, {
+    answer: (rpc, info) => {
+      if (rpc.method === 'tools/list' && info.seen === 1) return { status: 500 };
+      return rpc.method === 'tools/call' ? { status: 422 } : undefined;
+    },
+  });
+  assert.equal((await mcp.listTools()).length, 1);
+  const before = fake.count('initialize');
+  for (let i = 0; i < 3; i++) await assert.rejects(mcp.callTool('get_quote'), (err) => err.status === 422);
+  assert.equal(fake.count('initialize'), before);
+});
+
+test('上游说了要等一阵（503 带 Retry-After），计额度的调用不马上重发', async (t) => {
+  const { fake, mcp } = await setup(t, { answer: onCall(() => ({ status: 503, headers: { 'retry-after': '120' } })) });
+  await assert.rejects(mcp.callTool('get_quote'), (err) => err.retryAfterMs === 120_000);
+  assert.equal(fake.count('tools/call'), 1);
+});
+
+test('HTTP 429 的正文写明当日上限时按额度用完处理', async (t) => {
+  const { mcp } = await setup(t, { answer: onCall(() => ({ status: 429, body: '今日该工具调用次数已达上限' })) });
+  await assert.rejects(mcp.callTool('get_quote'), McpRateLimitError);
+});

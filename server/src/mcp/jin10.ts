@@ -61,14 +61,14 @@ export class Jin10Service {
       throw new McpRateLimitError(
         tool,
         this.ledger.canSpend(tool)
-          ? `${tool} 今天留给手动查询的额度已用完，常规刷新不受影响`
+          ? `${tool} 眼下留给手动查询的额度已用完，请过一阵再试；常规刷新不受影响`
           : `本地额度保护：今日 ${tool} 剩余调用次数不足，北京时间零点重置`,
       );
     }
     const count = () => this.ledger.record(tool);
     count();
     try {
-      return await this.mcp.callTool<unknown>(tool, args, { onResend: count });
+      return await this.mcp.callTool<unknown>(tool, args, { onResend: count, onUnsent: () => this.ledger.refund(tool) });
     } catch (err) {
       if (err instanceof McpRateLimitError) this.ledger.markExhausted(tool);
       throw err;
@@ -91,12 +91,12 @@ export class Jin10Service {
       code,
       name: str(raw.name) || code,
       time: str(raw.time),
-      open: str(raw.open),
-      close: str(raw.close),
-      high: str(raw.high),
-      low: str(raw.low),
-      volume: Number(raw.volume) || 0,
-      ups_price: str(raw.ups_price),
+      open: price(raw.open),
+      close: price(raw.close),
+      high: price(raw.high),
+      low: price(raw.low),
+      volume: Number(price(raw.volume)) || 0,
+      ups_price: price(raw.ups_price),
       ups_percent: str(raw.ups_percent),
     };
   }
@@ -113,18 +113,19 @@ export class Jin10Service {
     const raw = record(await this.call('get_kline', args, options));
     if (!raw) throw new McpToolError('get_kline', `上游没有返回 ${code} 的 K 线`);
 
-    // 图表库遇到重复时间或非数字价格会直接抛错，所以同一分钟只留最后一根
+    // 图表库遇到重复时间或非数字价格会直接抛错，所以同一分钟只留一根；上游从新到旧排，先遇到的更新
     const byTime = new Map<number, KlineBar>();
     for (const b of listOf(raw.klines)) {
       const time = Number(b.time);
-      if (!Number.isInteger(time) || time <= 0 || ![b.open, b.high, b.low, b.close].every(isPrice)) continue;
+      if (!Number.isInteger(time) || time <= 0 || byTime.has(time)) continue;
+      if (![b.open, b.high, b.low, b.close].every(isPrice)) continue;
       byTime.set(time, {
         time,
-        open: str(b.open),
-        high: str(b.high),
-        low: str(b.low),
-        close: str(b.close),
-        volume: Number(b.volume) || 0,
+        open: price(b.open),
+        high: price(b.high),
+        low: price(b.low),
+        close: price(b.close),
+        volume: Number(price(b.volume)) || 0,
       });
     }
     return { code, name: str(raw.name) || code, klines: [...byTime.values()].sort((a, b) => a.time - b.time) };
@@ -149,9 +150,11 @@ export class Jin10Service {
 
   async getNews(id: string): Promise<NewsDetail> {
     const raw = record(await this.call('get_news', { id }));
-    const item = raw && toNews({ ...raw, id: str(raw.id) || id });
+    const content = str(raw?.content);
+    // 已经花了一次额度，只要有正文就给人看，缺标题不算取不到
+    const item = raw && toNews({ ...raw, id: str(raw.id) || id, title: str(raw.title) || (content && '（无标题）') });
     if (!item) throw new McpToolError('get_news', '上游没有返回这篇资讯');
-    return { ...item, content: str(raw.content) };
+    return { ...item, content };
   }
 
   async listCalendar(options?: FetchOptions): Promise<CalendarEvent[]> {
@@ -180,7 +183,10 @@ const listOf = (v: unknown): Raw[] => (Array.isArray(v) ? v.map(record).filter((
 const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : typeof v === 'number' ? String(v) : '');
 /** 日历数值：没公布是 null，空字符串也算没公布。 */
 const figure = (v: unknown): string | null => str(v) || null;
-const isPrice = (v: unknown): boolean => str(v) !== '' && Number.isFinite(Number(str(v)));
+/** 去掉千分位，后面才好当数字用。 */
+const price = (v: unknown): string => str(v).replace(/,(?=\d{3}(?!\d))/g, '');
+/** 恰好为 0 是上游没有数据时的占位；负数是真的出现过的（2020 年的原油）。 */
+const isPrice = (v: unknown): boolean => Number.isFinite(Number(price(v))) && Number(price(v)) !== 0;
 
 function toFlash(raw: Raw): FlashItem | null {
   const content = str(raw.content) || str(raw.title);

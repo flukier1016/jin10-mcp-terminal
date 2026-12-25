@@ -7,7 +7,7 @@ import { EventEmitter } from 'node:events';
  *   initialize -> notifications/initialized -> tools/list / resources/list -> tools/call
  *
  * 服务端以 text/event-stream 返回单条响应，并通过 `mcp-session-id` 响应头下发会话。
- * 会话失效（HTTP 404 / -32001）时自动重新握手并重放一次原请求。
+ * 会话失效（HTTP 404，或错误文字说到 session）时自动重新握手并重放一次原请求。
  *
  * 重试只看一件事：这次请求有没有可能已经被上游处理过。tools/call 每次都扣当天额度，
  * 所以超时一律不重放；确实要重发时通过 onResend 告诉调用方补记一次。
@@ -66,6 +66,8 @@ export interface ToolCallResult<T = unknown> {
 export interface ToolCallOptions {
   /** 同一次调用被迫重发、且上一次可能已被上游计数时触发，供额度账本补记。 */
   onResend?: () => void;
+  /** 最后一次尝试根本没发出去（握手没成功、连接没建立）时触发，供账本退回一次。 */
+  onUnsent?: () => void;
 }
 
 /** 工具返回业务错误（isError=true）时抛出。 */
@@ -248,10 +250,9 @@ export class McpClient extends EventEmitter {
       if (typeof result !== 'object' || result === null) throw new McpToolError(name, '响应格式无法识别');
       return result;
     } catch (err) {
-      // 有的服务端把限流写成 JSON-RPC 错误而不是 isError，两种写法归成同一类
-      if (err instanceof McpProtocolError && err.message.includes(RATE_LIMIT_HINT)) {
-        throw new McpRateLimitError(name, err.message);
-      }
+      // 有的服务端把限流写成 JSON-RPC 错误或 HTTP 429，而不是 isError，几种写法归成同一类
+      const text = err instanceof McpProtocolError || err instanceof McpTransportError ? err.message : '';
+      if (text.includes(RATE_LIMIT_HINT)) throw new McpRateLimitError(name, RATE_LIMIT_HINT);
       throw err;
     }
   }
@@ -290,6 +291,7 @@ export class McpClient extends EventEmitter {
 
   private async runNotificationStream(): Promise<void> {
     let backoff = STREAM_BACKOFF_MIN_MS;
+    let asked = 0; // 上游用 retry 字段要求的重连间隔
     while (!this.closed) {
       const { signal } = (this.notifyAbort = new AbortController());
       const openedAt = Date.now();
@@ -321,10 +323,13 @@ export class McpClient extends EventEmitter {
 
         this.emit('notifyStream', 'open');
         for await (const frame of sseFrames(res.body)) {
-          delivered = true;
+          if (frame.retryMs !== undefined) asked = Math.min(frame.retryMs, STREAM_BACKOFF_MAX_MS);
+          if (!frame.complete) break; // 传到一半断了，不能算收到，下次还要请上游补发
           if (frame.id !== undefined) this.lastEventId = frame.id;
           const msg = parseJson(frame.data) as JsonRpcMessage | undefined;
-          if (msg?.method) this.emit('notification', msg.method, msg.params);
+          if (!msg?.method) continue;
+          delivered = true;
+          this.notify(msg);
         }
         this.emit('notifyStream', 'closed');
       } catch (err) {
@@ -333,7 +338,7 @@ export class McpClient extends EventEmitter {
       }
       // 有的网关一连上就关：不能因为“连上过”就把退避清零，否则会变成每秒一次的重连风暴
       if (delivered || Date.now() - openedAt >= STREAM_STABLE_MS) backoff = STREAM_BACKOFF_MIN_MS;
-      await sleep(backoff, signal);
+      await sleep(Math.max(backoff, asked), signal);
       backoff = Math.min(backoff * 2, STREAM_BACKOFF_MAX_MS);
     }
   }
@@ -415,7 +420,10 @@ export class McpClient extends EventEmitter {
     };
 
     // 协议要求：initialize 之后必须发 initialized 通知，之后才能调用其它方法。
-    await discard(await this.post({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }, session));
+    const ack = await this.post({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }, session);
+    // 网关抖一下丢了这条，上游会一直当握手没做完，之后每次调用都被拒，所以要整个重来
+    if (isGatewayTrouble(ack.status)) throw await httpError(ack, 'initialized 通知');
+    await discard(ack);
 
     this.assertOpen();
     this.serverInfo = result.serverInfo ?? null;
@@ -443,7 +451,9 @@ export class McpClient extends EventEmitter {
         // 业务和协议错误是上游给出的明确答复，重试只会再要到同一个答案
         if (err instanceof McpToolError || err instanceof McpProtocolError) throw err;
 
-        this.dropSession(session, errMsg(err));
+        // 429、422 这类是会话还好好的情况下给出的明确答复，不必重新握手
+        const refused = err instanceof McpTransportError && err.status !== undefined && err.status < 500;
+        if (!refused || err instanceof SessionLostError) this.dropSession(session, errMsg(err));
         if (err instanceof SessionLostError && !replayed) {
           replayed = true;
           continue;
@@ -454,6 +464,7 @@ export class McpClient extends EventEmitter {
           billable && session !== null && !(err instanceof McpTransportError && err.kind === 'unreachable');
         const limit = mayHaveCounted ? Math.min(1, this.opts.maxRetries) : this.opts.maxRetries;
         if (retries >= limit || !isRetryable(err, mayHaveCounted)) {
+          if (billable && !mayHaveCounted) options.onUnsent?.();
           this.emit('status', 'down');
           throw err;
         }
@@ -472,8 +483,10 @@ export class McpClient extends EventEmitter {
 
     const body = await this.readReply(res, id);
     if (body.error) {
-      // -32001 通常表示会话不存在
-      if (body.error.code === -32001) throw new SessionLostError('http', `会话失效：${body.error.message}`);
+      // 各家用的错误码不一样（-32001 在官方 SDK 里还表示超时），只有文字里说到会话或初始化才算会话失效
+      if (/session|initiali[sz]/i.test(body.error.message ?? '')) {
+        throw new SessionLostError('http', `会话失效：${body.error.message}`);
+      }
       throw new McpProtocolError(body.error);
     }
     if (body.result === undefined) throw new McpTransportError('malformed', 'MCP 响应缺少 result');
@@ -484,6 +497,7 @@ export class McpClient extends EventEmitter {
   private dropSession(used: Session | null, reason: string): void {
     if (!used || this.session !== used) return;
     this.session = null;
+    this.lastEventId = null; // 事件编号只在原来的会话里有意义
     this.emit('reconnect', reason);
   }
 
@@ -511,7 +525,7 @@ export class McpClient extends EventEmitter {
     try {
       if ((res.headers.get('content-type') ?? '').includes('text/event-stream') && res.body) {
         for await (const frame of sseFrames(res.body)) {
-          const msg = pickReply(parseJson(frame.data), wantId, (m) => this.emit('notification', m.method, m.params));
+          const msg = pickReply(parseJson(frame.data), wantId, (m) => this.notify(m));
           if (msg) return msg;
         }
         throw new McpTransportError('malformed', '响应流在给出结果之前就结束了');
@@ -521,7 +535,7 @@ export class McpClient extends EventEmitter {
       if (parsed === undefined) {
         throw new McpTransportError('malformed', `响应不是有效的 JSON: ${text.slice(0, 200)}`);
       }
-      const msg = pickReply(parsed, wantId, (m) => this.emit('notification', m.method, m.params));
+      const msg = pickReply(parsed, wantId, (m) => this.notify(m));
       if (!msg) throw new McpTransportError('malformed', '响应里没有对应本次请求的结果');
       return msg;
     } catch (err) {
@@ -536,10 +550,19 @@ export class McpClient extends EventEmitter {
     }
     const code = causeCode(err);
     return new McpTransportError(
-      CONNECT_FAILURES.has(code) ? 'unreachable' : 'network',
+      neverConnected(err) ? 'unreachable' : 'network',
       `连接上游失败${code ? `（${code}）` : ''}: ${errMsg(err)}`,
       { cause: err },
     );
+  }
+
+  /** 派发一条通知。监听方处理不了这条通知，不该让已经到手的答复跟着作废。 */
+  private notify(msg: JsonRpcMessage): void {
+    try {
+      this.emit('notification', msg.method, msg.params);
+    } catch (err) {
+      this.emit('notifyStream', `error: 通知 ${msg.method} 处理失败：${errMsg(err)}`);
+    }
   }
 
   private assertOpen(): void {
@@ -559,16 +582,37 @@ const CONNECT_FAILURES = new Set([
   'UND_ERR_CONNECT_TIMEOUT',
 ]);
 
+interface SocketError {
+  code?: unknown;
+  syscall?: unknown;
+  errors?: SocketError[];
+}
+const socketError = (err: unknown): SocketError => ((err instanceof Error ? err.cause : null) ?? {}) as SocketError;
+
 function causeCode(err: unknown): string {
-  const cause = err instanceof Error ? (err.cause as { code?: unknown; errors?: Array<{ code?: unknown }> } | undefined) : undefined;
-  const code = cause?.code ?? cause?.errors?.[0]?.code;
+  const cause = socketError(err);
+  const code = cause.code ?? cause.errors?.[0]?.code;
   return typeof code === 'string' ? code : '';
 }
 
-/** 过一会儿再试可能会好的故障才重发；鉴权失败、限流和其余 4xx 不在此列。 */
+/** 域名有几个地址时会逐个去连，全都没连上才能断定什么都没发出去。读数据时的 ETIMEDOUT 不算。 */
+function neverConnected(err: unknown): boolean {
+  const cause = socketError(err);
+  return (cause.errors ?? [cause]).every(
+    (e) => CONNECT_FAILURES.has(String(e.code)) || (e.code === 'ETIMEDOUT' && e.syscall === 'connect'),
+  );
+}
+
+const isGatewayTrouble = (status: number): boolean => status >= 500 || status === 408 || status === 429;
+
+/** 过一会儿再试可能会好的故障才重发；鉴权失败和其余 4xx 不在此列。 */
 function isRetryable(err: unknown, mayHaveCounted: boolean): boolean {
   if (!(err instanceof McpTransportError)) return false;
-  if (err.kind === 'http') return err.status !== undefined && [502, 503, 504].includes(err.status);
+  if (err.kind === 'http') {
+    // 上游说了要等一阵，几百毫秒后再发只会再被拒一次
+    if (err.status === undefined || (err.retryAfterMs ?? 0) > 2_000) return false;
+    return mayHaveCounted ? [502, 503].includes(err.status) : isGatewayTrouble(err.status);
+  }
   // 超时和读不懂的答复，上游多半已经计过数，再发一次就是白扣额度
   return !(mayHaveCounted && (err.kind === 'timeout' || err.kind === 'malformed'));
 }
@@ -605,17 +649,17 @@ function pickReply(
   for (const msg of (Array.isArray(payload) ? payload : [payload]) as Array<JsonRpcMessage | null | undefined>) {
     if (typeof msg !== 'object' || msg === null) continue;
     if (msg.method) onNotification(msg);
-    // 上游连请求都没解析出来时，错误响应的 id 是 null
-    else if (String(msg.id) === String(wantId) || (msg.error && msg.id == null)) reply = msg;
+    // 每个 POST 只对应一个请求，没写编号的答复（例如上游连请求都没解析出来）也只能是它的
+    else if (String(msg.id) === String(wantId) || msg.id == null) reply = msg;
   }
   return reply;
 }
 
 /** 增量解析 SSE：按空行切帧，逐帧产出。调用方提前退出时会顺手取消底层的流。 */
-async function* sseFrames(body: ReadableStream<Uint8Array>): AsyncGenerator<{ id?: string; data: string }> {
+async function* sseFrames(body: ReadableStream<Uint8Array>): AsyncGenerator<SseFrame> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
-  const frameEnd = /\r\n\r\n|\n\n|\r\r/g;
+  const frameEnd = /(?:\r\n|\n|\r(?!\n)){2}/g; // 同一条流里几种换行可能混着用
   let buffer = '';
   let scanned = 0;
   try {
@@ -637,7 +681,7 @@ async function* sseFrames(body: ReadableStream<Uint8Array>): AsyncGenerator<{ id
 
       if (done) {
         const last = parseFrame(buffer);
-        if (last) yield last;
+        if (last) yield { ...last, complete: false };
         return;
       }
       if (buffer.length > MAX_BODY_CHARS) throw new McpTransportError('malformed', '响应过大，已中断');
@@ -647,15 +691,31 @@ async function* sseFrames(body: ReadableStream<Uint8Array>): AsyncGenerator<{ id
   }
 }
 
-function parseFrame(frame: string): { id?: string; data: string } | null {
+interface SseFrame {
+  id?: string;
+  data: string;
+  /** 上游建议的重连间隔。 */
+  retryMs?: number;
+  /** 有空行收尾才算完整；流在半路断掉时最后一帧可能只有一半。 */
+  complete: boolean;
+}
+
+function parseFrame(frame: string): SseFrame | null {
   let id: string | undefined;
+  let retryMs: number | undefined;
   const data: string[] = [];
   for (const line of frame.split(/\r\n|\n|\r/)) {
     if (line.startsWith('id:')) id = line.slice(3).trim();
     else if (line.startsWith('data:')) data.push(line.slice(5).trim());
+    else if (/^retry:\s*\d+\s*$/.test(line)) retryMs = Number(line.slice(6));
   }
-  if (!data.length) return null;
-  return { ...(id === undefined ? {} : { id }), data: data.join('\n') };
+  if (!data.length && id === undefined && retryMs === undefined) return null;
+  return {
+    data: data.join('\n'),
+    complete: true,
+    ...(id === undefined ? {} : { id }),
+    ...(retryMs === undefined ? {} : { retryMs }),
+  };
 }
 
 /** 读出响应正文，超过上限就中断。 */

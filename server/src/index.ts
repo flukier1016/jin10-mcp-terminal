@@ -83,7 +83,7 @@ async function main(): Promise<void> {
       if (method === 'notifications/resources/list_changed') {
         scheduler.refreshCodes();
       } else if (method === 'notifications/message') {
-        log(`金十日志: ${JSON.stringify(params).slice(0, 300)}`);
+        log(`金十日志: ${String(JSON.stringify(params)).slice(0, 300)}`);
       }
     });
     void introduce(jin10Mcp, '金十', TOOLS).then((ok) => {

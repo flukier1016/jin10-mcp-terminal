@@ -6,7 +6,7 @@ import type { FlashItem } from '../types.js';
  * 空字符串要当成“没有”，否则所有 url 为空的快讯会共用一个键，只剩一条。
  */
 export function flashKey(item: FlashItem): string {
-  return item.id || item.url || `${item.time}|${item.content.slice(0, 40)}`;
+  return item.id || item.url || `${item.time}|${item.content}`;
 }
 
 /** 新条目并进缓冲区，按时间从新到旧排好，只留最近 max 条。时间认不出来的排在最后。 */

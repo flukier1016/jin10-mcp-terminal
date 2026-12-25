@@ -19,7 +19,8 @@ export interface PublicError {
  * 把内部错误翻译成对外的说法。
  *
  * 上游的响应正文、地址、堆栈只该进服务端日志：页面是公开的，原样返回等于把内部细节发给所有人。
- * 工具业务错误（例如“品种不存在”）本来就是写给人看的，保留原话，只限长度。
+ * 工具业务错误（例如“品种不存在”）本来就是写给人看的，保留原话，只限长度；
+ * 但上游自己出错时，也可能把内网地址、路径或密钥写进同一个字段，看着像就换成通用说法。
  */
 export function toPublicError(err: unknown): PublicError {
   if (err instanceof McpRateLimitError) {
@@ -31,7 +32,7 @@ export function toPublicError(err: unknown): PublicError {
   if (err instanceof McpProtocolError) {
     return { status: 502, kind: 'protocol', message: '数据源拒绝了这次请求' };
   }
-  if (err instanceof McpAuthError) {
+  if (err instanceof McpAuthError || (err instanceof McpTransportError && err.status === 401)) {
     return { status: 502, kind: 'auth', message: '数据源没有接受当前凭证，请检查服务端配置' };
   }
   if (err instanceof McpTransportError) {
@@ -45,4 +46,10 @@ export function toPublicError(err: unknown): PublicError {
   return { status: 500, kind: 'internal', message: '服务端内部错误' };
 }
 
-const clip = (text: string): string => (text.length > 200 ? `${text.slice(0, 200)}…` : text);
+const INTERNAL_DETAIL =
+  /\w+:\/\/|\b\d{1,3}(?:\.\d{1,3}){3}\b|(?:^|[\s(:"'])\/\w+\/|[A-Z]:\\|\b(?:token|secret|password|bearer|authorization|(?:app|api|access)[_-]?key)\b|[\w-]{32,}/i;
+
+function clip(text: string): string {
+  if (INTERNAL_DETAIL.test(text)) return '数据源返回了一个错误，请稍后再试';
+  return text.length > 200 ? `${text.slice(0, 200)}…` : text;
+}

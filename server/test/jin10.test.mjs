@@ -161,3 +161,49 @@ test('对外的错误说人话、分状态码，绝不带出上游正文和地�
   assert.deepEqual(toPublicError(new McpToolError('get_quote', '品种不存在')), { status: 502, kind: 'tool', tool: 'get_quote', message: '品种不存在' });
   assert.equal(toPublicError(new McpToolError('x', '长'.repeat(5_000))).message.length, 201);
 });
+
+test('千分位照样能读；恰好为 0 的价格是占位，不能当成真的', async () => {
+  const quote = await service({ close: '45,112.50', open: '1,045,000', volume: '12,345' }).jin10.getQuote('US30');
+  assert.deepEqual([quote.close, quote.open, quote.volume], ['45112.50', '1045000', 12345]);
+  await assert.rejects(service({ close: '0.000' }).jin10.getQuote('XAUUSD'), McpToolError);
+  assert.equal((await service({ close: '-37.63' }).jin10.getQuote('USOIL')).close, '-37.63', '负油价真的出现过');
+});
+
+test('K 线同一分钟有两根时留先到的那根：上游从新到旧排，先到的更新', async () => {
+  const bar = (close) => ({ time: 120, open: '1', high: '9', low: '1', close, volume: 1 });
+  const { klines } = await service({ klines: [bar('新'), bar('3'), bar('2')] }).jin10.getKline('XAUUSD');
+  assert.deepEqual(klines.map((b) => b.close), ['3']);
+});
+
+test('资讯有正文没标题也给看，不能白花一次额度', async () => {
+  const news = await service({ id: 7, content: '正文' }).jin10.getNews('7');
+  assert.deepEqual([news.title, news.content], ['（无标题）', '正文']);
+});
+
+test('没发出去的调用不扣额度', async () => {
+  const ledger = new QuotaLedger(10, 0, 24);
+  const jin10 = new Jin10Service({
+    async callTool(_tool, _args, { onUnsent }) { onUnsent(); throw new McpTransportError('unreachable', '连不上'); },
+    readResource: async () => [],
+  }, ledger);
+  for (let i = 0; i < 30; i++) await assert.rejects(jin10.getQuote('XAUUSD'), McpTransportError);
+  assert.equal(ledger.used('get_quote'), 0);
+});
+
+test('认不出的时间就是认不出，不硬凑日期；斜杠和点分隔的按北京时间', () => {
+  for (const raw of ['待定 5', '5', '昨天', '', null]) assert.ok(Number.isNaN(parseTime(raw)), String(raw));
+  assert.equal(parseTime('2026/07/23 12:34'), Date.parse('2026-07-23T12:34:00+08:00'));
+  assert.equal(parseTime('2026.7.3'), Date.parse('2026-07-03T00:00:00+08:00'));
+});
+
+test('同一秒里开头相同的两条长快讯不能并成一条', () => {
+  const item = (tail) => ({ content: `${'同一段开头'.repeat(10)}${tail}`, time: '2026-07-23 12:34:56', url: '' });
+  assert.notEqual(flashKey(item('甲')), flashKey(item('乙')));
+});
+
+test('上游把地址、路径或密钥写进业务错误时，对外换成通用说法', () => {
+  for (const detail of ['调用 http://10.0.0.8/api 失败', '无法读取 /srv/app/config.json', 'invalid api_key', 'token 已过期', `签名 ${'a1'.repeat(20)} 不对`]) {
+    assert.equal(toPublicError(new McpToolError('get_quote', detail)).message, '数据源返回了一个错误，请稍后再试', detail);
+  }
+  assert.equal(toPublicError(new McpToolError('get_quote', 'XAUUSD 暂无报价（错误码 1003）')).message, 'XAUUSD 暂无报价（错误码 1003）');
+});
