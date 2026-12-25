@@ -135,7 +135,7 @@ describe('自选和当前品种', () => {
   it('从列表移除正在看的品种，自动换到剩下的品种', async () => {
     watch('XAUUSD', 'EURUSD');
     await open();
-    await click(screen.getByRole('button', { name: /从自选移除 XAUUSD/ }));
+    await click(screen.getByRole('button', { name: /从自选移除 现货黄金/ }));
     expect(watched()).toEqual(['EURUSD']);
     expect(activeCode()).toBe('EURUSD');
   });
@@ -151,14 +151,14 @@ describe('自选和当前品种', () => {
   it('移除别的品种不影响正在看的', async () => {
     watch('XAUUSD', 'EURUSD', 'USOIL');
     await open();
-    await click(screen.getByRole('button', { name: /从自选移除 EURUSD/ }));
+    await click(screen.getByRole('button', { name: /从自选移除 欧元\/美元/ }));
     expect(activeCode()).toBe('XAUUSD');
   });
 
   it('清空以后再添加，第一个加进来的品种自动选中', async () => {
     watch('XAUUSD');
     const paths = await open();
-    await click(screen.getByRole('button', { name: /从自选移除 XAUUSD/ }));
+    await click(screen.getByRole('button', { name: /从自选移除 现货黄金/ }));
     expect(watched()).toEqual([]);
     expect(screen.queryByText('加载 K 线…')).toBeNull();
     expect(paths()).not.toContain('/kline/');
@@ -170,13 +170,28 @@ describe('自选和当前品种', () => {
   it('自选清空后，下次打开仍是空的，不会变回默认列表', async () => {
     watch('XAUUSD');
     const paths = await open();
-    await click(screen.getByRole('button', { name: /从自选移除 XAUUSD/ }));
+    await click(screen.getByRole('button', { name: /从自选移除 现货黄金/ }));
     cleanup();
     await open();
     expect(watched()).toEqual([]);
     expect(screen.getByText(/暂无自选/)).toBeTruthy();
     expect(screen.queryByText('加载 K 线…')).toBeNull();
     expect(paths()).not.toContain('/kline/');
+  });
+
+  it('报价没到之前就显示品种名：先用品种清单里的，推送来了更全的列表再补上', async () => {
+    watch('USOIL', 'EURUSD');
+    await open();
+    const names = () => [...document.querySelectorAll('.hero-id b, .wl-name')].map((el) => el.textContent);
+    expect(names()).toEqual(['USOIL', '欧元/美元', 'USOIL']);
+
+    stream().emit('codes', { codes: CODES });
+    expect(names()).toEqual(['WTI 原油', '欧元美元', 'WTI 原油']);
+    expect(screen.getByRole('button', { name: 'WTI 原油 等待数据' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '从自选移除 WTI 原油' })).toBeTruthy();
+
+    stream().emit('quote', { quote: quote('USOIL', '81.5', { name: '西德州原油' }), at: NOW });
+    expect(names()).toEqual(['西德州原油', '欧元美元', '西德州原油']);
   });
 
   it('从总览点一个品种，加进自选并回到终端页', async () => {
@@ -196,7 +211,7 @@ describe('K 线', () => {
     await open({ kline: (code) => (code === 'EURUSD' ? euro.promise : series(code, '4020', '4026')) });
     expect(candles()).toEqual([4020, 4026]);
 
-    await click(screen.getByRole('button', { name: /^EURUSD/ }));
+    await click(screen.getByRole('button', { name: /^欧元\/美元/ }));
     expect(candles()).toEqual([]);
     expect(screen.getByText('加载 K 线…')).toBeTruthy();
 
@@ -208,7 +223,7 @@ describe('K 线', () => {
   it('新品种的 K 线取不到时如实说没有，不留着上一个品种的图', async () => {
     watch('XAUUSD', 'EURUSD');
     await open({ kline: (code) => (code === 'EURUSD' ? apiError(502, '暂时连不上数据源，请稍后再试') : series(code, '4020')) });
-    await click(screen.getByRole('button', { name: /^EURUSD/ }));
+    await click(screen.getByRole('button', { name: /^欧元\/美元/ }));
     expect(screen.getByText('暂无 K 线数据')).toBeTruthy();
     expect(candles()).toEqual([]);
   });

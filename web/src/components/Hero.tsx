@@ -4,20 +4,22 @@ import { ago, fmtDelta, fmtPct, fmtPrice, fmtVolume, sign } from '../lib/format'
 
 interface Props {
   code: string;
+  /** 报价没到之前用的名称。 */
+  name?: string;
   tick?: QuoteTick;
   now: number;
   /** 和下面的图表共用的小数位；不传就按价格量级定。 */
   digits?: number;
 }
 
-function HeroInner({ code, tick, now, digits }: Props) {
+function HeroInner({ code, name, tick, now, digits }: Props) {
   const q = tick?.quote;
   const s = sign(q?.ups_percent);
 
   return (
     <div className="hero">
       <div className="hero-id">
-        <b>{q?.name ?? code}</b>
+        <b>{q?.name || name || code}</b>
         <span>{code}</span>
       </div>
 

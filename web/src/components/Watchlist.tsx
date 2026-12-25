@@ -4,6 +4,8 @@ import { ago, fmtPct, fmtPrice, sign, toNumber } from '../lib/format';
 
 interface Props {
   codes: string[];
+  /** 品种代码到名称，报价没到之前用。 */
+  names?: Map<string, string>;
   quotes: Map<string, QuoteTick>;
   active: string;
   now: number;
@@ -11,7 +13,7 @@ interface Props {
   onRemove: (code: string) => void;
 }
 
-function WatchlistInner({ codes, quotes, active, now, onPick, onRemove }: Props) {
+function WatchlistInner({ codes, names, quotes, active, now, onPick, onRemove }: Props) {
   const lastAt = Math.max(0, ...[...quotes.values()].map((q) => q.at));
 
   /** 移除后按钮就没了，焦点交给旁边那一行的同一个按钮，键盘才能接着往下删。 */
@@ -33,7 +35,7 @@ function WatchlistInner({ codes, quotes, active, now, onPick, onRemove }: Props)
         {codes.map((code) => {
           const tick = quotes.get(code);
           const q = tick?.quote;
-          const name = q?.name ?? code;
+          const name = q?.name || names?.get(code) || code;
           const s = sign(q?.ups_percent);
           const spoken = !q
             ? '等待数据'

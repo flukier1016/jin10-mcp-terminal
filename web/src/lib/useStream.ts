@@ -134,6 +134,9 @@ export function useStream(codes: string[], focus: string | null): StreamState {
         codes: d.codes?.length ? d.codes : s.codes,
       }));
 
+      // 品种列表是服务端后来才取到的，会补发给已经打开的页面
+      on<{ codes: QuoteCode[] }>('codes', ({ codes }) => (codes.length ? { codes } : {}));
+
       on<{ quota: QuotaSnapshot; coverage?: Coverage }>('quota', (d, s) => ({
         quota: withReset(d.quota),
         coverage: d.coverage ?? s.coverage,

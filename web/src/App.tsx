@@ -141,6 +141,16 @@ export default function App() {
     [kline?.bars, quote],
   );
 
+  // 报价没到之前先用清单里的名字，不然名称那里只有代码。报价和推送来的清单同出一处，名字一致，所以优先
+  const names = useMemo(
+    () =>
+      new Map([
+        ...(meta?.instruments ?? []).map(({ code, label }) => [code, label] as const),
+        ...stream.codes.map(({ code, name }) => [code, name] as const),
+      ]),
+    [meta, stream.codes],
+  );
+
   const pick = useCallback((code: string) => setWatch((w) => openCode(w, code)), []);
   const toggle = useCallback((code: string) => setWatch((w) => toggleCode(w, code)), []);
 
@@ -199,6 +209,7 @@ export default function App() {
               <div className="col">
                 <Watchlist
                   codes={codes}
+                  names={names}
                   quotes={stream.quotes}
                   active={active}
                   now={now}
@@ -209,7 +220,7 @@ export default function App() {
 
               <div className="col">
                 <section className="panel" style={{ flex: '1 1 58%' }}>
-                  <Hero code={active} tick={tick} now={now} digits={digits} />
+                  <Hero code={active} name={names.get(active)} tick={tick} now={now} digits={digits} />
                   <Chart
                     code={active}
                     bars={kline?.bars ?? NO_BARS}

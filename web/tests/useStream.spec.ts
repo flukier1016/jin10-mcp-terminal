@@ -134,6 +134,15 @@ describe('订阅数据', () => {
     current().emit('hello', { quota: quota(), codes: [] });
     expect(result.current.codes).toHaveLength(1);
   });
+
+  it('服务端后来才取到的品种列表，推送过来就用上；空的不当回事', () => {
+    const { result } = start();
+    current().emit('hello', { quota: quota(), codes: [] });
+    current().emit('codes', { codes: [{ code: 'USOIL', name: 'WTI 原油' }] });
+    expect(result.current.codes).toEqual([{ code: 'USOIL', name: 'WTI 原油' }]);
+    current().emit('codes', { codes: [] });
+    expect(result.current.codes).toHaveLength(1);
+  });
 });
 
 describe('重新订阅', () => {
