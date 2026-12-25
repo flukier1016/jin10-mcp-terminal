@@ -46,7 +46,7 @@ test('结论截短之后，观点仍按完整的结论判断', () => {
 test('正文里有上万个空行、空格或没闭合的括号时，抽取不会卡住整个服务', () => {
   for (const junk of ['\n', ' ', ' \n', '\t\n', 'a<b ', '<b ', '<!--', '[a ', '![a](', '#\n', '- ', '结论 ']) {
     const started = performance.now();
-    analyzeResearch('标题', '', `开头\n${junk.repeat(10_000)}结尾`);
+    analyzeResearch('标题', '', `开头\n${junk.repeat(30_000)}结尾`);
     const spent = performance.now() - started;
     assert.ok(spent < 800, `${JSON.stringify(junk)} 用了 ${spent.toFixed(0)} 毫秒`);
   }
