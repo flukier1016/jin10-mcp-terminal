@@ -14,7 +14,6 @@ const TTL = {
   newsPage: 45_000,
   flashPage: 15_000,
   calendar: 5 * 60_000,
-  codes: 60 * 60_000,
 } as const;
 
 const ON_DEMAND = { onDemand: true } as const;
@@ -72,6 +71,7 @@ export function createApiRouter({ jin10, scheduler, guard, wisburg, matrix }: Ap
         regions: REGION_LABEL,
         assets: ASSET_LABEL,
         coverage: scheduler.coverage(),
+        watchlist: config.watchlist,
         sources: { jin10: !config.demoMode, wisburg, demo: config.demoMode },
       }),
     );
@@ -94,9 +94,10 @@ export function createApiRouter({ jin10, scheduler, guard, wisburg, matrix }: Ap
     res.json(ok(scheduler.quotaSnapshot()));
   });
 
-  /** 品种列表：走 resources/read，不消耗工具额度。 */
-  router.get('/codes', async (_req, res) => {
-    res.json(ok(scheduler.codes.length ? scheduler.codes : await cache.wrap('codes', TTL.codes, () => jin10.quoteCodes())));
+  /** 品种列表。取列表不花额度，但只由调度器去取：上游读不出来时，谁来问一次就往上游打一次的话，等于替人放大请求。 */
+  router.get('/codes', (_req, res) => {
+    if (!scheduler.codes.length) throw new HttpError(503, 'upstream', '品种列表还没取到，稍后再试', 15);
+    res.json(ok(scheduler.codes));
   });
 
   /** 行情快照：优先返回调度器的推送缓存，避免重复调用。个别品种取不到就少返回几个，全都取不到才报错。 */

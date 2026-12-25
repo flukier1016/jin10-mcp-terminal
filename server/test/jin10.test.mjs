@@ -179,7 +179,7 @@ test('品种代码：大小写、空格、重复、超量、注入都能处理',
   assert.deepEqual(parseCodes(['eurusd', 'a,b']), ['EURUSD', 'A', 'B']);
   assert.deepEqual(parseCodes('<script>,../../etc,A B,ＸＡＵ,' + 'X'.repeat(21)), []);
   for (const junk of [undefined, null, 5, {}, [{}]]) assert.deepEqual(parseCodes(junk), []);
-  assert.equal(parseCodes(Array.from({ length: 500 }, (_, i) => `C${i}`).join(',')).length, 60);
+  assert.equal(parseCodes(Array.from({ length: 500 }, (_, i) => `C${i}`).join(',')).length, 120);
 });
 
 test('对外的错误说人话、分状态码，绝不带出上游正文和地址', () => {

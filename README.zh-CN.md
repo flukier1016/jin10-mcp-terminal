@@ -326,7 +326,7 @@ WISBURG_LIVE_ENABLED=true npm run matrix:sync -- \
 | GET | `/api/universe` | 品种分类元数据 + 覆盖度 |
 | POST | `/api/scope` | 临时切换覆盖范围 `{"scope":"core"\|"full"}`，只有一个人开着页面时才行，否则返回 409 |
 | GET | `/api/quota` | 额度快照 |
-| GET | `/api/codes` | 支持的品种列表（走 `quote://codes` 资源，不计工具额度） |
+| GET | `/api/codes` | 支持的品种列表（走 `quote://codes` 资源，不计工具额度）；刚启动还没取到时返回 503 |
 | GET | `/api/quotes?codes=` | 行情快照；个别品种取不到时返回其余的 |
 | GET | `/api/kline/:code?count=&time=` | K 线，`count` 最多 100；`time`（秒）取更早的一段 |
 | GET | `/api/flash?cursor=` · `/api/flash/search?keyword=` | 快讯 |

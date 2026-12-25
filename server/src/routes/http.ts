@@ -31,8 +31,8 @@ export function errorHandler(log: (msg: string) => void): ErrorRequestHandler {
     // 正文已经发了一半，只能断开连接，交给 Express 处理
     if (res.headersSent) return next(err);
     const { status, retryAfterSec, ...error } = describe(err);
-    // 对外只说人话，原始错误留在服务端日志里，否则出了问题没法查
-    if (status >= 500) log(`${req.method} ${req.originalUrl.slice(0, 200)} → ${status} ${error.kind}: ${detail(err, error)}`);
+    // 对外只说人话，原始错误留在服务端日志里，否则出了问题没法查；HttpError 是自己写的话，没有别的可记
+    if (status >= 500 && !(err instanceof HttpError)) log(`${req.method} ${req.originalUrl.slice(0, 200)} → ${status} ${error.kind}: ${detail(err, error)}`);
     if (retryAfterSec) res.setHeader('Retry-After', String(retryAfterSec));
     res.setHeader('Cache-Control', 'no-store');
     res.status(status).json({ ok: false, error });

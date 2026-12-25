@@ -32,6 +32,8 @@ const MAX_BACKLOG_BYTES = 1024 * 1024;
  */
 export class StreamBus {
   private subs = new Map<string, Subscriber>();
+  /** 所有人订阅的并集，问得很勤，有人进出或改订阅时才重算。 */
+  private wanted: string[] | null = null;
   private listeners = new Set<() => void>();
 
   get size(): number {
@@ -52,10 +54,8 @@ export class StreamBus {
   }
 
   /** 所有在线客户端订阅的品种并集。 */
-  subscribedCodes(): string[] {
-    const set = new Set<string>();
-    for (const s of this.subs.values()) for (const c of s.codes) set.add(c);
-    return [...set];
+  subscribedCodes(): readonly string[] {
+    return (this.wanted ??= [...new Set([...this.subs.values()].flatMap((sub) => [...sub.codes]))]);
   }
 
   /** 正在被人看图表的品种，各有哪些访客在看。 */
@@ -74,6 +74,7 @@ export class StreamBus {
   }
 
   private notify(): void {
+    this.wanted = null;
     for (const fn of this.listeners) fn();
   }
 
@@ -118,6 +119,7 @@ export class StreamBus {
   closeAll(): void {
     for (const sub of this.subs.values()) sub.res.end();
     this.subs.clear();
+    this.wanted = null;
   }
 
   private write(sub: Subscriber, payload: string): void {

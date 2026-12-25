@@ -36,12 +36,12 @@ function answer(tool, args) {
 }
 
 /** 真实的路由、调度器和账本，配上假的上游。poll=false 时后台不轮询，calls 里只有访客触发的调用。 */
-async function site(t, { reply = () => undefined, poll = false, research, matrix = null, limit = 1_500, webDist = '/nonexistent' } = {}) {
+async function site(t, { reply = () => undefined, codes = () => UNIVERSE.map(({ code, label }) => ({ code, name: label })), poll = false, research, matrix = null, limit = 1_500, webDist = '/nonexistent' } = {}) {
   const calls = [];
   const logs = [];
   const client = {
     async callTool(tool, args = {}) { calls.push({ tool, args }); return (await reply(tool, args)) ?? answer(tool, args); },
-    async readResource() { return UNIVERSE.map(({ code, label }) => ({ code, name: label })); },
+    async readResource() { return codes(); },
   };
   const ledger = new QuotaLedger(limit, 0.1, 24, undefined, 0.3);
   const jin10 = new Jin10Service(client, ledger);
@@ -310,6 +310,28 @@ test('翻页游标原样交给上游，快讯和资讯各翻各的；日历和�
   assert.deepEqual((await get('/api/codes')).data.map((c) => c.code).slice(0, 2), UNIVERSE.map((c) => c.code).slice(0, 2));
 });
 
+test('品种列表还没取到时直接说明，不替来问的人一次次去打上游', async (t) => {
+  let reads = 0;
+  const { get, logs } = await site(t, { poll: true, codes: () => { reads++; throw new McpTransportError('unreachable', 'down'); } });
+  await until(() => reads === 1);
+  for (let i = 0; i < 5; i++) {
+    const { status, error, headers } = await get('/api/codes');
+    assert.deepEqual([status, error.message, headers.get('retry-after')], [503, '品种列表还没取到，稍后再试', '15']);
+  }
+  assert.equal(reads, 1);
+  assert.deepEqual(logs, []);
+});
+
+test('自选加到八十多个也都收得到，内置的一个不少', async (t) => {
+  const { base, scheduler } = await site(t);
+  const own = Array.from({ length: 87 }, (_, i) => `X${i}`);
+  const all = [...own, ...UNIVERSE.map((c) => c.code)];
+  for (const code of all) scheduler.quotes.set(code, { quote: { code, close: '1' }, at: 1, seededAt: 1 });
+  const stream = await openStream(`${base}/api/stream?codes=${all}`);
+  await stream.until(() => stream.of('quote').length === all.length);
+  assert.deepEqual(stream.of('quote').map((e) => e.quote.code), all);
+});
+
 test('上游断过一阵：首屏只给断档之后的，不把前后两段拼在一起', async (t) => {
   let latest = Array.from({ length: 10 }, (_, i) => flash(200 + i));
   const { get, base, scheduler } = await site(t, { reply: (tool) => (tool === 'list_flash' ? page(latest) : undefined) });
@@ -360,6 +382,7 @@ test('元数据齐全', async (t) => {
   assert.equal(data.instruments.length, UNIVERSE.length);
   assert.deepEqual(data.sources, { jin10: true, wisburg: false, demo: false });
   assert.ok(data.regions && data.assets && data.core.length && data.coverage.cycleMs > 0);
+  assert.deepEqual(data.watchlist, config.watchlist, '新访客的自选照服务端的配置来');
 });
 
 test('数据库打不开时研究矩阵单独停用，其他接口照常', async (t) => {
