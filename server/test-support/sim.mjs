@@ -79,12 +79,18 @@ function sample(tool, args) {
     case 'get_quote':
       return { code: args.code, name: args.code, time: now, open: '100.00', close: '101.00', high: '102.00', low: '99.00', volume: 1, ups_price: '1.00', ups_percent: '1.00' };
     case 'get_kline':
-      return { code: args.code, name: args.code, klines: [bar(Math.floor(Date.now() / 60_000) * 60)] };
+      return { code: args.code, name: args.code, klines: recentBars(args.count ?? 1) };
     case 'list_calendar':
       return [];
     default:
       return { items: [], next_cursor: null, has_more: false };
   }
 }
+
+/** 真实接口一次给最近 100 根、从新到旧、逐分钟连续；只给一根会被当成中间停过盘。 */
+const recentBars = (count) => {
+  const latest = Math.floor(Date.now() / 60_000) * 60;
+  return Array.from({ length: count }, (_, i) => bar(latest - i * 60));
+};
 
 export const bar = (time, close = '101.00', extra = {}) => ({ time, open: '101.00', high: '101.50', low: '100.50', close, volume: 5, ...extra });

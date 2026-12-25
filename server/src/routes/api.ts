@@ -106,7 +106,7 @@ export function createApiRouter({ jin10, scheduler, guard, log, wisburg, matrix 
   /** 行情快照：优先返回调度器的推送缓存，避免重复调用。个别品种取不到就少返回几个，全都取不到才报错。 */
   router.get('/quotes', async (req, res) => {
     const asked = parseCodes(req.query.codes);
-    const codes = asked.length ? asked.filter((code) => scheduler.pollable(code)) : config.watchlist;
+    const codes = asked.length ? asked.filter((code) => scheduler.known(code)) : config.watchlist;
     if (!codes.length) throw unknownCode(asked);
     const settled = await Promise.allSettled(codes.map((code) => scheduler.quote(code, () => guard(req))));
     const snaps = settled.flatMap((r) => (r.status === 'fulfilled' ? [{ ...r.value.quote, _at: r.value.at }] : []));
@@ -117,7 +117,7 @@ export function createApiRouter({ jin10, scheduler, guard, log, wisburg, matrix 
   router.get('/kline/:code', async (req, res) => {
     const code = parseCodes(req.params.code, 1)[0];
     if (!code) throw badRequest('品种代码格式不正确');
-    if (!scheduler.pollable(code)) throw unknownCode([code]);
+    if (!scheduler.known(code)) throw unknownCode([code]);
     const count = intOf(req.query.count, 100, 1, 100);
     // 分钟线按整分钟对齐，同一分钟内的请求共用一份
     const before = Math.floor(intOf(req.query.time, 0, 0, 4_102_444_800) / 60) * 60;

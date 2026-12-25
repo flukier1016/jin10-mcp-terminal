@@ -91,7 +91,10 @@ export type StreamEvent =
   | { type: 'news'; items: NewsItem[]; at: number }
   | { type: 'calendar'; events: CalendarEvent[]; at: number }
   | { type: 'quota'; quota: QuotaSnapshot; coverage: Coverage }
+  /** mcp 为 up 时也可能带 detail，表示只有某几类数据暂时取不到。 */
   | { type: 'status'; mcp: 'up' | 'down' | 'connecting'; detail?: string }
+  /** 品种列表到手或有变化；页面打开得比它早时靠这个补上。 */
+  | { type: 'codes'; codes: QuoteCode[] }
   | { type: 'ping'; at: number };
 
 export interface ToolQuota {

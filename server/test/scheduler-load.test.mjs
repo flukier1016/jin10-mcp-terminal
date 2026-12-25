@@ -208,3 +208,96 @@ test('最高最低把报价之后的每根分钟线都算进去，和同屏的�
   const { quote } = s.scheduler.quotes.get('XAUUSD');
   assert.deepEqual([quote.close, quote.high, quote.low], ['103', '109', '95']);
 });
+
+/** 一个收盘再开盘的市场：昨天开 100 收 103，停盘一小时后今天平开在 103。 */
+const newDay = (closeAt, openAt, tools = {}) => (tool, { code } = {}) => {
+  if (tools[tool]) throw tools[tool]();
+  const now = Date.now();
+  const today = now >= openAt;
+  const last = today ? now : Math.min(now, closeAt);
+  if (tool === 'get_quote') {
+    return { code, name: code, time: new Date(last).toISOString(), open: today ? '103.00' : '100.00', close: '103.00', high: '103.00', low: '100.00', volume: 1, ups_price: today ? '0.00' : '3.00', ups_percent: today ? '0.00' : '3.00' };
+  }
+  if (tool !== 'get_kline') return undefined;
+  const minutes = Array.from({ length: 100 }, (_, i) => Math.floor(last / MIN) * MIN - i * MIN);
+  return { code, name: code, klines: minutes.filter((m) => m < closeAt || m >= openAt).map((m) => ({ ...bar(m / 1000, '103.00'), open: '103.00', high: '103.00', low: '103.00' })) };
+};
+
+test('新交易日开盘：几分钟内就换成今天的今开，中间宁可留空也不报昨天的涨跌', async (t) => {
+  const s = await sim(t, { start: beijing(4), reply: newDay(beijing(5), beijing(6)) });
+  const page = s.connect(['XAUUSD'], 'XAUUSD');
+  await s.advance(2 * HOUR, 5_000);
+  const opened = Date.now();
+  await s.advance(5 * MIN);
+  const seen = page.of('quote').filter((e) => e.at >= opened + 2 * MIN).map((e) => e.quote.ups_percent);
+  assert.ok(seen.length > 0);
+  assert.deepEqual([...new Set(seen)], ['0.00']);
+  assert.ok(s.calls.filter((c) => c.tool === 'get_quote' && c.code === 'XAUUSD' && c.at >= opened).length <= 2, '一次开盘只补一次');
+});
+
+test('新交易日开盘时报价通道正好取不到：涨跌留空，不拿昨天的今开硬算', async (t) => {
+  const broken = {};
+  const s = await sim(t, { start: beijing(4), reply: newDay(beijing(5), beijing(6), broken) });
+  s.connect(['XAUUSD'], 'XAUUSD');
+  await s.advance(HOUR + 30 * MIN, 5_000);
+  broken.get_quote = offline;
+  await s.advance(HOUR, 5_000);
+  const { quote } = s.scheduler.quotes.get('XAUUSD');
+  assert.deepEqual([quote.close, quote.ups_price, quote.ups_percent], ['103.00', '', '']);
+});
+
+test('完整报价比分钟线慢几分钟时，推给页面的时间不往回跳', async (t) => {
+  const s = await sim(t, {
+    start: beijing(9),
+    reply: (tool, { code }) => (tool === 'get_quote'
+      ? { code, name: code, time: new Date(Date.now() - 3 * MIN).toISOString(), open: '100', close: '100.5', high: '102', low: '99', volume: 1, ups_price: '0.5', ups_percent: '0.50' }
+      : undefined),
+  });
+  const page = s.connect(['XAUUSD'], 'XAUUSD');
+  await s.advance(3 * HOUR, 5_000);
+  const times = page.of('quote').map((e) => Date.parse(e.quote.time));
+  assert.ok(times.length > 20);
+  assert.equal(times.filter((v, i) => i && v < times[i - 1]).length, 0);
+});
+
+test('总返回空分钟线的品种算核对过，不会一直霸着 K 线通道', async (t) => {
+  const s = await sim(t, { start: beijing(9), reply: (tool, { code }) => (tool === 'get_kline' && code === 'BVSP' ? { code, klines: [] } : undefined) });
+  await s.advance(6 * HOUR, 5_000);
+  const calls = s.calls.filter((c) => c.tool === 'get_kline');
+  assert.ok(calls.filter((c) => c.code === 'BVSP').length <= calls.length * 0.04);
+});
+
+test('品种列表晚到：已经打开的页面收得到，正在看的新品种马上有图；没到之前不去轮询不认识的代码', async (t) => {
+  let ready = false;
+  const s = await sim(t, {
+    start: beijing(9),
+    reply: (tool) => {
+      if (tool !== 'codes') return undefined;
+      if (!ready) throw offline();
+      return [{ code: 'NEWONE', name: '新品种' }, { code: 'XAUUSD', name: '黄金' }];
+    },
+  });
+  const page = s.connect(['XAUUSD', 'NEWONE', 'MADEUP'], 'NEWONE');
+  await s.advance(10 * MIN);
+  assert.equal(page.of('codes').length, 0);
+  assert.equal(s.calls.filter((c) => ['NEWONE', 'MADEUP'].includes(c.code)).length, 0);
+  ready = true;
+  await s.advance(6 * MIN);
+  assert.deepEqual(page.of('codes').map((e) => e.codes.map((c) => c.code)), [['NEWONE', 'XAUUSD']]);
+  assert.ok(page.of('kline').some((e) => e.code === 'NEWONE'));
+  assert.ok(page.of('quote').some((e) => e.quote.code === 'NEWONE'));
+  assert.equal(s.calls.filter((c) => c.code === 'MADEUP').length, 0);
+});
+
+test('只有一类数据长期取不到：说清楚是哪一类，其他照常；恢复后提示撤掉', async (t) => {
+  let down = true;
+  const s = await sim(t, { start: beijing(9), reply: (tool) => { if (down && tool === 'get_kline') throw offline(); } });
+  const page = s.connect(['XAUUSD'], 'XAUUSD');
+  await s.advance(20 * MIN);
+  const last = () => page.of('status').at(-1);
+  assert.equal(last().mcp, 'up');
+  assert.match(last().detail, /^K 线暂时取不到/);
+  down = false;
+  await s.advance(6 * MIN);
+  assert.deepEqual([last().mcp, last().detail], ['up', undefined]);
+});

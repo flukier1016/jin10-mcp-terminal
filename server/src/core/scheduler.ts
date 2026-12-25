@@ -5,6 +5,7 @@ import type { StreamBus } from './bus.js';
 import { McpAuthError, McpRateLimitError, McpToolError, McpTransportError } from '../mcp/client.js';
 import { toPublicError } from './errors.js';
 import { flashKey, mergeLatest, pageBefore } from './feed.js';
+import { reopenedSince, withBars } from './price.js';
 import { parseTime } from './time.js';
 import { CORE_CODES, INSTRUMENT_BY_CODE, weightOf, type Scope } from './universe.js';
 import type { CalendarEvent, FlashItem, KlineBar, NewsItem, Quote, QuoteCode } from '../types.js';
@@ -34,7 +35,18 @@ interface Loop {
   /** 在途时又被催了一次：跑完马上再来一轮，而不是另起一条。 */
   again: boolean;
   failures: number;
+  /** 上游还通着的时候，这条通道自己连着失败了几次。 */
+  misses: number;
 }
+
+/** 给人看的通道名。 */
+const LABEL_OF: Partial<Record<LoopKey, string>> = {
+  quote: '完整报价',
+  kline: 'K 线',
+  flash: '快讯',
+  news: '资讯',
+  calendar: '财经日历',
+};
 
 const TOOL_OF = {
   quote: 'get_quote',
@@ -103,6 +115,7 @@ export class Scheduler {
   private readonly unbrokenSince = { flash: Infinity, news: Infinity };
   calendar: CalendarEvent[] = [];
   codes: QuoteCode[] = [];
+  private listed = new Set<string>();
 
   /** 正在取的数据，同一份只算一次真实调用。 */
   private readonly inflight = new Map<string, Promise<unknown>>();
@@ -115,6 +128,7 @@ export class Scheduler {
 
   private lastError: string | null = null;
   private outages = 0;
+  private reachable = false;
   private upstreamState: { mcp: 'up' | 'down' | 'connecting'; detail?: string } = { mcp: 'connecting' };
   private lastQuota = { signature: '', at: 0 };
   private startedAt = Date.now();
@@ -122,6 +136,8 @@ export class Scheduler {
   private idleSince: number | null = null;
   /** 今开早于这一刻的品种按冷启动处理，尽快重取一遍。 */
   private coldBefore = 0;
+  /** 每个品种最近一次停盘后重新开盘：开盘那根分钟线的时间，以及发现它的时刻。 */
+  private readonly reopened = new Map<string, { bar: number; at: number }>();
 
   /**
    * 覆盖范围。core = 只轮询核心 9 品种（每个约 5 分钟刷新一次，24/7），
@@ -147,7 +163,7 @@ export class Scheduler {
       calendar: () => this.tickCalendar(),
     };
     for (const key of Object.keys(ticks) as LoopKey[]) {
-      this.loops.set(key, { tick: ticks[key], timer: null, running: false, again: false, failures: 0 });
+      this.loops.set(key, { tick: ticks[key], timer: null, running: false, again: false, failures: 0, misses: 0 });
       this.schedule(key, 0);
     }
 
@@ -190,13 +206,15 @@ export class Scheduler {
     let delay: number;
     try {
       delay = await loop.tick();
-      loop.failures = 0;
+      loop.failures = loop.misses = 0;
     } catch (err) {
       loop.failures++;
+      loop.misses++;
       delay = this.backoff(key, loop, err);
     }
     loop.running = false;
     if (this.stopped) return;
+    this.reportStatus();
     const again = loop.again && loop.failures === 0;
     loop.again = false;
     this.schedule(key, again ? 0 : delay);
@@ -258,7 +276,17 @@ export class Scheduler {
   private noteSuccess(): void {
     this.lastError = null;
     this.outages = 0;
-    this.setUpstream({ mcp: 'up' });
+    // 整体刚恢复时，其余通道还没轮到重试，不能算它们自己有问题
+    if (!this.reachable) for (const loop of this.loops.values()) loop.misses = 0;
+    this.reachable = true;
+    this.reportStatus();
+  }
+
+  /** 整体断了就说断了；只有某几条通道连着失败时，说清楚是哪几样取不到。 */
+  private reportStatus(): void {
+    if (!this.reachable) return;
+    const stuck = [...this.loops].filter(([, loop]) => loop.misses >= 2).flatMap(([key]) => LABEL_OF[key] ?? []);
+    this.setUpstream({ mcp: 'up', ...(stuck.length ? { detail: `${stuck.join('、')}暂时取不到，其余数据照常更新` } : {}) });
   }
 
   private noteFailure(what: string, err: unknown): void {
@@ -267,6 +295,7 @@ export class Scheduler {
     if (!(err instanceof McpTransportError)) return;
     // 偶尔一次失败很常见，连续两次才告诉用户上游断了；凭证不对则没有必要再等
     if (++this.outages >= 2 || err instanceof McpAuthError) {
+      this.reachable = false;
       this.setUpstream({ mcp: 'down', detail: this.lastError });
     }
   }
@@ -279,9 +308,14 @@ export class Scheduler {
 
   // ── 品种选择 ───────────────────────────────────────────────────
 
-  /** 品种列表拿到之后，只认列表里有的；访客随手编的代码不值得花一次调用去问。 */
-  pollable(code: string): boolean {
-    return INSTRUMENT_BY_CODE.has(code) || !this.codes.length || this.codes.some((c) => c.code === code);
+  /** 值得放进常驻轮询的品种：内置的、配置里写的、官方列表里有的。访客随手编的代码不值得花额度去问。 */
+  private pollable(code: string): boolean {
+    return INSTRUMENT_BY_CODE.has(code) || config.watchlist.includes(code) || this.listed.has(code);
+  }
+
+  /** 访客能不能单独查这个品种。列表还没拿到时先放行，由上游判断有没有。 */
+  known(code: string): boolean {
+    return !this.codes.length || this.pollable(code);
   }
 
   /**
@@ -298,10 +332,10 @@ export class Scheduler {
     return [...set];
   }
 
-  /** 还没取过报价，或者手上的报价是停下轮询之前的。 */
+  /** 还没取过完整报价，或者手上的今开是停下轮询之前、上一场交易的。 */
   private cold(code: string): boolean {
-    const snap = this.quotes.get(code);
-    return !snap || snap.seededAt < this.coldBefore;
+    const seededAt = this.quotes.get(code)?.seededAt ?? 0;
+    return seededAt === 0 || seededAt < Math.max(this.coldBefore, this.reopened.get(code)?.at ?? 0);
   }
 
   /** 值得插队去取的：手上没有能用的报价，上游也还没拒绝过它。 */
@@ -379,7 +413,10 @@ export class Scheduler {
 
   private fetchQuote(code: string, options?: FetchOptions): Promise<QuoteSnapshot> {
     return this.fetchOnce(`quote:${code}`, async () => {
-      this.publishQuote(code, await this.jin10.getQuote(code, options), Date.now());
+      const quote = await this.jin10.getQuote(code, options);
+      const at = Date.now();
+      // 完整报价常比分钟线慢几分钟，直接换上去价格会往回跳
+      this.publishQuote(code, withBars(quote, this.klines.get(code)?.bars ?? [], at), at);
       return this.quotes.get(code)!;
     });
   }
@@ -453,8 +490,16 @@ export class Scheduler {
   private async tickCodes(): Promise<number> {
     const codes = await this.jin10.quoteCodes();
     this.noteSuccess();
-    if (codes.length) this.codes = codes;
-    return codes.length ? CODES_REFRESH_MS : 5 * MINUTE;
+    if (!codes.length) return 5 * MINUTE;
+    const changed = JSON.stringify(codes) !== JSON.stringify(this.codes);
+    this.codes = codes;
+    this.listed = new Set(codes.map((c) => c.code));
+    if (changed) {
+      // 已经打开的页面等着用它填选择器；刚才因为不认识而没轮询的品种，现在也可以取了
+      this.bus.broadcast({ type: 'codes', codes });
+      this.onAudienceChange();
+    }
+    return CODES_REFRESH_MS;
   }
 
   /** 上游通知品种列表变了。 */
@@ -526,44 +571,27 @@ export class Scheduler {
   }
 
   /**
-   * 用最新分钟线的收盘价刷新已有快照。
+   * 用分钟线刷新已有报价。没有更新的线时价格不动，只记下刚核对过。
    *
-   * 今开来自之前的 get_quote，所以涨跌幅可以在本地正确重算；最高/最低把报价之后的每一根分钟线都算进去，
-   * 只看最后一根会漏掉中间的尖峰，和同屏的图表对不上；成交量是分钟量而非累计量，因此保留原值不动。
+   * 停盘后重新开盘，手上的今开就是上一场的，涨跌会整个算错：先留空，并马上补一份完整报价。
+   * 同一次开盘只补一次，上游的报价自己没跟上时不能反复去要。
    */
   private refreshPriceFromBars(code: string, bars: KlineBar[]): void {
-    const bar = bars.at(-1);
-    const prev = this.quotes.get(code)?.quote;
-    if (!bar || !prev) return;
-
-    const open = Number(prev.open);
-    const quotedAt = parseTime(prev.time);
-    // 休市或分钟线还没更新时，这根线比已有报价还旧：价格不能倒退，只记下刚核对过
-    if (!open || !Number.isFinite(open) || quotedAt >= (bar.time + 60) * 1000) {
-      this.publishQuote(code, prev);
-      return;
-    }
-
-    const since = bars.filter((b) => !((b.time + 60) * 1000 <= quotedAt));
-    const diff = Number(bar.close) - open;
-    const digits = Math.max(...[prev.open, prev.close, prev.high, prev.low, bar.close].map(decimalsOf));
-    this.publishQuote(code, {
-      ...prev,
-      close: bar.close,
-      high: since.reduce((high, b) => pickPrice(high, b.high, Math.max), prev.high),
-      low: since.reduce((low, b) => pickPrice(low, b.low, Math.min), prev.low),
-      ups_price: diff.toFixed(digits),
-      ups_percent: ((diff / open) * 100).toFixed(2),
-      time: new Date(Math.max(bar.time * 1000, quotedAt || 0)).toISOString(),
-    });
+    const snap = this.quotes.get(code);
+    if (!snap) return;
+    const bar = reopenedSince(snap.quote, bars);
+    if (bar !== null && this.reopened.get(code)?.bar !== bar) this.reopened.set(code, { bar, at: Date.now() });
+    this.publishQuote(code, withBars(snap.quote, bars, snap.at, !this.cold(code)));
+    if (this.unseeded(code)) this.kick('quote');
   }
 
   private publishQuote(code: string, quote: Quote, seededAt?: number): void {
     const at = Date.now();
     const prev = this.quotes.get(code);
     this.quotes.set(code, { quote, at, seededAt: seededAt ?? prev?.seededAt ?? 0 });
-    // 价格没动就不占下行带宽；但超过 30 秒仍推一次，让前端知道链路是活的
-    if (!prev || prev.quote.close !== quote.close || at - prev.at > 30_000) {
+    // 价格和涨跌都没动就不占下行带宽；但超过 30 秒仍推一次，让前端知道链路是活的
+    const moved = prev?.quote.close !== quote.close || prev.quote.ups_percent !== quote.ups_percent;
+    if (!prev || moved || at - prev.at > 30_000) {
       this.bus.broadcast({ type: 'quote', quote, at });
     }
   }
@@ -678,18 +706,6 @@ export type Coverage = ReturnType<Scheduler['coverage']>;
 
 /** 上游明确说这个品种不行（不存在、已下架、没有报价），和连接、额度都无关。 */
 const isCodeProblem = (err: unknown): boolean => err instanceof McpToolError && !(err instanceof McpRateLimitError);
-
-/** 价格字符串的小数位，用来让重算出的涨跌额与原始精度一致。 */
-function decimalsOf(price: string): number {
-  const dot = price.indexOf('.');
-  return dot === -1 ? 0 : Math.min(6, price.length - dot - 1);
-}
-
-/** 在两个价格字符串里取高或取低，保留原来的写法；其中一个不是数字就用另一个。 */
-function pickPrice(a: string, b: string, choose: (x: number, y: number) => number): string {
-  if (!a || !Number.isFinite(Number(a))) return b;
-  return choose(Number(a), Number(b)) === Number(a) ? a : b;
-}
 
 /** 挑出没见过的条目并记住它们；记录条数封顶，先忘掉最早的。 */
 function takeFresh<T>(items: T[], seen: Set<string>, keyOf: (item: T) => string, max: number): T[] {
