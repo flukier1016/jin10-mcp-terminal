@@ -106,6 +106,52 @@ describe('主题工作台', () => {
     expect(screen.queryByText(/没取到/)).toBeNull();
   });
 
+  it('主题清单没取到就直说，不说成“缓存模式”，“研究观点”照样能点；重试能补上', async () => {
+    let down = true;
+    setup({
+      topics: () => (down ? apiError(502, '上游超时') : TOPICS),
+      feed: () => feed([entry('快讯甲'), entry('研报丙', { source: 'wisburg', kind: 'report', kindLabel: '投行研报' })]),
+    });
+    expect(await screen.findByText('主题清单没取到：上游超时')).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/缓存模式|已关闭/);
+    await userEvent.click(screen.getByRole('button', { name: /^研究观点/ }));
+    expect(screen.queryByText('快讯甲')).toBeNull();
+    expect(screen.getByText('研报丙')).toBeTruthy();
+
+    down = false;
+    await userEvent.click(tab('重试'));
+    expect(await screen.findByRole('button', { name: '美元' })).toBeTruthy();
+    expect(screen.queryByText(/没取到/)).toBeNull();
+  });
+
+  it('主题清单还在路上时先占着位置，不抢先说研究关着', async () => {
+    setup({ topics: () => deferred().promise });
+    await settle();
+    expect(document.querySelectorAll('.wb-side .skel').length).toBeGreaterThan(0);
+    expect(document.body.textContent).not.toMatch(/缓存模式|已关闭/);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: /^研究观点/ }).disabled).toBe(false);
+  });
+
+  it('公司名单没取到就直说，不说成“暂无公司数据”；重试能补上，这时照样可以直接搜', async () => {
+    let down = true;
+    const { calls } = setup({ companies: () => (down ? apiError(502, '上游超时') : FACETS) });
+    await settle();
+    await userEvent.click(tab('公司'));
+    expect(await screen.findByText('公司名单没取到：上游超时')).toBeTruthy();
+    expect(screen.queryByText('暂无公司数据')).toBeNull();
+    await userEvent.type(screen.getByLabelText('筛选或搜索公司'), '台积电');
+    expect(screen.queryByText(/无匹配公司/)).toBeNull();
+    await userEvent.keyboard('{Enter}');
+    expect(await screen.findByText('公司 · 台积电')).toBeTruthy();
+    expect(calls.at(-1)!.searchParams.get('q')).toBe('台积电');
+
+    down = false;
+    await userEvent.clear(screen.getByLabelText('筛选或搜索公司'));
+    await userEvent.click(tab('重试'));
+    expect(await screen.findByRole('button', { name: /英伟达/ })).toBeTruthy();
+    expect(screen.queryByText(/没取到/)).toBeNull();
+  });
+
   it('没有原文链接的快讯只是一段文字，不伪装成按钮', async () => {
     setup({
       feed: () =>

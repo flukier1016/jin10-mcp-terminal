@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { topics, type CompanyFacet, type TimelineItem, type TopicDef } from '../lib/api';
+import { topics, type TimelineItem, type TopicDef } from '../lib/api';
 import { ago, bjDate, bjFull, bjHM, fmtPct, fmtPrice, hasClock, parseTime, sign } from '../lib/format';
 import { safeUrl } from '../lib/links';
 import { plainText } from '../lib/markdown';
@@ -23,6 +23,15 @@ interface Props {
   onPickCode: (code: string) => void;
 }
 
+/** 左侧清单还没到时占着位置。 */
+const skeleton = (
+  <div className="wb-group">
+    {[...Array(10)].map((_, i) => (
+      <div key={i} className="skel" style={{ margin: '7px 0', width: `${88 - i * 4}%` }} />
+    ))}
+  </div>
+);
+
 /**
  * 主题工作台。
  *
@@ -30,50 +39,22 @@ interface Props {
  * 智堡实时研究开启后才合并研究观点。主题若对应可交易品种，顶部直接给出实时报价。
  */
 export function Workbench({ now, quotes, onOpenWisburg, onOpenJin10News, onPickCode }: Props) {
-  const [defs, setDefs] = useState<TopicDef[]>([]);
-  const [groups, setGroups] = useState<Record<string, string>>({});
-  const [wisburgOn, setWisburgOn] = useState(false);
   const [dim, setDim] = useState<'topic' | 'company'>('topic');
   const [active, setActive] = useState<string>('gold');
   /** 公司维度用自由关键词走同一条接口 */
   const [company, setCompany] = useState<string | null>(null);
   const [lens, setLens] = useState<Lens>('all');
 
-  const [facets, setFacets] = useState<CompanyFacet[] | null>(null);
-  const [facetsMissing, setFacetsMissing] = useState<string[]>([]);
-  const [facetBusy, setFacetBusy] = useState(false);
   const [kw, setKw] = useState('');
   const bodyRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    const ac = new AbortController();
-    topics
-      .list(ac.signal)
-      .then((d) => {
-        setDefs(d.topics);
-        setGroups(d.groups);
-        setWisburgOn(d.wisburg);
-      })
-      .catch(() => undefined);
-    return () => ac.abort();
-  }, []);
-
+  const list = useOne('topics', topics.list);
+  const defs = list.data?.topics;
+  /** 清单没到之前不知道智堡开没开，那时既不说它开着，也不说它关着。 */
+  const wisburg = list.data?.wisburg;
   // 公司分面只在切到公司维度时才拉，省掉两次智堡调用。再切回来会重取，服务端有缓存，不多花额度
-  useEffect(() => {
-    if (dim !== 'company') return;
-    const ac = new AbortController();
-    setFacetBusy(true);
-    topics
-      .companies(ac.signal)
-      .then((d) => {
-        setFacets(d.facets);
-        setFacetsMissing(d.missing ?? []);
-      })
-      // 没取到就留着手上的，下次切回来再取
-      .catch(() => undefined)
-      .finally(() => !ac.signal.aborted && setFacetBusy(false));
-    return () => ac.abort();
-  }, [dim]);
+  const companies = useOne(dim, topics.companies, dim === 'company');
+  const facets = companies.data?.facets;
 
   const {
     data: feed,
@@ -100,7 +81,7 @@ export function Workbench({ now, quotes, onOpenWisburg, onOpenJin10News, onPickC
 
   const grouped = useMemo(() => {
     const m = new Map<string, TopicDef[]>();
-    for (const t of defs) {
+    for (const t of defs ?? []) {
       const arr = m.get(t.group);
       if (arr) arr.push(t);
       else m.set(t.group, [t]);
@@ -133,7 +114,7 @@ export function Workbench({ now, quotes, onOpenWisburg, onOpenJin10News, onPickC
   };
 
   /** 标题和报价条按左侧选中的主题来，不等内容到；看公司时没有选中的主题，用接口返回的。 */
-  const topic = (company ? undefined : defs.find((t) => t.key === active)) ?? feed;
+  const topic = (company ? undefined : defs?.find((t) => t.key === active)) ?? feed;
   // 接口里的报价停在打开主题那一刻，实时推送一有更新的就换过去
   const live = topic?.code ? quotes.get(topic.code) : undefined;
   const q = live && live.at > (feed?.quote?._at ?? 0) ? { ...live.quote, _at: live.at } : feed?.quote;
@@ -160,11 +141,15 @@ export function Workbench({ now, quotes, onOpenWisburg, onOpenJin10News, onPickC
         </div>
 
         <div className="panel-body">
+          {dim === 'topic' && list.error && (
+            <Failure text={`主题清单没取到：${list.error}`} busy={list.busy} onRetry={list.retry} />
+          )}
+          {dim === 'topic' && list.busy && !list.error && skeleton}
           {dim === 'topic' &&
-            grouped.map(([g, list]) => (
+            grouped.map(([g, members]) => (
               <div className="wb-group" key={g}>
-                <div className="wb-group-label">{groups[g] ?? g}</div>
-                {list.map((t) => (
+                <div className="wb-group-label">{list.data?.groups[g] ?? g}</div>
+                {members.map((t) => (
                   <button
                     key={t.key}
                     type="button"
@@ -198,26 +183,26 @@ export function Workbench({ now, quotes, onOpenWisburg, onOpenJin10News, onPickC
                 </div>
               </div>
 
-              {facetBusy && !facets && (
-                <div className="wb-group">
-                  {[...Array(10)].map((_, i) => (
-                    <div key={i} className="skel" style={{ margin: '7px 0', width: `${88 - i * 4}%` }} />
-                  ))}
-                </div>
+              {companies.error && (
+                <Failure
+                  text={`公司名单没取到：${companies.error}`}
+                  busy={companies.busy}
+                  onRetry={companies.retry}
+                />
               )}
+              {companies.busy && !companies.error && !facets && skeleton}
 
-              {!facetBusy && !filteredFacets.length && (
+              {kw && !companies.busy && !filteredFacets.length && (
+                <div className="empty">{facets && '无匹配公司，'}回车可直接搜索</div>
+              )}
+              {!kw && facets?.length === 0 && (
                 <div className="empty">
-                  {kw
-                    ? '无匹配公司，回车可直接搜索'
-                    : wisburgOn
-                      ? '暂无公司数据'
-                      : '实时公司分面已关闭；输入公司名并回车可搜索金十消息'}
+                  {wisburg === false ? '实时公司分面已关闭；输入公司名并回车可搜索金十消息' : '暂无公司数据'}
                 </div>
               )}
 
-              {facetsMissing.length > 0 && (
-                <div className="wb-missing">{facetsMissing.join('、')}暂时没取到，名单不全。</div>
+              {!!companies.data?.missing?.length && (
+                <div className="wb-missing">{companies.data.missing.join('、')}暂时没取到，名单不全。</div>
               )}
 
               <div className="wb-group">
@@ -242,15 +227,17 @@ export function Workbench({ now, quotes, onOpenWisburg, onOpenJin10News, onPickC
           )}
         </div>
 
-        <div className="wb-side-foot">
-          {dim === 'topic'
-            ? wisburgOn
-              ? '主题聚合：智堡研究 + 金十盘面'
-              : '缓存模式：仅显示金十盘面；历史研究请到矩阵'
-            : wisburgOn
-              ? '从最近 100 份企业研究 / 电话会中抽取'
-              : '实时公司分面已关闭'}
-        </div>
+        {wisburg !== undefined && (
+          <div className="wb-side-foot">
+            {dim === 'topic'
+              ? wisburg
+                ? '主题聚合：智堡研究 + 金十盘面'
+                : '缓存模式：仅显示金十盘面；历史研究请到矩阵'
+              : wisburg
+                ? '从最近 100 份企业研究 / 电话会中抽取'
+                : '实时公司分面已关闭'}
+          </div>
+        )}
       </aside>
 
       {/* ── 右侧时间线 ───────────────────────────────────── */}
@@ -267,8 +254,8 @@ export function Workbench({ now, quotes, onOpenWisburg, onOpenJin10News, onPickC
                 className={`tab${lens === l.key ? ' on' : ''}`}
                 aria-pressed={lens === l.key}
                 onClick={() => setLens(l.key)}
-                disabled={l.key === 'research' && !wisburgOn}
-                title={l.key === 'research' && !wisburgOn ? '智堡实时连接已关闭；历史内容请使用矩阵' : undefined}
+                disabled={l.key === 'research' && wisburg === false}
+                title={l.key === 'research' && wisburg === false ? '智堡实时连接已关闭；历史内容请使用矩阵' : undefined}
               >
                 {l.label}
                 {feed && l.kinds.length > 0 && (
@@ -317,7 +304,7 @@ export function Workbench({ now, quotes, onOpenWisburg, onOpenJin10News, onPickC
 
           {!busy && !error && !shown.length && (
             <div className="empty">
-              {lens === 'research' && !wisburgOn ? '实时研究连接已关闭；历史内容请到矩阵' : '该视角下暂无内容'}
+              {lens === 'research' && wisburg === false ? '实时研究连接已关闭；历史内容请到矩阵' : '该视角下暂无内容'}
             </div>
           )}
 
