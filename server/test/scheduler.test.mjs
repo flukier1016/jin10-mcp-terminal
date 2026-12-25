@@ -57,8 +57,10 @@ test('一个品种取不到，不影响其余品种和两条通道', async (t) =
   assert.equal(s.scheduler.quotes.size, UNIVERSE.length - 1, '其余品种应在冷启动冲刺里全部补齐');
 
   await s.advance(6 * HOUR, 2_000);
-  const wasted = s.calls.filter((c) => c.code === bad).length;
-  assert.ok(wasted <= 12, `坏品种 6 小时里白问了 ${wasted} 次`);
+  for (const tool of ['get_quote', 'get_kline']) {
+    const wasted = s.calls.filter((c) => c.tool === tool && c.code === bad).length;
+    assert.ok(wasted <= 12, `坏品种 6 小时里白问了 ${wasted} 次 ${tool}`);
+  }
   assert.ok(s.count('get_quote') > 300 && s.count('get_kline') > 300);
   const oldest = Math.max(...[...s.scheduler.quotes.values()].map((q) => Date.now() - q.at));
   assert.ok(oldest < 45 * MIN, `最旧的报价已有 ${Math.round(oldest / MIN)} 分钟`);

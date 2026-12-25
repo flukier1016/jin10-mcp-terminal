@@ -689,3 +689,70 @@ test('上游随机有一成失败：页面上不会来回闪“断线”；真�
   const took = await minutesUntil(s, () => reports() > before, 10, 1_000);
   assert.ok(took <= 1.2, `断了 ${took.toFixed(1)} 分钟才说`);
 });
+
+for (const [reason, fail] of [
+  ['上游说在维护', () => { throw new McpToolError('get_quote', '服务维护中'); }],
+  ['上游回 500', () => { throw new McpTransportError('http', 'HTTP 500', 500); }],
+  ['上游说次数用完了', () => { throw new McpRateLimitError('get_quote', '今日该工具调用次数已达上限'); }],
+]) {
+  test(`刚启动完整报价就取不到（${reason}）：两分钟内先用分钟线把价格补齐，恢复后再补今开和涨跌`, async (t) => {
+    let down = true;
+    const s = await sim(t, { start: beijing(9), reply: (tool) => (down && tool === 'get_quote' ? fail() : undefined) });
+    const page = s.connect(UNIVERSE.map((i) => i.code));
+    await s.advance(2 * MIN);
+    const quotes = [...s.scheduler.quotes.values()].map((q) => q.quote);
+    assert.equal(quotes.length, UNIVERSE.length);
+    assert.ok(quotes.every((q) => Number(q.close) > 0 && q.name && q.open === '' && q.high === '' && q.ups_percent === ''), '没有的不编');
+    assert.equal(new Set(page.of('quote').map((e) => e.quote.code)).size, UNIVERSE.length, '都推到了页面上');
+    assert.ok(s.count('get_kline') <= UNIVERSE.length + 5);
+
+    down = false;
+    const took = await minutesUntil(s, () => [...s.scheduler.quotes.values()].every((q) => q.quote.open && q.quote.ups_percent), 70);
+    assert.ok(took <= 65, `恢复后 ${took.toFixed(0)} 分钟才补齐`); // 说用完了的要等一小时才再问
+  });
+}
+
+test('傍晚重启，完整报价的次数当天已经用完：总览照样有价格，不用空到零点', async (t) => {
+  const stateFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'jin10-')), 'quota.json');
+  t.after(() => fs.rmSync(path.dirname(stateFile), { recursive: true }));
+  fs.writeFileSync(stateFile, JSON.stringify({ version: 1, day: '2026-12-25', counts: { get_quote: 1350, get_kline: 1000 }, blocked: [] }));
+  const s = await sim(t, { start: beijing(18), stateFile });
+  await s.advance(2 * MIN);
+  assert.deepEqual([s.count('get_quote'), s.scheduler.quotes.size], [0, UNIVERSE.length]);
+});
+
+test('上游单单不给一个品种的完整报价：几分钟后先用分钟线给出价格，别的不受影响', async (t) => {
+  const s = await sim(t, {
+    start: beijing(9),
+    reply: (tool, args) => { if (tool === 'get_quote' && args.code === 'N225') throw new McpToolError(tool, '该品种暂无报价'); },
+  });
+  const took = await minutesUntil(s, () => s.scheduler.quotes.has('N225'), 60);
+  assert.ok(took <= 10, `${took.toFixed(0)} 分钟后才有价格`);
+  assert.equal(s.scheduler.quotes.size, UNIVERSE.length);
+});
+
+test('分钟线也是空的品种：不会占着通道一直重取', async (t) => {
+  const s = await sim(t, {
+    start: beijing(9),
+    reply: (tool, args) => {
+      if (tool === 'get_quote') throw new McpToolError(tool, '服务维护中');
+      return args.code === 'N225' ? { code: 'N225', name: '日经', klines: [] } : undefined;
+    },
+  });
+  await s.advance(10 * MIN);
+  assert.equal(s.scheduler.quotes.size, UNIVERSE.length - 1);
+  assert.ok(s.calls.filter((c) => c.tool === 'get_kline' && c.code === 'N225').length <= 2);
+});
+
+test('上游随机有两成业务错误：偶尔被拒一次的品种不会被打入冷宫', async (t) => {
+  let seed = 11;
+  const random = () => (seed = (seed * 1103515245 + 12345) % 2 ** 31) / 2 ** 31;
+  const s = await sim(t, { start: beijing(9), reply: (tool, args) => { if (args.code && random() < 0.2) throw new McpToolError(tool, '处理失败'); } });
+  await s.advance(5 * MIN);
+  let oldest = 0;
+  for (let i = 0; i < 72; i++) {
+    await s.advance(5 * MIN, 5_000);
+    oldest = Math.max(oldest, ...[...s.scheduler.quotes.values()].map((q) => (Date.now() - q.at) / MIN));
+  }
+  assert.ok(oldest <= 60, `最久 ${oldest.toFixed(0)} 分钟没更新`);
+});

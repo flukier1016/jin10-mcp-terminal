@@ -5,7 +5,7 @@ export interface QuoteSnapshot {
   quote: Quote;
   /** 价格最近一次核对的时间，get_quote 和分钟线都算。 */
   at: number;
-  /** 最近一次 get_quote 的时间。今开只有它会给，隔夜不更新的话涨跌幅会一直按昨天的今开算。 */
+  /** 最近一次 get_quote 的时间，0 表示还没取到过。今开只有它会给，隔夜不更新的话涨跌幅会一直按昨天的今开算。 */
   seededAt: number;
 }
 
@@ -78,6 +78,13 @@ export function withBars(snap: QuoteSnapshot, bars: KlineBar[], barsAt: number):
     ups_percent: base === null ? '' : ((diff / base) * 100).toFixed(2),
     time: new Date(Math.max(last.time * 1000, quotedAt)).toISOString(),
   };
+}
+
+/** 一份完整报价都没有时，先用分钟线给出现价。今开只有完整报价里有，涨跌和最高最低都留空，不拿最近一百分钟的来充数。 */
+export function quoteFromBars(code: string, name: string, bars: KlineBar[]): Quote {
+  const last = bars.at(-1)!;
+  const blank = { open: '', high: '', low: '', volume: 0, ups_price: '', ups_percent: '' };
+  return { code, name, time: new Date(last.time * 1000).toISOString(), close: last.close, ...blank };
 }
 
 /** 价格字符串的小数位，用来让重算出的涨跌额与原始精度一致。 */

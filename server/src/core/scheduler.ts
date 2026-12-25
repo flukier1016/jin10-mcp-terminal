@@ -5,7 +5,7 @@ import type { StreamBus } from './bus.js';
 import { McpProtocolError, McpRateLimitError, McpToolError, McpTransportError } from '../mcp/client.js';
 import { toPublicError } from './errors.js';
 import { flashKey, mergeLatest, pageBefore, unbroken } from './feed.js';
-import { reopenedSince, withBars, type QuoteSnapshot } from './price.js';
+import { quoteFromBars, reopenedSince, withBars, type QuoteSnapshot } from './price.js';
 import { parseTime } from './time.js';
 import { CORE_CODES, INSTRUMENT_BY_CODE, weightOf, type Scope } from './universe.js';
 import type { CalendarEvent, FlashItem, KlineBar, NewsItem, Quote, QuoteCode } from '../types.js';
@@ -64,6 +64,8 @@ const RETRY_MAX_MS = 5 * MINUTE;
 /** 单个品种取不到时先歇这么久，之后翻倍。 */
 const BENCH_MIN_MS = MINUTE;
 const BENCH_MAX_MS = 60 * MINUTE;
+/** 内置品种接连被拒这么多次，才算上游真的不给，以后只偶尔试试；访客加进来的取不到是常事，一次就算。 */
+const SLOW_AFTER = 3;
 /** 同一通道连续这么多个内置品种都被上游拒绝，就当成通道本身有问题，整体退避。 */
 const BAD_CODE_STREAK = 3;
 /** 偶尔一两次失败很常见，中间没有一次成功、连着失败这么多次，才告诉用户上游断了。 */
@@ -72,7 +74,7 @@ const OUTAGES_TO_REPORT = 3;
 const PARDON_MS = 60 * MINUTE;
 /** 超时、500 要在这么多轮里都出现，才算品种自己的问题：只有一轮，多半是正好赶上上游出故障。 */
 const STRIKES_TO_BENCH = 2;
-/** 被拒过的品种最多占这么多分之一的调用，免得几个坏代码把别人的刷新挤掉。 */
+/** 一直被拒的品种最多占这么多分之一的调用，免得几个坏代码把别人的刷新挤掉。 */
 const RETRY_SHARE = 5;
 /** 访客打开图表时，这么新的 K 线直接复用。 */
 const KLINE_FRESH_MS = 30_000;
@@ -359,10 +361,16 @@ export class Scheduler {
     return [...set];
   }
 
-  /** 急着要完整报价的：还没取过，或者手上的今开是上一场交易的；上游拒绝过的不算。 */
+  /** 急着要完整报价的：还没取过，或者手上的今开是上一场交易的；上游一直拒绝的不算。 */
   private unseeded(code: string): boolean {
-    const cold = !this.quotes.has(code) || (this.reseedAt.get(code) ?? Infinity) <= Date.now();
+    const cold = !this.quotes.get(code)?.seededAt || (this.reseedAt.get(code) ?? Infinity) <= Date.now();
     return cold && !this.rejected('quote', code);
+  }
+
+  /** 连价格都还没有，完整报价又一时拿不到：通道正在退避，额度不够连着补，或者上游单单拒绝它。 */
+  private stranded(code: string): boolean {
+    if (this.quotes.has(code)) return false;
+    return this.loops.get('quote')!.failures > 0 || !this.ledger.canSprint('get_quote') || this.rejected('quote', code);
   }
 
   /**
@@ -410,7 +418,7 @@ export class Scheduler {
     return code;
   }
 
-  /** 这一轮能取的品种。被拒过的歇够了也只偶尔轮到，除非已经没有别的可取。 */
+  /** 这一轮能取的品种。一直被拒的歇够了也只偶尔轮到，除非已经没有别的可取。 */
   private candidates(kind: 'quote' | 'kline', codes: string[]): string[] {
     const ready = this.available(kind, codes);
     const good = ready.filter((c) => !this.rejected(kind, c));
@@ -427,9 +435,10 @@ export class Scheduler {
     return others.length ? others : ready;
   }
 
-  /** 被上游拒绝过、之后还没成功过的。刚被赦免的不算，它有一次马上重试的机会。 */
+  /** 上游一直拒绝的。刚被赦免的不算，它有一次马上重试的机会。 */
   private rejected(kind: 'quote' | 'kline', code: string): boolean {
-    return (this.benched.get(`${kind}:${code}`)?.until ?? 0) > 0;
+    const { failures, until } = this.benched.get(`${kind}:${code}`) ?? { failures: 0, until: 0 };
+    return failures >= (isOurs(code) ? SLOW_AFTER : 1) && until > 0;
   }
 
   /** 记下这个品种取不到，歇一会儿再试；连着失败就越歇越久。 */
@@ -689,13 +698,15 @@ export class Scheduler {
     if (!this.ledger.canSpend('get_kline')) return RETRY_MAX_MS;
 
     const due = (c: string) => this.charts.has(c) && ageOf(this.klines.get(c)?.at) >= CHART_DUE_MS;
-    // 没有 get_quote 播种过的品种拿不到今开，除了要画图表的，先不考虑
-    const codes = [...new Set([...this.charts.keys(), ...this.targetCodes()])].filter((c) => due(c) || this.quotes.has(c));
+    // 平时等完整报价来了再接着刷新；它一时拿不到，就先用分钟线把价格补上，总览不至于空着
+    const wanted = (c: string) => due(c) || this.quotes.has(c) || this.stranded(c);
+    const codes = [...new Set([...this.charts.keys(), ...this.targetCodes()])].filter(wanted);
     const ready = this.candidates('kline', codes);
     const code = this.nextChart(ready.filter(due)) ?? this.pickStalest(this.nextLine('kline', ready), 'at');
     if (!code) return 5_000;
     await this.tolerate('kline', code, this.fetchKline(code));
-    return this.pace('kline');
+    const blank = codes.some((c) => isOurs(c) && this.stranded(c) && !this.emptyAt.has(c) && !this.benched.has(`kline:${c}`));
+    return blank && this.ledger.canSprint('get_kline') ? COLD_START_MS : this.pace('kline');
   }
 
   /**
@@ -722,17 +733,16 @@ export class Scheduler {
   }
 
   /**
-   * 用分钟线刷新已有报价。没有更新的线时价格不动，只记下刚核对过。
+   * 用分钟线刷新报价。没有更新的线时价格不动，只记下刚核对过。
    *
    * 停盘后重新开盘，手上的今开就是上一场的，马上补一份完整报价；拿到之前涨跌先留空。
    */
-  private refreshPriceFromBars(code: string, { bars, at }: KlineSnapshot): void {
-    const snap = this.quotes.get(code);
-    if (!snap) return;
+  private refreshPriceFromBars(code: string, { name, bars, at }: KlineSnapshot): void {
     if (!bars.length) return void this.emptyAt.set(code, at);
-    if (reopenedSince(snap, bars) !== null) this.reseedAt.set(code, Date.now());
+    const snap = this.quotes.get(code);
+    if (snap && reopenedSince(snap, bars) !== null) this.reseedAt.set(code, Date.now());
     this.headStart.at.delete(code);
-    this.publishQuote(code, withBars(snap, bars, at));
+    this.publishQuote(code, snap?.seededAt ? withBars(snap, bars, at) : quoteFromBars(code, name, bars));
     if (this.unseeded(code)) this.kick('quote');
   }
 

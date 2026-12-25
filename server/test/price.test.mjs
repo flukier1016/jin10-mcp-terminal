@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { changeBase, reopenedSince, withBars } from '../dist/core/price.js';
+import { changeBase, quoteFromBars, reopenedSince, withBars } from '../dist/core/price.js';
 import { bar } from '../test-support/sim.mjs';
 
 const T0 = Date.parse('2026-07-23T09:00:00+08:00');
@@ -82,4 +82,12 @@ test('还没走完的那根分钟线，只新到取回来的那一刻：盖不�
   const forming = [bar(at(5), '103')];
   assert.equal(withBars(snap, forming, T0 + 5 * MIN + 10_000), snap.quote, '分钟线是第 10 秒取的，报价是第 50 秒的');
   assert.equal(withBars(snap, forming, T0 + 5 * MIN + 55_000).close, '103', '第 55 秒再取的就该用它');
+});
+
+test('一份完整报价都没有时，分钟线只能给出现价：今开、最高最低和涨跌都留空，不拿最近一百分钟的充数', () => {
+  const bars = [bar(at(1), '101.00', { high: '109.00', low: '90.00' }), bar(at(2), '102.50')];
+  assert.deepEqual(quoteFromBars('XAUUSD', '黄金', bars), {
+    code: 'XAUUSD', name: '黄金', time: new Date(T0 + 2 * MIN).toISOString(), close: '102.50',
+    open: '', high: '', low: '', volume: 0, ups_price: '', ups_percent: '',
+  });
 });
