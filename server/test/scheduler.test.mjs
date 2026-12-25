@@ -607,3 +607,26 @@ test('手动查过的分钟线只留最近的六十份，先忘掉最久没人�
   assert.equal(s.scheduler.klines.size, 60);
   for (const [code, kept] of [['T9', false], ['T10', true], ['T69', true]]) assert.equal(s.scheduler.klines.has(code), kept, code);
 });
+
+test('插队补一份完整报价，正常的轮次往后让一个间隔；一直有要补的，也挤不掉正常的轮次', async (t) => {
+  const s = await sim(t, { start: beijing(9) });
+  await s.advance(20 * MIN);
+  const regular = s.calls.findLast((c) => c.tool === 'get_quote').at;
+  const since = (at) => s.calls.filter((c) => c.tool === 'get_quote' && c.at > at).map((c) => c.code);
+  const reopen = (code) => { s.scheduler.reseedAt.set(code, Date.now()); s.scheduler.kick('quote'); };
+  await s.advance(regular + 40_000 - Date.now(), 1_000);
+  reopen('HSI');
+  await s.advance(60_000, 1_000);
+  assert.deepEqual(since(regular), ['HSI']);
+  await s.advance(10_000, 1_000);
+  assert.equal(since(regular).length, 2);
+
+  const busy = ['HSI', 'N225', 'GDAXI'];
+  const from = Date.now();
+  for (let i = 0; i < 90; i++) {
+    reopen(busy[i % 3]);
+    await s.advance(20_000, 1_000);
+  }
+  const others = since(from).filter((c) => !busy.includes(c)).length;
+  assert.ok(others >= 6, `半小时里正常只轮到 ${others} 次`);
+});

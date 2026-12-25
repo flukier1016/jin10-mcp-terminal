@@ -157,8 +157,9 @@ export class Scheduler {
   private charts = new Map<string, Set<string>>();
   /** 上次给每个访客补图表的时刻。 */
   private readonly servedAt = new Map<string, number>();
-  /** 报价通道上一次正常轮到的时刻。补齐是额外的，不算在内。 */
+  /** 报价通道上一次正常轮到的时刻，和上一次插队补齐的时刻。 */
   private turnedAt = 0;
+  private extraAt = 0;
 
   private lastError: string | null = null;
   private outages = 0;
@@ -696,10 +697,19 @@ export class Scheduler {
 
     const codes = this.targetCodes();
     const missing = () => (this.ledger.canSprint('get_quote') ? this.available('quote', this.overdue(codes))[0] : undefined);
-    const wait = () => this.pace('quote') - ageOf(this.turnedAt);
+    // 补过一次，正常的轮次就往后让一个间隔，不然报价通道会赶到 K 线通道前面，两边挤着刷新同一个品种，长尾就要多等。
+    // 最多让两个间隔：一直有要补的，也不能把正常的轮次挤没了
+    const wait = () => {
+      const pace = this.pace('quote');
+      const turned = ageOf(this.turnedAt);
+      return pace - Math.min(turned, Math.max(ageOf(this.extraAt), turned - 2 * pace));
+    };
     if (wait() > 0) {
       const extra = missing();
-      if (extra) await this.tolerate('quote', extra, this.fetchQuote(extra, undefined, true));
+      if (extra) {
+        await this.tolerate('quote', extra, this.fetchQuote(extra, undefined, true));
+        this.extraAt = Date.now();
+      }
     } else {
       const line = this.nextLine('quote', this.candidates('quote', codes));
       const code = line.find((c) => this.unseeded(c)) ?? this.pickStalest(line, 'seededAt');
