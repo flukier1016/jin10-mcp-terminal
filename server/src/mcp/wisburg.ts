@@ -1,4 +1,4 @@
-import { McpClient, McpRateLimitError, McpToolError } from './client.js';
+import { McpRateLimitError, McpToolError, McpTransportError, type ToolCallOptions, type ToolCallResult } from './client.js';
 import type { QuotaLedger } from '../core/quota.js';
 
 /**
@@ -78,33 +78,64 @@ export interface ListArgs {
   endTime?: string;
 }
 
+/** 智堡 MCP 客户端里本服务用到的部分。 */
+export interface WisburgClient {
+  callToolRaw(name: string, args?: Record<string, unknown>, options?: ToolCallOptions): Promise<ToolCallResult>;
+}
+
+/** 本地账本先拦下来的调用，没有碰到上游，不能当成智堡限流。 */
+export class LocalBudgetError extends McpRateLimitError {}
+
+/** 翻到了智堡允许的最深一页。文案里带“限制”二字，但和调用次数无关。 */
+const CURSOR_LIMIT = /分页游标超出限制|cursor.{0,20}(?:limit|range)|API error \[1004]/i;
+const RATE_LIMIT =
+  /\b429\b|too many requests|rate.?limit|(?:次数|额度|频率|频繁).{0,12}(?:上限|超限|限制|用完|耗尽|稍后)|已达.{0,8}上限/i;
+
+const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+
+export const isCursorLimit = (err: unknown): boolean => CURSOR_LIMIT.test(messageOf(err));
+
+/** 智堡的硬限流是账户级的：任何一个入口命中，其余入口同样会被拒。 */
+export function isAccountLimit(err: unknown): boolean {
+  if (err instanceof LocalBudgetError || isCursorLimit(err)) return false;
+  if (err instanceof McpRateLimitError) return true;
+  if (err instanceof McpTransportError) return err.status === 429;
+  return RATE_LIMIT.test(messageOf(err));
+}
+
 export class WisburgService {
   constructor(
-    private readonly mcp: McpClient,
+    private readonly mcp: WisburgClient,
     private readonly ledger: QuotaLedger,
   ) {}
 
   /** 智堡工具返回纯文本，这里拿原始文本而不是 structuredContent。 */
   private async callText(tool: WisburgTool, args: Record<string, unknown>): Promise<string> {
     if (!this.ledger.canSpend(tool)) {
-      throw new McpRateLimitError(tool, `本地额度保护：今日 ${tool} 剩余调用次数不足`);
+      throw new LocalBudgetError(tool, `本地额度保护：今日 ${tool} 剩余调用次数不足`);
     }
-    this.ledger.record(tool);
+    const count = () => this.ledger.record(tool);
+    count();
+    try {
+      const res = await this.mcp.callToolRaw(tool, args, { onResend: count });
+      const text = (res.content ?? [])
+        .filter((c) => c.type === 'text' && c.text)
+        .map((c) => c.text)
+        .join('\n')
+        .trim();
 
-    const res = await this.mcp.callToolRaw(tool, args);
-    const text = (res.content ?? [])
-      .filter((c) => c.type === 'text' && c.text)
-      .map((c) => c.text)
-      .join('\n')
-      .trim();
-
-    if (res.isError) {
-      throw text.includes('上限') || text.includes('limit')
-        ? new McpRateLimitError(tool, text || '调用受限')
-        : new McpToolError(tool, text || '工具返回错误');
+      if (res.isError) {
+        const detail = text || '工具返回错误';
+        throw RATE_LIMIT.test(detail) && !CURSOR_LIMIT.test(detail)
+          ? new McpRateLimitError(tool, detail)
+          : new McpToolError(tool, detail);
+      }
+      if (!text) throw new McpToolError(tool, '响应为空');
+      return text;
+    } catch (err) {
+      if (isAccountLimit(err)) for (const name of WISBURG_TOOLS) this.ledger.markExhausted(name);
+      throw err;
     }
-    if (!text) throw new McpToolError(tool, '响应为空');
-    return text;
   }
 
   private clean(args: ListArgs): Record<string, unknown> {
@@ -169,34 +200,53 @@ export class WisburgService {
 //   --- Page Info ---
 //   Next cursor: 2
 
-const CURSOR_RE = /Next cursor:\s*(\S+)/i;
 const TOTAL_RE = /Found\s+(\d+)/i;
+const HEAD_RE = /^\[(\d+)\]\s+(.*)$/;
+const KEY_RE = /^\s*(date|image|url|id):\s*(.*)$/i;
+/** 有的接口没有下一页时不省略这一行，而是写成 null 或 none。 */
+const NO_CURSOR = /^(?:null|none|nil|undefined|n\/a|-+|end)$/i;
+
+/** 拆出正文和翻页游标。游标只在分页信息那一段里找，免得把摘要里的文字当成游标。 */
+function splitPage(text: string): { lines: string[]; cursor: string | null } {
+  const [body = '', info] = text.split(/---\s*Page Info\s*---/i);
+  const cursor = /Next cursor:\s*(\S+)/i.exec(info ?? text)?.[1] ?? null;
+  return { lines: body.split(/\r?\n/), cursor: cursor && !NO_CURSOR.test(cursor) ? cursor : null };
+}
+
+/** 条目标题之后先是几行 key: value，其余都是摘要。 */
+function readEntry(lines: string[]): { fields: Record<string, string>; summary: string } {
+  const fields: Record<string, string> = {};
+  let i = 0;
+  for (; i < lines.length; i++) {
+    const m = KEY_RE.exec(lines[i]!);
+    if (m) fields[m[1]!.toLowerCase()] ??= m[2]!.trim();
+    else if (lines[i]!.trim()) break;
+  }
+  const summary = lines
+    .slice(i)
+    .map((l) => l.trim())
+    .filter(Boolean)
+    .join('\n');
+  return { fields, summary };
+}
+
+const between = (lines: string[], starts: number[]): string[][] =>
+  starts.map((start, i) => lines.slice(start + 1, starts[i + 1]));
 
 export function parseList(text: string): WisburgPage {
-  const cursor = CURSOR_RE.exec(text)?.[1] ?? null;
-  const total = Number(TOTAL_RE.exec(text)?.[1] ?? NaN);
-  const body = text.split(/---\s*Page Info\s*---/i)[0] ?? text;
+  const { lines, cursor } = splitPage(text);
+  const total = Number(TOTAL_RE.exec(lines[0] ?? '')?.[1] ?? NaN);
 
-  const items: WisburgItem[] = [];
-  // 以 "[id] 标题" 开头切块，块内首个 date: 行是时间，其余非 key 行拼成摘要
-  const blocks = body.split(/\n(?=\[\d+\]\s)/);
-  for (const block of blocks) {
-    const head = /^\[(\d+)\]\s*(.*)$/m.exec(block);
-    if (!head) continue;
-    const id = head[1]!;
-    const title = head[2]!.trim();
-    const time = /^\s*date:\s*(\S+)/m.exec(block)?.[1] ?? '';
+  // 摘要里的脚注也会写成 “[1] 某某报告”，只有后面紧跟 date 行的才是新条目，否则会凭空多出一篇编号为 1 的研报
+  const heads = lines.flatMap((line, i) => (HEAD_RE.test(line) ? [i] : []));
+  const dated = heads.filter((i) => /^\s*date:/i.test(lines[i + 1] ?? ''));
+  const starts = dated.length ? dated : heads;
 
-    const summary = block
-      .split(/\n/)
-      .slice(1)
-      .map((l) => l.trim())
-      .filter((l) => l && !/^(date|image|url|id):/i.test(l))
-      .join('\n')
-      .trim();
-
-    items.push({ id, title, time, ...(summary ? { summary } : {}) });
-  }
+  const items = between(lines, starts).map((rest, i): WisburgItem => {
+    const [, id = '', title = ''] = HEAD_RE.exec(lines[starts[i]!]!)!;
+    const { fields, summary } = readEntry(rest);
+    return { id, title: title.trim(), time: fields.date ?? '', ...(summary ? { summary } : {}) };
+  });
 
   return {
     items,
@@ -214,33 +264,21 @@ export function parseList(text: string): WisburgPage {
  *     描述
  */
 export function parseImages(text: string): WisburgPage {
-  const cursor = CURSOR_RE.exec(text)?.[1] ?? null;
-  const body = text.split(/---\s*Page Info\s*---/i)[0] ?? text;
+  const { lines, cursor } = splitPage(text);
+  const starts = lines.flatMap((line, i) => (/^title:\s*\S/.test(line) ? [i] : []));
 
-  const items: WisburgItem[] = [];
-  const blocks = body.split(/\n(?=title:\s)/);
-  for (const [idx, block] of blocks.entries()) {
-    const title = /^title:\s*(.*)$/m.exec(block)?.[1]?.trim();
-    if (!title) continue;
-    const time = /^\s*date:\s*(\S+)/m.exec(block)?.[1] ?? '';
-    const image = /^\s*image:\s*(\S+)/m.exec(block)?.[1] ?? '';
-    const summary = block
-      .split(/\n/)
-      .map((l) => l.trim())
-      .filter((l) => l && !/^(title|date|image|url|id):/i.test(l))
-      .join('\n')
-      .trim();
-
-    items.push({
+  const items = between(lines, starts).map((rest, i): WisburgItem => {
+    const { fields, summary } = readEntry(rest);
+    return {
       // 图表没有 id，用 URL 或序号兜底，前端只拿它当 React key
-      id: image || `img-${idx}`,
-      title,
-      time,
+      id: fields.image || `img-${i}`,
+      title: lines[starts[i]!]!.replace(/^title:\s*/, '').trim(),
+      time: fields.date ?? '',
       category: 'image',
-      ...(image ? { image } : {}),
+      ...(fields.image ? { image: fields.image } : {}),
       ...(summary ? { summary } : {}),
-    });
-  }
+    };
+  });
 
   return { items, next_cursor: cursor, has_more: cursor !== null && items.length > 0 };
 }
@@ -254,24 +292,31 @@ export function parseImages(text: string): WisburgPage {
  *
  *   ## Summary   (或 ## Content)
  *   <正文>
+ *
+ * 只认开头那几行字段：正文里的 “- Date: 下周二” 是文章内容，不能拿去覆盖发布时间。
  */
 export function parseDetail(text: string, fallbackId: string): WisburgDetail {
-  const title = /^#\s+(.*)$/m.exec(text)?.[1]?.trim() ?? '';
-
+  const lines = text.split(/\r?\n/);
   const fields: Record<string, string> = {};
-  for (const m of text.matchAll(/^-\s*([A-Za-z ]+):\s*(.+)$/gm)) {
-    fields[m[1]!.trim().toLowerCase()] = m[2]!.trim();
+  let title = '';
+  let i = 0;
+  for (; i < lines.length; i++) {
+    const line = lines[i]!.trim();
+    if (!line) continue;
+    const heading = title ? null : /^#\s+(.+)$/.exec(line);
+    const field = /^-\s*([A-Za-z][A-Za-z ]*):\s*(.+)$/.exec(line);
+    if (heading) title = heading[1]!.trim();
+    else if (field) fields[field[1]!.trim().toLowerCase()] ??= field[2]!.trim();
+    else break;
   }
-
-  // 正文从第一个二级标题（## Summary / ## Content / ## …）之后开始
-  const split = /^##\s+.*$/m.exec(text);
-  const content = split?.index !== undefined ? text.slice(split.index + split[0].length).trim() : text.trim();
+  // 正文自带的第一个二级标题（## Summary / ## Content）只是分隔用的
+  if (/^##\s/.test(lines[i]?.trim() ?? '')) i++;
 
   return {
     id: fields.id ?? fallbackId,
     title,
     time: fields.date ?? '',
-    content,
+    content: lines.slice(i).join('\n').trim(),
     ...(fields.url ? { url: fields.url } : {}),
     fields,
   };

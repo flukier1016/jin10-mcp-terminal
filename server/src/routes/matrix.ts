@@ -1,61 +1,86 @@
 import crypto from 'node:crypto';
-import { Router } from 'express';
-import type { ResearchMatrix } from '../matrix/store.js';
+import { Router, type Request } from 'express';
+import { DIMENSIONS, type ResearchMatrix } from '../matrix/store.js';
+import { HttpError, flagOf, intOf, keywordOf, notFound, ok, oneOf } from './http.js';
 
-/** 智堡 Matrix 只读 API；默认不向公网返回缓存的完整正文。 */
+/** 智堡 Matrix 只读 API；默认不向公网返回缓存的完整正文，也不返回同步过程中的内部报错。 */
 export function createMatrixRouter(
-  matrix: ResearchMatrix,
+  matrix: ResearchMatrix | null,
   options: { publicContent: boolean; adminToken: string },
 ): Router {
   const router = Router();
-  const ok = <T>(data: T) => ({ ok: true as const, data });
+  if (!matrix) {
+    router.use(() => {
+      throw new HttpError(503, 'unavailable', '研究矩阵的数据库暂时打不开，行情功能不受影响');
+    });
+    return router;
+  }
+  const isAdmin = (req: Request) => authorized(req.headers.authorization, options.adminToken);
 
-  router.get('/stats', (_req, res) => {
+  router.get('/stats', (req, res) => {
+    const stats = matrix.stats();
+    if (isAdmin(req)) {
+      res.setHeader('Cache-Control', 'private, no-store');
+      return res.json(ok(stats));
+    }
+    const { sync, lastRun, ...totals } = stats;
     res.setHeader('Cache-Control', 'public, max-age=15');
-    res.json(ok(matrix.stats()));
+    return res.json(
+      ok({
+        ...totals,
+        sync: sync.map(({ lastError, ...state }) => ({ ...state, failed: lastError !== null })),
+        lastRun: lastRun && {
+          id: lastRun.id,
+          startedAt: lastRun.startedAt,
+          finishedAt: lastRun.finishedAt,
+          status: lastRun.status,
+        },
+      }),
+    );
   });
 
   router.get('/facets', (req, res) => {
-    const dimension = String(req.query.dimension ?? '').trim() || undefined;
-    const limit = Number(req.query.limit ?? 40);
+    const dimension = oneOf(req.query.dimension, ['', ...DIMENSIONS], '', 'dimension') || undefined;
     res.setHeader('Cache-Control', 'public, max-age=30');
-    res.json(ok(matrix.facets(dimension, limit)));
+    res.json(ok(matrix.facets(dimension, intOf(req.query.limit, 40, 1, 200))));
   });
 
   router.get('/grid', (req, res) => {
-    const row = String(req.query.row ?? 'topic');
-    const column = String(req.query.column ?? 'stance');
+    const row = oneOf(req.query.row, DIMENSIONS, 'topic', 'row');
+    const column = oneOf(req.query.column, DIMENSIONS, 'stance', 'column');
     res.setHeader('Cache-Control', 'public, max-age=30');
     res.json(ok({ row, column, cells: matrix.grid(row, column) }));
   });
 
   router.get('/search', (req, res) => {
     const data = matrix.search({
-      ...(req.query.q ? { query: String(req.query.q) } : {}),
-      ...(req.query.kind ? { kind: String(req.query.kind) } : {}),
-      ...(req.query.category ? { category: String(req.query.category) } : {}),
-      ...(req.query.topic ? { topic: String(req.query.topic) } : {}),
-      ...(req.query.company ? { company: String(req.query.company) } : {}),
-      ...(req.query.stance ? { stance: String(req.query.stance) } : {}),
-      limit: Number(req.query.limit ?? 30),
-      offset: Number(req.query.offset ?? 0),
+      query: keywordOf(req.query.q),
+      kind: keywordOf(req.query.kind),
+      category: keywordOf(req.query.category),
+      topic: keywordOf(req.query.topic),
+      company: keywordOf(req.query.company),
+      stance: keywordOf(req.query.stance),
+      horizon: keywordOf(req.query.horizon),
+      region: keywordOf(req.query.region),
+      limit: intOf(req.query.limit, 30, 1, 100),
+      // 翻得越深越慢（SQLite 要数着跳过前面的行），一万条以后请用筛选缩小范围
+      offset: intOf(req.query.offset, 0, 0, 10_000),
     });
     res.setHeader('Cache-Control', 'public, max-age=15');
     res.json(ok(data));
   });
 
   router.get('/document/:docKey', (req, res) => {
-    const wantsContent = /^(1|true|yes)$/i.test(String(req.query.content ?? ''));
-    const includeContent = wantsContent && (options.publicContent || authorized(req.headers.authorization, options.adminToken));
-    if (wantsContent && !includeContent) {
-      return res.status(403).json({
-        ok: false,
-        error: { kind: 'forbidden', message: '完整正文未公开；请使用 MATRIX_ADMIN_TOKEN' },
-      });
+    const admin = isAdmin(req);
+    const wantsContent = flagOf(req.query.content);
+    if (wantsContent && !admin && !options.publicContent) {
+      throw new HttpError(403, 'forbidden', '完整正文未公开；请使用 MATRIX_ADMIN_TOKEN');
     }
-    const document = matrix.getDocument(String(req.params.docKey), includeContent);
-    if (!document) return res.status(404).json({ ok: false, error: { kind: 'not_found', message: '文档不存在' } });
-    res.setHeader('Cache-Control', includeContent ? 'private, no-store' : 'public, max-age=30');
+    const document = matrix.getDocument(String(req.params.docKey), wantsContent);
+    if (!document) throw notFound('文档不存在');
+    // 上游详情里的原始字段可能带正文片段，和正文同一个权限
+    if (!wantsContent) delete document.fields;
+    res.setHeader('Cache-Control', wantsContent || admin ? 'private, no-store' : 'public, max-age=30');
     res.json(ok(document));
   });
 
@@ -64,8 +89,7 @@ export function createMatrixRouter(
 
 function authorized(header: string | undefined, token: string): boolean {
   if (!token || !header?.startsWith('Bearer ')) return false;
-  const provided = header.slice('Bearer '.length);
-  const a = Buffer.from(provided);
-  const b = Buffer.from(token);
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
+  // 先各自取摘要再比，长度不同时也不会提前返回
+  const digest = (value: string) => crypto.createHash('sha256').update(value).digest();
+  return crypto.timingSafeEqual(digest(header.slice('Bearer '.length)), digest(token));
 }

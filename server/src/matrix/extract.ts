@@ -1,4 +1,4 @@
-import { TOPICS, extractCompanies } from '../core/topics.js';
+import { TOPICS, extractCompanies, mentions, topicHits } from '../core/topics.js';
 
 export interface MatrixTag {
   dimension: 'topic' | 'group' | 'company' | 'stance' | 'horizon' | 'region';
@@ -47,7 +47,7 @@ export function analyzeResearch(title: string, summary = '', content = ''): Matr
   const tags: MatrixTag[] = [];
 
   for (const topic of TOPICS) {
-    const hits = topicHits(topic.key, topic.keywords, haystack);
+    const hits = topicHits(topic, haystack);
     if (!hits) continue;
     tags.push({ dimension: 'topic', value: topic.label, score: Math.min(1, 0.55 + hits * 0.2) });
     tags.push({ dimension: 'group', value: topic.group, score: Math.min(1, 0.5 + hits * 0.15) });
@@ -64,7 +64,7 @@ export function analyzeResearch(title: string, summary = '', content = ''): Matr
   tags.push({ dimension: 'horizon', value: horizon, score: 0.65 });
 
   for (const [region, keywords] of REGIONS) {
-    const hits = keywords.filter((keyword) => includesFold(haystack, keyword)).length;
+    const hits = keywords.filter((keyword) => mentions(haystack, keyword)).length;
     if (hits) tags.push({ dimension: 'region', value: region, score: Math.min(1, 0.5 + hits * 0.12) });
   }
 
@@ -148,23 +148,7 @@ function cleanText(raw: string): string {
 }
 
 function countTerms(text: string, terms: readonly string[]): number {
-  return terms.reduce((sum, term) => sum + (includesFold(text, term) ? 1 : 0), 0);
-}
-
-function includesFold(text: string, term: string): boolean {
-  return text.toLocaleLowerCase().includes(term.toLocaleLowerCase());
-}
-
-function topicHits(key: string, keywords: string[], text: string): number {
-  // “目标价108美元”是计价单位，不应把所有美股公司报告都归到美元交易主题。
-  if (key === 'usd') {
-    return /(美元(?:指数|汇率|周期|资产|流动性|走强|走弱|升值|贬值|兑)|DXY|USD(?:CNH|JPY|CHF|CAD|Index))/i.test(
-      text,
-    )
-      ? 1
-      : 0;
-  }
-  return keywords.filter((keyword) => includesFold(text, keyword)).length;
+  return terms.reduce((sum, term) => sum + (mentions(text, term) ? 1 : 0), 0);
 }
 
 function dedupeTags(tags: MatrixTag[]): MatrixTag[] {
