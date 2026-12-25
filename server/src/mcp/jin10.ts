@@ -80,7 +80,9 @@ export class Jin10Service {
     const count = () => this.ledger.record(tool);
     count();
     try {
-      return await this.mcp.callTool<unknown>(tool, args, { onResend: count, onUnsent: () => this.ledger.refund(tool) });
+      const data = await this.mcp.callTool<unknown>(tool, args, { onResend: count, onUnsent: () => this.ledger.refund(tool) });
+      this.ledger.markAvailable(tool);
+      return data;
     } catch (err) {
       if (err instanceof McpRateLimitError) this.ledger.markExhausted(tool);
       throw err;

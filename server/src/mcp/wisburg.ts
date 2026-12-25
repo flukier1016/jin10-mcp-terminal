@@ -131,7 +131,9 @@ export class WisburgService {
           : new McpToolError(tool, detail);
       }
       if (!text) throw new McpToolError(tool, '响应为空');
-      return parse(text);
+      const data = parse(text);
+      for (const name of WISBURG_TOOLS) this.ledger.markAvailable(name);
+      return data;
     } catch (err) {
       if (isAccountLimit(err)) for (const name of WISBURG_TOOLS) this.ledger.markExhausted(name);
       throw err;

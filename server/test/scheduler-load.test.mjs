@@ -211,6 +211,23 @@ test('额度用完的日历，零点过后几分钟内就续上', async (t) => {
   assert.ok(s.scheduler.calendar.length > 0);
 });
 
+test('报价当天用完：每小时探一次，零点前页面一直显示用完，不来回跳；零点一过恢复', async (t) => {
+  const s = await sim(t, {
+    start: beijing(18),
+    reply: (tool) => { if (tool === 'get_quote' && Date.now() >= beijing(19) && Date.now() < beijing(24)) throw new McpRateLimitError(tool, '今日该工具调用次数已达上限'); },
+  });
+  const page = s.connect(['XAUUSD']);
+  const shown = () => page.of('quota').map((e) => e.quota.tools.find((x) => x.tool === 'get_quote'));
+  await s.advance(70 * MIN, 5_000);
+  const [from, mark] = [shown().length, Date.now()];
+  await s.advance(4 * HOUR + 40 * MIN, 5_000);
+  assert.ok(shown().length - from > 200);
+  assert.deepEqual([...new Set(shown().slice(from).map((x) => x.remaining))], [0]);
+  assert.ok(s.count('get_quote', mark) >= 4 && s.count('get_quote', mark) <= 6, `探了 ${s.count('get_quote', mark)} 次`);
+  await s.advance(20 * MIN, 5_000);
+  assert.ok(shown().at(-1).remaining > 1400);
+});
+
 test('最高最低把报价之后的每根分钟线都算进去，和同屏的图表一致', async (t) => {
   const quoted = beijing(9);
   const bars = [bar(quoted / 1000 + 60, 101), { ...bar(quoted / 1000 + 120, 102), high: '109', low: '95' }, bar(quoted / 1000 + 180, 103)];

@@ -135,21 +135,29 @@ test('每天只有几十次额度时，开机铺满一屏之后省着用到零�
   assert.ok(used >= 43, `一天只用了 ${used} 次`);
 });
 
-test('上游说用完了：停一小时再探，不等到明天；界面按已用完显示', (t) => {
+test('上游说用完了：停一小时再探，不等到明天；探通之前界面一直按已用完显示', (t) => {
   at(t, beijing(10));
   const ledger = new QuotaLedger(1500, 0.1, 24);
+  const shown = () => {
+    const [{ used, remaining, spendable }] = ledger.snapshot([{ tool: 'get_quote', intervalMs: 0 }]).tools;
+    return [used, remaining, spendable];
+  };
   spend(ledger, 'get_quote', 400); // 同一个 token 还在别处用，本地只数到 400
   ledger.markExhausted('get_quote');
   assert.equal(ledger.canSpend('get_quote'), false);
   assert.equal(ledger.suggestIntervalMs('get_quote', ...LIMITS), 300_000);
-  const [shown] = ledger.snapshot([{ tool: 'get_quote', intervalMs: 0 }]).tools;
-  assert.deepEqual([shown.used, shown.remaining, shown.spendable], [1500, 0, 0]);
+  assert.deepEqual(shown(), [1500, 0, 0]);
+  ledger.markAvailable('get_quote'); // 封停前就发出去的请求这时才答，不算恢复
+  assert.equal(ledger.canSpend('get_quote'), false);
 
   t.mock.timers.tick(HOUR - 1);
   assert.equal(ledger.canSpend('get_quote'), false);
   t.mock.timers.tick(1);
   assert.equal(ledger.canSpend('get_quote'), true);
   assert.equal(ledger.used('get_quote'), 400);
+  assert.deepEqual(shown(), [1500, 0, 0]);
+  ledger.markAvailable('get_quote');
+  assert.deepEqual(shown(), [400, 1100, 950]);
 });
 
 test('刚过零点就被拒，多半是两边时钟差几秒：两分钟后就再试，不能丢掉一整天', (t) => {
@@ -287,6 +295,12 @@ test('两个进程记同一本账：次数加在一起，封停和退回也互�
   cli.refund('list-feed');
   assert.equal(cli.used('list-feed'), 803);
   assert.equal(open().used('list-feed'), 803);
+
+  t.mock.timers.tick(HOUR);
+  server.markAvailable('get-report-detail');
+  cli.record('list-feed'); // 命令行还留着旧的封停，写回去也不能让服务端重新显示用完
+  server.record('list-feed');
+  assert.equal(server.snapshot([{ tool: 'get-report-detail', intervalMs: 0 }]).tools[0].remaining, 1500);
 
   t.mock.timers.setTime(beijing(24, 1));
   server.record('list-feed');

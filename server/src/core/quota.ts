@@ -35,8 +35,10 @@ export class QuotaLedger {
    * 傍晚撞上上游的硬上限，行情一直停到零点。
    */
   private presumedShare = 0;
-  /** 被上游明确拒绝（今日额度耗尽）的工具 → 停到什么时候再探一次。 */
+  /** 被上游明确拒绝（今日额度耗尽）的工具 → 停到什么时候再探一次。到点了也先留着，探通才算恢复。 */
   private blocked = new Map<string, number>();
+  /** 工具 → 上次探通的时间。账本文件里比这更早的封停已经不作数。 */
+  private reopened = new Map<string, number>();
   private persistenceError: string | null = null;
 
   /**
@@ -135,13 +137,17 @@ export class QuotaLedger {
     this.persist();
   }
 
+  /** 上游又肯答了。封停期内到的答复不算，那是封停之前就发出去的。 */
+  markAvailable(tool: string): void {
+    if (!this.blocked.has(tool) || this.isBlocked(tool)) return;
+    this.blocked.delete(tool);
+    this.reopened.set(tool, Date.now());
+    this.persist();
+  }
+
   isBlocked(tool: string): boolean {
     this.roll();
-    const until = this.blocked.get(tool);
-    if (until === undefined) return false;
-    if (Date.now() < until) return true;
-    this.blocked.delete(tool);
-    return false;
+    return Date.now() < (this.blocked.get(tool) ?? 0);
   }
 
   /**
@@ -165,15 +171,19 @@ export class QuotaLedger {
 
   snapshot(tools: Array<{ tool: string; intervalMs: number }>): QuotaSnapshot {
     this.roll();
-    const list: ToolQuota[] = tools.map(({ tool, intervalMs }) => ({
-      tool,
-      // 上游说用完了就按用完显示，哪怕本地只数到一半（同一个 token 可能还有别处在用）
-      used: this.isBlocked(tool) ? this.limit : this.used(tool),
-      limit: this.limit,
-      remaining: this.remaining(tool),
-      spendable: this.spendable(tool),
-      intervalMs,
-    }));
+    const list: ToolQuota[] = tools.map(({ tool, intervalMs }) => {
+      // 上游说用完了就按用完显示，哪怕本地只数到一半（同一个 token 可能还有别处在用）；
+      // 直到探通为止，免得每小时探一次时先跳回“还有剩”、被拒后又归零
+      const spent = this.blocked.has(tool);
+      return {
+        tool,
+        used: spent ? this.limit : this.used(tool),
+        limit: this.limit,
+        remaining: spent ? 0 : this.remaining(tool),
+        spendable: spent ? 0 : this.spendable(tool),
+        intervalMs,
+      };
+    });
     return { day: this.day, resetInMs: msUntilBeijingMidnight(), tools: list };
   }
 
@@ -222,6 +232,7 @@ export class QuotaLedger {
       if (typeof tool !== 'string' || !tool) continue;
       // 旧版本只记了名字，没有恢复时间，按一小时后再探处理
       const until = saved.blockedUntil?.[tool] ?? Date.now() + HOUR_MS;
+      if (until <= (this.reopened.get(tool) ?? 0)) continue;
       this.blocked.set(tool, Math.max(until, this.blocked.get(tool) ?? 0));
     }
     return saved;
