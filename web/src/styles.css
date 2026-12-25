@@ -2035,6 +2035,13 @@ body:has(.overlay) {
   white-space: pre-line;
 }
 
+.wb-missing {
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+  color: var(--fg-dim);
+  font-size: 12px;
+}
+
 /* 标题是按钮，点击范围和焦点框都铺满整条 */
 .tl-open {
   display: block;

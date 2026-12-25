@@ -8,12 +8,12 @@ export const TOOL_LABEL: Record<string, string> = {
   list_calendar: '日历',
 };
 
-/** 顶栏下面那一行提示，一切正常时没有。几件事同时发生只说最要紧的：页面断线、上游断线、次数用完。 */
+/** 顶栏下面那一行提示，一切正常时没有。几件事同时发生只说最要紧的：页面断线、上游断线、次数用完、某一类取不到。 */
 export function notice({
   conn,
   upstream,
   quota,
-}: Pick<StreamState, 'conn' | 'upstream' | 'quota'>): { title: string; text: string } | null {
+}: Pick<StreamState, 'conn' | 'upstream' | 'quota'>): { title: string; text?: string } | null {
   if (conn === 'connecting') return { title: '正在建立数据连接', text: '首批行情到达后会自动更新。' };
   if (conn === 'down') return { title: '数据连接正在恢复', text: '页面保留最近一次快照，无需手动刷新。' };
   if (upstream?.mcp === 'down') {
@@ -29,5 +29,6 @@ export function notice({
   if (spent.length) {
     return { title: `今天的${spent.join('、')}次数用完了`, text: '页面保留最近一次数据，最迟北京时间零点恢复。' };
   }
-  return null;
+  // 上游连得上、只有某一类取不到时，服务端会说是哪一类
+  return upstream?.detail ? { title: upstream.detail } : null;
 }

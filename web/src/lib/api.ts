@@ -153,6 +153,8 @@ export interface TopicFeed {
   code?: string;
   items: TimelineItem[];
   counts: Record<string, number>;
+  /** 这次没取到的来源，已经是中文名。 */
+  missing?: string[];
   quote: (Quote & { _at: number }) | null;
 }
 

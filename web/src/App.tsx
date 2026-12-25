@@ -199,7 +199,7 @@ export default function App() {
           {banner && (
             <div className="connection-banner">
               <b>{banner.title}</b>
-              <span>{banner.text}</span>
+              {banner.text && <span>{banner.text}</span>}
             </div>
           )}
         </div>

@@ -76,14 +76,12 @@ export function Workbench({ now, quotes, onOpenWisburg, onOpenJin10News, onPickC
     const ac = new AbortController();
     setBusy(true);
     setErr(null);
+    // 上一个主题的内容马上撤掉，不挂在新标题下面等
+    setFeed(null);
     topics
       .feed(key, custom, ac.signal)
       .then(setFeed)
-      .catch((e) => {
-        if (ac.signal.aborted) return;
-        setErr(e instanceof ApiError ? e.message : '加载失败');
-        setFeed(null);
-      })
+      .catch((e) => !ac.signal.aborted && setErr(e instanceof ApiError ? e.message : '加载失败'))
       .finally(() => !ac.signal.aborted && setBusy(false));
     return () => ac.abort();
   }, []);
@@ -128,8 +126,10 @@ export function Workbench({ now, quotes, onOpenWisburg, onOpenJin10News, onPickC
     return url ? () => void window.open(url, '_blank', 'noopener,noreferrer') : undefined;
   };
 
+  /** 标题和报价条按左侧选中的主题来，不等内容到；看公司时没有选中的主题，用接口返回的。 */
+  const topic = (company ? undefined : defs.find((t) => t.key === active)) ?? feed;
   // 接口里的报价停在打开主题那一刻，实时推送一有更新的就换过去
-  const live = feed?.code ? quotes.get(feed.code) : undefined;
+  const live = topic?.code ? quotes.get(topic.code) : undefined;
   const q = live && live.at > (feed?.quote?._at ?? 0) ? { ...live.quote, _at: live.at } : feed?.quote;
   const s = sign(q?.ups_percent);
 
@@ -249,8 +249,8 @@ export function Workbench({ now, quotes, onOpenWisburg, onOpenJin10News, onPickC
       {/* ── 右侧时间线 ───────────────────────────────────── */}
       <section className="panel wb-main">
         <div className="panel-head" style={{ flexWrap: 'wrap', gap: 10 }}>
-          <span className="panel-title">{company ? `公司 · ${company}` : feed?.label || '…'}</span>
-          {feed?.keyword && <span className="wb-kw">关键词“{feed.keyword}”</span>}
+          <span className="panel-title">{company ? `公司 · ${company}` : topic?.label || '…'}</span>
+          {topic?.keyword && <span className="wb-kw">关键词“{topic.keyword}”</span>}
           <div className="spacer" />
           <div className="tabs" role="group" aria-label="只看哪一类">
             {LENS.map((l) => (
@@ -274,11 +274,11 @@ export function Workbench({ now, quotes, onOpenWisburg, onOpenJin10News, onPickC
         </div>
 
         {/* 主题对应可交易品种时，把实时报价摆在最上面 */}
-        {q && feed?.code && (
-          <button type="button" className="wb-quote" onClick={() => onPickCode(feed.code!)} title="在终端页打开这个品种">
+        {q && topic?.code && (
+          <button type="button" className="wb-quote" onClick={() => onPickCode(topic.code!)} title="在终端页打开这个品种">
             <div>
               <b>{q.name}</b>
-              <span>{feed.code}</span>
+              <span>{topic.code}</span>
             </div>
             <div className={`wb-quote-price ${s}`}>{fmtPrice(q.close)}</div>
             <div className={`wb-quote-chg ${s}`}>
@@ -292,6 +292,9 @@ export function Workbench({ now, quotes, onOpenWisburg, onOpenJin10News, onPickC
         )}
 
         {err && <div className="err">{err}</div>}
+        {!!feed?.missing?.length && (
+          <div className="wb-missing">{feed.missing.join('、')}暂时没取到，其余照常显示。</div>
+        )}
 
         <div className="panel-body" ref={bodyRef}>
           {busy && (

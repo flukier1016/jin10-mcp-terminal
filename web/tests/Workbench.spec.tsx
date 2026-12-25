@@ -173,6 +173,43 @@ describe('主题工作台', () => {
     expect([last.pathname, last.searchParams.get('q')]).toEqual(['/api/topic/custom', '英伟达']);
   });
 
+  it('切换主题后，标题和报价条马上换成新的，不挂着上一个主题的内容等', async () => {
+    const oil = { key: 'oil', label: '原油', group: 'commodity', keyword: '原油', code: 'USOIL' };
+    setup(
+      {
+        topics: () => ({ ...TOPICS, topics: [...TOPICS.topics, oil] }),
+        feed: (url) => (url.pathname.endsWith('/gold') ? feed([entry('黄金快讯')]) : deferred().promise),
+      },
+      { quotes: new Map([['USOIL', tick(quote('USOIL', '81.55'))]]) },
+    );
+    const title = () => document.querySelector('.wb-main .panel-title')!.textContent;
+    await screen.findByText('黄金快讯');
+    expect([title(), quoteBar().textContent]).toEqual(['黄金', expect.stringContaining('4,026.47')]);
+
+    await userEvent.click(screen.getByRole('button', { name: /^原油/ }));
+    expect([title(), quoteBar().textContent]).toEqual(['原油', expect.stringContaining('81.55')]);
+    expect(screen.queryByText('黄金快讯')).toBeNull();
+
+    // 没有对应品种的主题，不留着上一个的报价
+    await userEvent.click(tab('美元'));
+    expect(title()).toBe('美元');
+    expect(screen.queryByTitle('在终端页打开这个品种')).toBeNull();
+  });
+
+  it('有来源没取到时，用一句话说明是哪几个；都取到了就不说', async () => {
+    setup({
+      feed: (url) =>
+        url.pathname.endsWith('/gold')
+          ? feed([entry('快讯甲')], { missing: ['投行研报', '企业研究'] })
+          : feed([entry('快讯乙')], { missing: [] }),
+    });
+    expect(await screen.findByText('投行研报、企业研究暂时没取到，其余照常显示。')).toBeTruthy();
+    expect(screen.getByText('快讯甲')).toBeTruthy();
+    await userEvent.click(tab('美元'));
+    await screen.findByText('快讯乙');
+    expect(screen.queryByText(/没取到/)).toBeNull();
+  });
+
   it('连点两个主题，只显示后一个的内容；失败时给出原因', async () => {
     const gold = deferred();
     setup({ feed: (url) => (url.pathname.endsWith('/gold') ? gold.promise : apiError(502, '上游超时')) });

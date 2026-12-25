@@ -263,6 +263,8 @@ describe('K 线', () => {
 });
 
 describe('实时连接', () => {
+  const banners = () => [...document.querySelectorAll('.connection-banner')].map((el) => el.textContent);
+
   it('只有终端页带着 focus；换页重连时已有的数据不清空，也不闪断线提示', async () => {
     watch('XAUUSD');
     await open();
@@ -311,7 +313,6 @@ describe('实时连接', () => {
     const left = (spendable: number) => ({
       quota: quota({ tools: [...tools, { ...tools[0]!, tool: 'get_kline' }].map((t) => ({ ...t, spendable })) }),
     });
-    const banners = () => [...document.querySelectorAll('.connection-banner')].map((el) => el.textContent);
     stream().open();
     stream().emit('hello', { ...left(1), codes: [] });
     expect(banners()).toEqual([]);
@@ -328,6 +329,16 @@ describe('实时连接', () => {
     stream().open();
     expect(banners()).toEqual([spent]);
     stream().emit('quota', left(1));
+    expect(banners()).toEqual([]);
+  });
+
+  it('连得上、只有某一类数据取不到时，说清楚是哪一类，左上角仍是 LIVE；好了就撤掉', async () => {
+    await open();
+    stream().open();
+    stream().emit('status', { mcp: 'up', detail: 'K 线暂时取不到，其余数据照常更新' });
+    expect(banners()).toEqual(['K 线暂时取不到，其余数据照常更新']);
+    expect(document.querySelector('.live')!.textContent).toBe('LIVE');
+    stream().emit('status', { mcp: 'up' });
     expect(banners()).toEqual([]);
   });
 

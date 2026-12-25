@@ -37,7 +37,7 @@ const answers = (path: string): unknown => {
   if (path === '/topics') {
     return {
       groups: { metal: '贵金属' },
-      topics: [{ key: 'gold', label: '黄金', group: 'metal', keyword: '黄金' }],
+      topics: [{ key: 'gold', label: '黄金', group: 'metal', keyword: '黄金', code: 'XAUUSD' }],
       wisburg: true,
     };
   }
