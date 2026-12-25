@@ -1,6 +1,6 @@
 import { memo } from 'react';
 import type { QuoteTick } from '../lib/useStream';
-import { ago, fmtDelta, fmtPct, fmtPrice, fmtVolume, sign } from '../lib/format';
+import { ago, bjDate, bjHM, fmtDelta, fmtPct, fmtPrice, fmtVolume, parseTime, sign } from '../lib/format';
 
 interface Props {
   code: string;
@@ -12,9 +12,15 @@ interface Props {
   digits?: number;
 }
 
+/** 报价自己的时间比核对的时刻早这么多，就是没有在交易。 */
+const CLOSED_MS = 30 * 60_000;
+
 function HeroInner({ code, name, tick, now, digits }: Props) {
   const q = tick?.quote;
   const s = sign(q?.ups_percent);
+  // 休市时服务端照样隔一会儿核对一次，at 总是刚刚；写它会让人以为周六凌晨的价格是现在的
+  const quotedAt = parseTime(q?.time);
+  const closed = tick !== undefined && tick.at - quotedAt >= CLOSED_MS;
 
   return (
     <div className="hero">
@@ -54,8 +60,10 @@ function HeroInner({ code, name, tick, now, digits }: Props) {
           <b>{fmtVolume(q?.volume)}</b>
         </div>
         <div className="stat">
-          <label>更新</label>
-          <b style={{ color: 'var(--fg-dim)' }}>{tick ? ago(tick.at, now) : '—'}</b>
+          <label>{closed ? '最后报价' : '更新'}</label>
+          <b style={{ color: 'var(--fg-dim)' }}>
+            {closed ? `${bjDate(quotedAt)} ${bjHM(quotedAt)}` : tick ? ago(tick.at, now) : '—'}
+          </b>
         </div>
       </div>
     </div>

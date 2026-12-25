@@ -26,6 +26,19 @@ describe('主行情区', () => {
     expect(stats.slice(0, 4)).toEqual(['今开—', '最高—', '最低—', '成交量—']);
   });
 
+  it.each([
+    ['周六凌晨收的盘，刚核对过', '2026-07-18T05:00:00+08:00', '最后报价07/18 05:00'],
+    ['没写时区的按北京时间', '2026-07-23 11:29:59', '最后报价07/23 11:29'],
+    ['隔了不到半小时，照旧写更新', '2026-07-23T11:31:00+08:00', '更新40秒前'],
+    ['没带时间', '', '更新40秒前'],
+    ['时间读不懂', '收盘', '更新40秒前'],
+    ['时间跑到了未来', '2026-07-24T12:00:00+08:00', '更新40秒前'],
+  ])('休市时写最后一次报价的时间，不说成刚更新（%s）', (_, time, shown) => {
+    const closed = tick(quote('XAUUSD', '4026.47', { time }), { at: NOW });
+    render(<Hero code="XAUUSD" now={NOW + 40_000} tick={closed} />);
+    expect([...document.querySelectorAll('.stat')].at(-1)!.textContent).toBe(shown);
+  });
+
   it('还没有报价时全部显示占位符', () => {
     render(<Hero code="XAUUSD" now={NOW} />);
     expect(screen.getAllByText('XAUUSD')).toHaveLength(2);
