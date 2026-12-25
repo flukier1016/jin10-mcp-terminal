@@ -100,8 +100,9 @@ export function createTopicRouter(
 
   /** 单个主题的合并时间线。也支持 ?q= 直接搜任意关键词（公司维度复用这条）。 */
   router.get('/topic/:key', async (req, res) => {
+    // 自己给了关键词，就和路径上的主题无关了，别把那个主题的名字和报价配上去
     const custom = keywordOf(req.query.q);
-    const topic = TOPIC_BY_KEY.get(req.params.key);
+    const topic = custom ? undefined : TOPIC_BY_KEY.get(req.params.key);
     if (!topic && !custom) throw notFound('没有这个主题');
     const keyword = custom || topic!.keywords[0]!;
 
@@ -128,9 +129,9 @@ export function createTopicRouter(
 
   /** 公司分面：从最近的企业研究 + 电话会纪要标题里抽取并按频次排序。 */
   router.get('/companies', async (req, res) => {
-    if (!wisburg) return res.json(ok({ scanned: 0, facets: [] }));
-    const { scanned, facets } = await cached(req, 'companies', TTL.companies, () => scanCompanies(wisburg));
-    return res.json(ok({ scanned, facets }));
+    if (!wisburg) return res.json(ok({ scanned: 0, facets: [], missing: [] }));
+    const { scanned, facets, missing } = await cached(req, 'companies', TTL.companies, () => scanCompanies(wisburg));
+    return res.json(ok({ scanned, facets, missing }));
   });
 
   return router;

@@ -41,6 +41,7 @@ export function Workbench({ now, quotes, onOpenWisburg, onOpenJin10News, onPickC
   const [err, setErr] = useState<string | null>(null);
 
   const [facets, setFacets] = useState<CompanyFacet[] | null>(null);
+  const [facetsMissing, setFacetsMissing] = useState<string[]>([]);
   const [facetBusy, setFacetBusy] = useState(false);
   const [kw, setKw] = useState('');
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -58,19 +59,22 @@ export function Workbench({ now, quotes, onOpenWisburg, onOpenJin10News, onPickC
     return () => ac.abort();
   }, []);
 
-  // 公司分面只在切到公司维度时才拉，省掉两次智堡调用
+  // 公司分面只在切到公司维度时才拉，省掉两次智堡调用。再切回来会重取，服务端有缓存，不多花额度
   useEffect(() => {
-    if (dim !== 'company' || facets) return;
+    if (dim !== 'company') return;
     const ac = new AbortController();
     setFacetBusy(true);
     topics
       .companies(ac.signal)
-      .then((d) => setFacets(d.facets))
-      // 没取到就留空，下次切回来再取；存成空列表会被当成“已经取过了”
+      .then((d) => {
+        setFacets(d.facets);
+        setFacetsMissing(d.missing ?? []);
+      })
+      // 没取到就留着手上的，下次切回来再取
       .catch(() => undefined)
       .finally(() => !ac.signal.aborted && setFacetBusy(false));
     return () => ac.abort();
-  }, [dim, facets]);
+  }, [dim]);
 
   const load = useCallback((key: string, custom?: string) => {
     const ac = new AbortController();
@@ -195,7 +199,7 @@ export function Workbench({ now, quotes, onOpenWisburg, onOpenJin10News, onPickC
                 </div>
               </div>
 
-              {facetBusy && (
+              {facetBusy && !facets && (
                 <div className="wb-group">
                   {[...Array(10)].map((_, i) => (
                     <div key={i} className="skel" style={{ margin: '7px 0', width: `${88 - i * 4}%` }} />
@@ -211,6 +215,10 @@ export function Workbench({ now, quotes, onOpenWisburg, onOpenJin10News, onPickC
                       ? '暂无公司数据'
                       : '实时公司分面已关闭；输入公司名并回车可搜索金十消息'}
                 </div>
+              )}
+
+              {facetsMissing.length > 0 && (
+                <div className="wb-missing">{facetsMissing.join('、')}暂时没取到，名单不全。</div>
               )}
 
               <div className="wb-group">

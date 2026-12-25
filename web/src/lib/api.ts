@@ -170,7 +170,7 @@ export const topics = {
   feed: (key: string, customQuery?: string, signal?: AbortSignal) =>
     get<TopicFeed>(`/topic/${encodeURIComponent(key)}${q({ q: customQuery })}`, signal),
   companies: (signal?: AbortSignal) =>
-    get<{ scanned: number; facets: CompanyFacet[] }>('/companies', signal),
+    get<{ scanned: number; facets: CompanyFacet[]; missing?: string[] }>('/companies', signal),
 };
 
 const listQ = (o: { first?: number; after?: string; query?: string }) =>

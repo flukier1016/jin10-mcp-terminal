@@ -383,13 +383,17 @@ test('公司分面：两个来源合着数，反复打开只查一次；坏了�
   await both.get('/api/companies');
   assert.equal(asked.length, 2, '第二次用缓存');
 
+  assert.deepEqual(first.data.missing, []);
+
   const half = await site(t, { research: research(['list-earning-calls']) });
-  assert.deepEqual(names(await half.get('/api/companies')), [['英伟达', 2], ['台积电', 1]]);
+  const partial = await half.get('/api/companies');
+  assert.deepEqual(names(partial), [['英伟达', 2], ['台积电', 1]]);
+  assert.deepEqual(partial.data.missing, ['电话会纪要'], '少了一半要说出来');
   const none = await site(t, { research: research(['list-earning-calls', 'list-company-reports']) });
   assert.equal((await none.get('/api/companies')).status, 504);
 
   const cachedOnly = await site(t);
-  assert.deepEqual((await cachedOnly.get('/api/companies')).data, { scanned: 0, facets: [] });
+  assert.deepEqual((await cachedOnly.get('/api/companies')).data, { scanned: 0, facets: [], missing: [] });
 });
 
 test('研究矩阵：参数写错明说；筛选、分页正常', async (t) => {
@@ -487,6 +491,13 @@ test('主题页：两个分类里恰好同号的两篇都在，同一篇出现�
   const research = (tool) => (tool === 'list-company-reports' ? '[7] 紫金矿业与黄金\n  date: 2026-07-22T12:00:00+08:00' : REPORTS);
   const { get } = await site(t, { reply: () => page([]), research });
   assert.deepEqual((await get('/api/topic/gold')).data.items.map((i) => i.title), ['高盛：黄金目标价上调', '紫金矿业与黄金']);
+});
+
+test('主题页：自己给了关键词，就不配上路径里那个主题的名字和报价', async (t) => {
+  const { get } = await site(t, { reply: () => page([]), research: () => REPORTS });
+  const [gold, tesla] = [(await get('/api/topic/gold')).data, (await get('/api/topic/gold?q=特斯拉')).data];
+  assert.deepEqual([gold.label, gold.code, gold.keyword], ['黄金', 'XAUUSD', '黄金']);
+  assert.deepEqual([tesla.label, tesla.code, tesla.keyword, tesla.quote], ['特斯拉', undefined, '特斯拉', null]);
 });
 
 test('主题页：快讯再多也只取最新的二十五条，不把研报和资讯挤到看不见', async (t) => {

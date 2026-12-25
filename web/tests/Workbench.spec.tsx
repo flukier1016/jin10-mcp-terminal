@@ -91,6 +91,21 @@ describe('主题工作台', () => {
     expect(await screen.findByRole('button', { name: /英伟达/ })).toBeTruthy();
   });
 
+  it('公司名单少了一个来源要写明；切走再回来会重取，取全了提示就没了', async () => {
+    let attempt = 0;
+    setup({ companies: () => (attempt++ === 0 ? { ...FACETS, missing: ['电话会纪要'] } : { ...FACETS, missing: [] }) });
+    await settle();
+    await userEvent.click(tab('公司'));
+    expect(await screen.findByText('电话会纪要暂时没取到，名单不全。')).toBeTruthy();
+    expect(screen.getByRole('button', { name: /英伟达/ })).toBeTruthy();
+    await userEvent.click(tab('品种 / 主题'));
+    await userEvent.click(tab('公司'));
+    // 重取的时候手上的名单还在，不闪成骨架
+    expect(screen.getByRole('button', { name: /英伟达/ })).toBeTruthy();
+    await settle();
+    expect(screen.queryByText(/没取到/)).toBeNull();
+  });
+
   it('没有原文链接的快讯只是一段文字，不伪装成按钮', async () => {
     setup({
       feed: () =>
