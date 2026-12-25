@@ -433,14 +433,15 @@ test('两个进程同时写同一个库，谁都不会报 database is locked；�
   matrix.close();
 });
 
-test('正文按企业、投行、经济、资管、存档的顺序补，同一类里新的在前，失败过的排最后', (t) => {
+test('正文按企业、投行、经济、资管、存档的顺序补，同一类里新的在前；试过没成的每三篇夹一篇', (t) => {
   const matrix = library(t, []);
   const add = (category, id, time) => matrix.upsertWisburgItem(`report:${category}`, { id, title: id, time: `2026-07-0${time}T00:00:00+08:00` });
   for (const category of ['archive', 'am', 'ec', 'ib', 'company']) add(category, `${category}-旧`, 1);
   add('company', 'company-新', 2);
-  add('company', 'company-坏', 3);
-  matrix.markDetailError('report:company:company-坏', '取不到');
-  const order = matrix.pendingDetails('report', 10).map((d) => d.external_id);
-  assert.deepEqual(order, ['company-新', 'company-旧', 'ib-旧', 'ec-旧', 'am-旧', 'archive-旧', 'company-坏']);
-  assert.deepEqual(matrix.pendingDetails('report', 2).map((d) => d.external_id), order.slice(0, 2));
+  for (const [id, time] of [['坏1', 3], ['坏2', 4], ['坏3', 5]]) {
+    add('company', id, time);
+    matrix.markDetailError(`report:company:${id}`, '取不到');
+  }
+  const order = matrix.pendingDetails('report').map((d) => d.external_id);
+  assert.deepEqual(order, ['company-新', 'company-旧', 'ib-旧', '坏3', 'ec-旧', 'am-旧', 'archive-旧', '坏2', '坏1']);
 });

@@ -1,6 +1,7 @@
 import type { QuotaLedger } from '../core/quota.js';
 import { McpAuthError, McpTransportError } from '../mcp/client.js';
 import {
+  CATEGORY_LABEL,
   CATEGORY_TOOL,
   isAccountLimit,
   isCursorLimit,
@@ -17,6 +18,7 @@ import {
   SyncBusyError,
   type MatrixStats,
   type MatrixSyncState,
+  type PendingDetail,
   type ResearchMatrix,
 } from './store.js';
 
@@ -60,19 +62,26 @@ export interface MatrixSyncResult {
   stats: MatrixStats;
 }
 
-interface Circuit {
-  open: boolean;
-  /** 智堡账户级限流，和普通故障分开说。 */
-  limited: boolean;
+/** 一次同步里各路共用的情况，收尾那句话也从这里来。 */
+interface Progress {
+  /** 不再调用智堡的原因，空着就是还能调。额度和凭证是整个账户的，一处被拒，别处也不用再试。 */
+  halted: string;
+  failed: number;
+  /** 最后一次是怎么失败的。 */
+  lastError: string;
+  /** 哪几路没做完就先放下了，为什么。 */
+  setAside: string[];
 }
 
 type NormalizedOptions = ReturnType<typeof normalizeOptions>;
 
 const DETAIL_SOURCES = ['report-detail', 'article-detail'];
-/** 连着这么多次连不上或等不到回音就先停：问题在线路或凭证上，换一篇再试也没用。 */
+/** 连着这么多次连不上或等不到回音就先停：问题在线路上，换一篇再试也没用。 */
 const OUTAGE_PATIENCE = 3;
-/** 连着这么多篇内容本身取不到也停，多半是接口变了。 */
+/** 一类研报连着这么多篇取不到正文，就先跳过这一类：可能不在套餐里，也可能接口变了。 */
 const FAILURE_PATIENCE = 12;
+/** 已经跳过一类、又一篇都没取到过时，别的类先试这么几篇。 */
+const PROBE_PATIENCE = 3;
 
 interface Tally {
   calls: number;
@@ -140,9 +149,9 @@ export class WisburgMatrixSync {
     const shouldStop = normalized.shouldStop;
     normalized.shouldStop = () => taken || shouldStop();
 
+    const progress: Progress = { halted: '', failed: 0, lastError: '', setAside: [] };
     let listCalls = 0;
     let listedItems = 0;
-    let failed = 0;
     let reportDetailCalls = 0;
     let reportDetails = 0;
     let articleDetailCalls = 0;
@@ -150,19 +159,16 @@ export class WisburgMatrixSync {
 
     try {
       const wants = (source: string) => !normalized.sources?.length || normalized.sources.includes(source);
-      const specs = allSpecs.filter((spec) => wants(spec.source));
-      const listCircuit: Circuit = { open: false, limited: false };
+      // 一页都不让翻，就是只要正文，不算“没翻到底”
+      const specs = normalized.maxPagesPerSource ? allSpecs.filter((spec) => wants(spec.source)) : [];
       const listResults = await parallelMap(specs, normalized.concurrency, (spec) =>
-        this.syncSource(spec, normalized, listCircuit),
+        this.syncSource(spec, normalized, progress),
       );
       for (const result of listResults) {
         listCalls += result.calls;
         listedItems += result.items;
-        failed += result.failed;
       }
 
-      // 列表和详情共用一个账户额度，列表那边已经被限流，就不必再拿详情去试
-      const detailCircuit: Circuit = { open: listCircuit.limited, limited: listCircuit.limited };
       let remainingDetailBudget = normalized.maxTotalDetails;
       const wantsReports = wants('report-detail') && normalized.maxReportDetails > 0;
       const wantsArticles = wants('article-detail') && normalized.maxArticleDetails > 0;
@@ -172,25 +178,23 @@ export class WisburgMatrixSync {
           'get-report-detail',
           Math.min(normalized.maxReportDetails, remainingDetailBudget),
           normalized,
-          detailCircuit,
+          progress,
         );
         reportDetailCalls = report.calls;
         reportDetails = report.completed;
-        failed += report.failed;
         remainingDetailBudget -= report.calls;
       }
 
-      if (!normalized.shouldStop() && !detailCircuit.open && wantsArticles) {
+      if (!normalized.shouldStop() && wantsArticles) {
         const article = await this.syncDetails(
           'article',
           'get-article-detail',
           Math.min(normalized.maxArticleDetails, remainingDetailBudget),
           normalized,
-          detailCircuit,
+          progress,
         );
         articleDetailCalls = article.calls;
         articleDetails = article.completed;
-        failed += article.failed;
       }
 
       const stopped = normalized.shouldStop();
@@ -201,6 +205,7 @@ export class WisburgMatrixSync {
           (wantsArticles ? this.matrix.countPending('article') : 0),
       };
       const unfinished = remaining.lists.length > 0 || remaining.details > 0;
+      const { failed } = progress;
       const summary = {
         runId,
         listCalls,
@@ -215,26 +220,13 @@ export class WisburgMatrixSync {
       };
       this.matrix.finishRun(runId, stopped || failed || unfinished ? 'partial' : 'complete', summary);
       const result: MatrixSyncResult = { ...summary, stats: this.matrix.stats() };
-      const left = [
-        remaining.lists.length ? `${remaining.lists.length} 个来源没翻到底` : '',
-        remaining.details ? `${remaining.details} 篇详情待补` : '',
-      ].filter(Boolean);
-      const resume = left.length ? `，还有 ${left.join('、')}，下次从检查点接着跑` : '';
       normalized.onProgress({
         phase: 'done',
         calls: listCalls + reportDetailCalls + articleDetailCalls,
         items: listedItems,
         completed: reportDetails + articleDetails,
         failed,
-        message: stopped
-          ? '同步已安全停止，可从检查点续跑'
-          : listCircuit.limited || detailCircuit.limited
-            ? `智堡账户被限流，已停止调用${resume}`
-            : listCircuit.open || detailCircuit.open
-              ? `连不上智堡，已停止调用${resume}`
-              : unfinished
-                ? `本次的调用上限已到${resume}`
-                : '同步完成',
+        message: stopped ? '同步已安全停止，可从检查点续跑' : closingWords(progress, remaining),
       });
       return result;
     } catch (error) {
@@ -246,7 +238,7 @@ export class WisburgMatrixSync {
         reportDetails,
         articleDetailCalls,
         articleDetails,
-        failed,
+        failed: progress.failed,
       };
       this.matrix.finishRun(runId, 'failed', result, message);
       throw error;
@@ -316,15 +308,15 @@ export class WisburgMatrixSync {
   private async syncSource(
     spec: SourceSpec,
     options: NormalizedOptions,
-    circuit: Circuit,
-  ): Promise<{ source: string; calls: number; items: number; failed: number; done: boolean }> {
+    progress: Progress,
+  ): Promise<{ source: string; calls: number; items: number; done: boolean }> {
     const startedAt = Date.now();
     const tally: Tally = { calls: 0, pages: 0, items: 0, failed: 0 };
     if (options.forceLists) this.matrix.resetSyncState(spec.source);
     const saved = this.matrix.getSyncState(spec.source);
     // 每页条数变了，页码就对不上原来的位置，从头翻一遍才不会跳过一段
     if (saved.pageSize && saved.pageSize !== options.pageSize) saved.cursor = null;
-    const walk = (state: MatrixSyncState, plan: WalkPlan = {}) => this.walkPages(spec, state, plan, options, circuit, tally);
+    const walk = (state: MatrixSyncState, plan: WalkPlan = {}) => this.walkPages(spec, state, plan, options, progress, tally);
     const recheck = (state: MatrixSyncState) => walk({ ...state, cursor: null, completed: false });
 
     let state: MatrixSyncState;
@@ -341,7 +333,7 @@ export class WisburgMatrixSync {
         state = await walk(state, { headSince: startedAt });
       }
     }
-    return { source: spec.source, calls: tally.calls, items: tally.items, failed: tally.failed, done: state.completed };
+    return { source: spec.source, calls: tally.calls, items: tally.items, done: state.completed };
   }
 
   private async walkPages(
@@ -349,7 +341,7 @@ export class WisburgMatrixSync {
     start: MatrixSyncState,
     { rereadFrom, headSince }: WalkPlan,
     options: NormalizedOptions,
-    circuit: Circuit,
+    progress: Progress,
     tally: Tally,
   ): Promise<MatrixSyncState> {
     let state = start;
@@ -379,12 +371,20 @@ export class WisburgMatrixSync {
       save(headSince ? { ...patch, cursor: at, lastPage, lastError } : { ...patch, completed: true, cursor: null, lastPage: null, caughtUpAt: Date.now() });
     };
 
+    /** 这一页没取成：断点不动，下次从这里接着来。 */
+    const giveUp = (error: unknown) => {
+      tally.failed += 1;
+      this.recordFailure(progress, error);
+      save({ calls: state.calls + 1, lastError: messageOf(error) });
+      report(`失败：${messageOf(error)}`);
+    };
+
     const seenCursors = new Set<string>();
     while (
       !ended &&
       tally.pages < options.maxPagesPerSource &&
       !options.shouldStop() &&
-      !circuit.open &&
+      !progress.halted &&
       this.ledger.canSpend(spec.tool)
     ) {
       if (cursor && seenCursors.has(cursor)) {
@@ -393,27 +393,22 @@ export class WisburgMatrixSync {
       }
       seenCursors.add(cursor);
 
+      const calls = state.calls + 1;
       let page: WisburgPage;
       try {
         page = await spec.fetch(cursor || undefined);
-        tally.calls += 1;
       } catch (error) {
         if (error instanceof LocalBudgetError) break;
-        const message = messageOf(error);
-        const calls = state.calls + 1;
         tally.calls += 1;
         if (isCursorLimit(error)) {
           finish({ calls, lastError: '已达智堡服务端分页上限' });
           report('已达智堡服务端分页上限');
-          break;
+        } else {
+          giveUp(error);
         }
-        if (isAccountLimit(error)) this.trip(circuit, true);
-        else if (error instanceof McpAuthError) this.trip(circuit, false);
-        tally.failed += 1;
-        save({ calls, lastError: message });
-        report(`失败：${message}`);
         break;
       }
+      tally.calls += 1;
 
       let newItems = 0;
       let settled = settledAt > 0;
@@ -426,23 +421,18 @@ export class WisburgMatrixSync {
         }
       } catch (error) {
         // 写库失败（磁盘满、库损坏）是本机的问题，其余来源也不必再花额度
-        circuit.open = true;
+        progress.halted = '写不进数据库';
         throw error;
       }
       tally.items += newItems;
       if (!rereading) tally.pages += 1;
 
       const next = page.next_cursor;
-      const progress = {
-        pages: state.pages + (rereading ? 0 : 1),
-        items: state.items + newItems,
-        calls: state.calls + 1,
-        lastError: null,
-      };
+      const done = { pages: state.pages + (rereading ? 0 : 1), items: state.items + newItems, calls, lastError: null };
       if (!page.has_more || !next || page.items.length === 0 || next === cursor || settled) {
-        finish(progress);
+        finish(done);
       } else {
-        save({ ...progress, cursor: next, lastPage: cursor });
+        save({ ...done, cursor: next, lastPage: cursor });
         cursor = next;
         rereading = false;
       }
@@ -456,24 +446,55 @@ export class WisburgMatrixSync {
     tool: 'get-report-detail' | 'get-article-detail',
     configuredMax: number,
     options: NormalizedOptions,
-    circuit: Circuit,
-  ): Promise<{ calls: number; completed: number; failed: number }> {
-    if (circuit.open) return { calls: 0, completed: 0, failed: 0 };
+    progress: Progress,
+  ): Promise<{ calls: number; completed: number }> {
     const budget = Math.min(configuredMax, this.ledger.spendable(tool));
-    if (budget <= 0) return { calls: 0, completed: 0, failed: 0 };
-    const pending = this.matrix.pendingDetails(kind, budget);
+    if (progress.halted || budget <= 0) return { calls: 0, completed: 0 };
+    const pending = this.matrix.pendingDetails(kind);
+    const total = Math.min(budget, pending.length);
+    const labelOf = (category: string) => (kind === 'article' ? '文章' : CATEGORY_LABEL[category as ReportCategory]);
+    // 同时在取的几路可能一起断，得比并发数多才说明是线路的事
+    const outagePatience = Math.max(OUTAGE_PATIENCE, options.concurrency);
     let cursor = 0;
     let calls = 0;
     let completed = 0;
     let failed = 0;
-    let badDocuments = 0;
     let outages = 0;
-    /** 这一轮还没有一篇成功过，分不清是线路慢还是它们太大，先不记在它们头上。 */
-    const slow: string[] = [];
+    let offline = false;
+    /** 赶上断线或超时的几篇。后面还有别的能取到，才说明问题在它们自己身上，记一次失败。 */
+    const suspects: string[] = [];
+    /** 每一类连着多少篇取不到正文。 */
+    const misses = new Map<string, number>();
+    /** 最新的一串都取不到时，拿这一类最旧的一篇再验一次：新稿可能只是正文还没上架。 */
+    const probes = new Map<string, string>();
+    const skipped = new Set<string>();
+
+    const next = (): PendingDetail | undefined => {
+      while (pending[cursor] && skipped.has(pending[cursor]!.category)) cursor += 1;
+      return pending[cursor++];
+    };
+
+    const missed = ({ doc_key: key, category }: PendingDetail) => {
+      const count = (misses.get(category) ?? 0) + 1;
+      misses.set(category, count);
+      if (probes.get(category) !== key) {
+        if (probes.has(category) || count < (skipped.size && !completed ? PROBE_PATIENCE : FAILURE_PATIENCE)) return;
+        const oldest = pending.findLastIndex((item, i) => i >= cursor && item.category === category && !item.tried);
+        const [probe] = oldest < 0 ? [] : pending.splice(oldest, 1);
+        if (probe) {
+          pending.splice(cursor, 0, probe);
+          probes.set(category, probe.doc_key);
+          return;
+        }
+      }
+      if (skipped.has(category)) return;
+      skipped.add(category);
+      progress.setAside.push(`${labelOf(category)}的正文连着取不到，这次先跳过`);
+    };
 
     const worker = async () => {
-      while (!options.shouldStop() && !circuit.open && this.ledger.canSpend(tool) && calls < budget) {
-        const item = pending[cursor++];
+      while (!options.shouldStop() && !progress.halted && !offline && this.ledger.canSpend(tool) && calls < budget) {
+        const item = next();
         if (!item) return;
         calls += 1;
         const detail = await (
@@ -482,15 +503,18 @@ export class WisburgMatrixSync {
             : this.wisburg.getArticle(item.external_id)
         ).catch((error: unknown) => {
           failed += 1;
-          const limited = isAccountLimit(error);
-          const timeout = error instanceof McpTransportError && error.kind === 'timeout';
-          const outage = isOutage(error);
-          // 限流和断线不代表这篇文档坏了，不占用它的三次机会；超时要看同一轮里别的文档取不取得到
-          this.matrix.markDetailError(item.doc_key, messageOf(error), timeout ? completed > 0 : !limited && !outage);
-          if (timeout && !completed) slow.push(item.doc_key);
-          if (limited) this.trip(circuit, true);
-          else if (error instanceof McpAuthError || (outage && ++outages >= OUTAGE_PATIENCE)) this.trip(circuit, false);
-          else if (!outage && ++badDocuments >= FAILURE_PATIENCE) this.trip(circuit, false);
+          this.recordFailure(progress, error);
+          const documentIsBad = !isAccountLimit(error) && !isOutage(error);
+          this.matrix.markDetailError(item.doc_key, messageOf(error), documentIsBad);
+          if (documentIsBad) {
+            missed(item);
+          } else if (!progress.halted) {
+            suspects.push(item.doc_key);
+            // 别的取得到，只有以前就没成过的又没成，说明不了线路断了
+            if ((!item.tried || !completed) && ++outages >= outagePatience) offline = true;
+            // 验的那一篇赶上断线，等于没验，再换一篇
+            if (probes.get(item.category) === item.doc_key) probes.delete(item.category);
+          }
           return null;
         });
         if (detail) {
@@ -498,43 +522,61 @@ export class WisburgMatrixSync {
             this.matrix.upsertDetail(item.doc_key, detail);
           } catch (error) {
             // 写库失败（磁盘满、库损坏）是本机的问题，继续下载只会白花额度
-            circuit.open = true;
+            progress.halted = '写不进数据库';
             throw error;
           }
           completed += 1;
-          badDocuments = 0;
           outages = 0;
-          for (const key of slow.splice(0)) this.matrix.countDetailAttempt(key);
+          misses.delete(item.category);
+          probes.delete(item.category);
+          for (const key of suspects.splice(0)) this.matrix.countDetailAttempt(key);
         }
-        if ((completed + failed) % 20 === 0 || completed + failed === pending.length) {
+        if ((completed + failed) % 20 === 0 || completed + failed === total) {
           options.onProgress({
             phase: kind === 'report' ? 'report-detail' : 'article-detail',
             source: kind,
             calls,
-            items: pending.length,
+            items: total,
             completed,
             failed,
-            message: `${kind} 详情 ${completed + failed}/${pending.length}，成功 ${completed}`,
+            message: `${kind} 详情 ${completed + failed}/${total}，成功 ${completed}`,
           });
         }
       }
     };
 
     await Promise.all(Array.from({ length: Math.min(options.concurrency, pending.length) }, () => worker()));
-    return { calls, completed, failed };
+    if (offline) progress.setAside.push(`取${kind === 'article' ? '文章' : '研报'}正文时连不上智堡，先停了`);
+    // 正常取完的话，剩下这几篇也是别人都行、唯独它们不行
+    else if (completed && !progress.halted) for (const key of suspects) this.matrix.countDetailAttempt(key);
+    return { calls, completed };
   }
 
-  /** 停止本次同步。实测列表与详情入口共享账户级硬限流，任一命中就整组停止。 */
-  private trip(circuit: Circuit, limited: boolean): void {
-    circuit.open = true;
-    if (!limited) return;
-    circuit.limited = true;
-    this.blockAllWisburgTools();
+  /** 记下一次失败。实测列表与详情入口共享账户级硬限流，凭证也是同一个，碰到这两样就全部停下。 */
+  private recordFailure(progress: Progress, error: unknown): void {
+    progress.failed += 1;
+    progress.lastError = messageOf(error);
+    if (isAccountLimit(error)) {
+      progress.halted ||= '智堡账户被限流';
+      for (const tool of WISBURG_TOOLS) this.ledger.markExhausted(tool);
+    } else if (error instanceof McpAuthError) {
+      progress.halted ||= '智堡不认这个访问凭证';
+    }
   }
+}
 
-  private blockAllWisburgTools(): void {
-    for (const wisburgTool of WISBURG_TOOLS) this.ledger.markExhausted(wisburgTool);
-  }
+/** 收尾的那句话：为什么停在这里、还差多少、最后一次是怎么失败的。 */
+function closingWords({ halted, failed, lastError, setAside }: Progress, remaining: MatrixSyncResult['remaining']): string {
+  const left = [
+    remaining.lists.length ? `${remaining.lists.length} 个来源没翻到底` : '',
+    remaining.details ? `${remaining.details} 篇详情待补` : '',
+  ].filter(Boolean);
+  const failures = failed ? `有 ${failed} 次没取到` : '';
+  const why = halted
+    ? `${halted}，已停止调用`
+    : setAside.join('；') || (left.length ? failures || '本次的调用上限已到' : ['同步完成', failures].filter(Boolean).join('，'));
+  const resume = left.length ? `，还有 ${left.join('、')}，下次从检查点接着跑` : '';
+  return why + resume + (failed ? `。最后一次失败：${lastError}` : '');
 }
 
 /** 连不上、网关报错、凭证失效：问题不在这篇文档。 */

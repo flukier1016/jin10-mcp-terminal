@@ -79,11 +79,13 @@ export interface MatrixStats {
   lastRun: MatrixRun | null;
 }
 
-interface PendingDetail {
+/** 等着取正文的一篇。 */
+export interface PendingDetail {
   doc_key: string;
-  kind: 'report' | 'article';
   category: string;
   external_id: string;
+  /** 1 表示试过没成，可能是它自己取不动，也可能只是赶上断线。 */
+  tried: 0 | 1;
 }
 
 interface DocumentRow {
@@ -321,15 +323,18 @@ export class ResearchMatrix {
       .run(Date.now(), docKey);
   }
 
-  /** 失败过的排到最后，免得几篇取不动的一直挡在前面。 */
-  pendingDetails(kind: 'report' | 'article', limit: number): PendingDetail[] {
-    return this.db
+  /**
+   * 等着取正文的，按先后排好：重要的分类在前，新的在前，每三篇没试过的夹一篇试过没成的。
+   *
+   * 试过没成的不能一直挡在前面，但也不能一律排到最后：积压要取好多天，只是赶上一次断线的新稿等不起。
+   */
+  pendingDetails(kind: 'report' | 'article'): PendingDetail[] {
+    const rows = this.db
       .prepare(
-        `SELECT doc_key, kind, category, external_id
+        `SELECT doc_key, category, external_id, detail_status = 'error' AS tried
          FROM matrix_documents
          WHERE kind = ? AND ${DETAIL_DUE}
          ORDER BY
-           detail_status = 'error',
            CASE category
              WHEN 'company' THEN 0
              WHEN 'ib' THEN 1
@@ -339,10 +344,14 @@ export class ResearchMatrix {
              ELSE 5
            END,
            published_at DESC,
-           rowid DESC
-         LIMIT ?`,
+           rowid DESC`,
       )
-      .all(kind, Date.now() - DETAIL_REST_MS, Math.max(1, Math.trunc(limit))) as PendingDetail[];
+      .all(kind, Date.now() - DETAIL_REST_MS) as PendingDetail[];
+    const fresh = rows.filter((row) => !row.tried);
+    const tried = rows.filter((row) => row.tried);
+    const queue: PendingDetail[] = [];
+    for (let i = 0; queue.length < rows.length; i++) queue.push(...fresh.slice(i * 3, i * 3 + 3), ...tried.slice(i, i + 1));
+    return queue;
   }
 
   /** 还有多少篇详情没取到（试过三次仍失败、还没到重试时间的不算）。 */

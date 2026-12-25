@@ -254,6 +254,21 @@ test('发布、撤稿、坏页、断线、翻页上限随机搅在一起跑半�
   }
 });
 
+test('收尾的话说清楚为什么停：取不到、凭证不对、上限到了各说各的；只要正文时不提列表没翻完', async (t) => {
+  const last = async (wisburg, options) => {
+    const { run, messages } = setup(t, wisburg);
+    await run(options);
+    return messages.at(-1);
+  };
+  const failing = (error) => ({ listReports: async () => { throw error; } });
+  const sources = ['report:ib', 'report:company'];
+  assert.match(await last(failing(new McpToolError('list', '服务暂时不可用')), { sources }), /^有 2 次没取到，还有 2 个来源没翻到底.*服务暂时不可用$/);
+  assert.match(await last(failing(new McpAuthError(401)), { sources }), /^智堡不认这个访问凭证，已停止调用，还有 2 个来源.*HTTP 401/);
+  assert.match(await last(archive(9), { maxPagesPerSource: 1 }), /^本次的调用上限已到，还有 1 个来源没翻到底，下次从检查点接着跑$/);
+  assert.equal(await last(archive(9), { maxPagesPerSource: 0 }), '同步完成');
+  assert.equal(await last(archive(3)), '同步完成');
+});
+
 test('--reset-lists 从头重翻全部历史，补得回上游后来插到旧位置的内容', async (t) => {
   const wisburg = archive(20);
   const { matrix, run } = setup(t, wisburg);
@@ -496,6 +511,98 @@ test('试过三次的先放一周再试，之后每周一次；套餐升级、�
   ready = true;
   await days(8);
   assert.deepEqual([tries(), matrix.stats().complete], [6, 2]);
+});
+
+test('整类研报都取不到正文（比如不在套餐里）：只跳过这一类，别的研报和文章照取，话也说对', async (t) => {
+  const asked = [];
+  const wisburg = {
+    ...archive(0),
+    getReport: async (id, category) => {
+      asked.push(category);
+      if (category === 'company') throw new McpToolError('get-report-detail', '您的会员等级不支持查看该内容');
+      return detail(id);
+    },
+    getArticle: async (id) => detail(id),
+  };
+  const { matrix, run, messages } = setup(t, wisburg);
+  const add = (source, count) => { for (let id = 1; id <= count; id++) matrix.upsertWisburgItem(source, { id: String(id), title: `第${id}篇`, time: '' }); };
+  add('report:company', 60);
+  add('report:ib', 20);
+  add('report:am', 5);
+  add('article', 8);
+  const details = () => run({ sources: ['report-detail', 'article-detail'], maxReportDetails: 60, maxArticleDetails: 60 });
+  const first = await details();
+  assert.deepEqual([first.reportDetails, first.articleDetails, first.remaining.details], [25, 8, 60]);
+  const wasted = () => asked.filter((category) => category === 'company').length;
+  assert.ok(wasted() <= 13, `在取不到的那一类上花了 ${wasted()} 次`);
+  assert.match(messages.at(-1), /^企业研究的正文连着取不到，这次先跳过，还有 60 篇详情待补.*您的会员等级不支持查看该内容$/);
+
+  // 前一类整类取不到时，后面几类各试几篇就知道了
+  asked.length = 0;
+  wisburg.getReport = async (_id, category) => { asked.push(category); throw new McpToolError('get-report-detail', '内部错误'); };
+  add('report:ec', 40);
+  add('report:archive', 40);
+  await details();
+  assert.ok(asked.length <= 13 + 4 + 4, `整个接口坏了还试了 ${asked.length} 次`);
+});
+
+test('新稿当天都还没有正文：拿更早的一篇验过没问题，就接着往下取，不当成整类都坏了', async (t) => {
+  let today = 0;
+  const wisburg = { ...archive(0), getReport: async (id) => { if (Number(id) > today * 100) throw new McpToolError('get-report-detail', '正文整理中'); return detail(id); } };
+  const { matrix, run } = setup(t, wisburg);
+  const add = (day, n) => matrix.upsertWisburgItem('report:company', { id: String(day * 100 + n), title: `第${day}天${n}`, time: new Date(Date.parse('2026-06-01') + day * 86_400_000).toISOString() });
+  for (let n = 1; n <= 30; n++) add(0, n - 1);
+  for (today = 1; today <= 4; today++) {
+    for (let n = 1; n <= 20; n++) add(today, n);
+    await run({ sources: ['report-detail'], maxReportDetails: 60 });
+  }
+  assert.equal(matrix.countPending('report'), 20, '只剩最后一天的新稿');
+});
+
+test('取正文时断线：恢复后先补的还是最新那几篇，不用等整个积压取完', async (t) => {
+  let down = true;
+  const asked = [];
+  const { details } = withDocuments(t, 60, async (id) => { asked.push(id); if (down) throw offline(); return detail(id); });
+  await details({ concurrency: 4 });
+  const cut = [...new Set(asked)];
+  assert.ok(cut.length >= 3 && cut.length <= 7, `断线时试了 ${cut.length} 篇`);
+  down = false;
+  asked.length = 0;
+  await details({ maxReportDetails: 28 });
+  assert.deepEqual(cut.filter((id) => !asked.includes(id)), []);
+});
+
+test('有几篇每次都让上游报错：不当成断线，挡不住别人；试过三次先放下', async (t) => {
+  const bad = ['1', '2', '3', '4', '5'];
+  const tries = [];
+  const wisburg = {
+    ...archive(40),
+    getReport: async (id) => {
+      if (!bad.includes(id)) return detail(id);
+      tries.push(id);
+      throw new McpTransportError('http', '上游返回 HTTP 502', { status: 502 });
+    },
+  };
+  const { run, matrix } = setup(t, wisburg);
+  for (let day = 0; day < 8; day++) {
+    await run({ sources: ['report:ib', 'report-detail'], maxReportDetails: 20 });
+    if (day === 3) assert.ok(matrix.stats().complete >= 35, `第四天只取到 ${matrix.stats().complete} 篇`);
+    wisburg.publish(1);
+  }
+  assert.deepEqual([matrix.stats().complete, matrix.countPending('report')], [42, 0]);
+  // 头一天三篇排在最前面、一篇都没取到，那次算断线，不记在它们头上
+  assert.deepEqual(bad.map((id) => tries.filter((tried) => tried === id).length), [4, 4, 4, 3, 3]);
+});
+
+test('研报那边取不动，不连累文章；总上限也管得住研报自己', async (t) => {
+  const { matrix, run } = setup(t, { ...archive(0), getReport: async () => { throw offline(); }, getArticle: async (id) => detail(id) });
+  for (let id = 1; id <= 9; id++) for (const source of ['report:ib', 'article']) matrix.upsertWisburgItem(source, { id: String(id), title: `第${id}篇`, time: '' });
+  const options = { sources: ['report-detail', 'article-detail'], maxReportDetails: 9, maxArticleDetails: 9 };
+  assert.equal((await run(options)).articleDetails, 9);
+
+  const capped = setup(t, { ...archive(9), getReport: async (id) => detail(id) });
+  const result = await capped.run({ sources: ['report:ib', 'report-detail'], maxTotalDetails: 4, maxReportDetails: 9 });
+  assert.equal(result.reportDetailCalls, 4);
 });
 
 test('没点名要详情就不去取', async (t) => {
