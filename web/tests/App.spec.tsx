@@ -28,6 +28,8 @@ interface Routes {
   universe?: () => unknown;
   kline?: (code: string) => unknown;
   article?: () => unknown;
+  /** 快讯和资讯往下翻的那几页。 */
+  paged?: (path: string) => unknown;
 }
 
 const series = (code: string, ...closes: string[]): KlineSeries => ({ code, name: code, klines: bars(...closes) });
@@ -42,6 +44,7 @@ const open = async (routes: Routes = {}) => {
       return routes.kline ? routes.kline(code) : series(code, '1', '2');
     }
     if (path.startsWith('/news/') && routes.article) return routes.article();
+    if ((path === '/flash' || path === '/news') && routes.paged) return routes.paged(path);
     if (path === '/topics') return { groups: {}, topics: [], wisburg: false };
     if (path.startsWith('/topic/')) return { key: 'gold', keyword: '', label: '黄金', items: [], counts: {}, quote: null };
     return apiError(404, `没有这个接口 ${path}`, 'not_found');
@@ -281,6 +284,22 @@ describe('实时连接', () => {
     expect(screen.getByText(/数据源没有接受当前凭证/)).toBeTruthy();
     stream().emit('status', { mcp: 'up' });
     expect(screen.queryByText(/数据源/)).toBeNull();
+  });
+
+  it('上游断过一阵、接不上之前的内容时，快讯和资讯都整个换掉，翻出来的旧页也清掉', async () => {
+    const older: Record<string, unknown> = { '/flash': [flash('更早的快讯')], '/news': [news('0', '更早的文章')] };
+    await open({ paged: (path) => ({ items: older[path], next_cursor: 'c2', has_more: true }) });
+    await click(screen.getByRole('button', { name: '深度资讯' }));
+    stream().emit('flash', { items: [flash('断档前的快讯')] });
+    stream().emit('news', { items: [news('1', '断档前的文章')] });
+    await click(screen.getByRole('button', { name: '加载更早快讯' }));
+    await click(screen.getByRole('button', { name: '加载更多' }));
+    const shown = () => [...document.querySelectorAll('.flash-text, .news-title')].map((el) => el.textContent);
+    expect(shown()).toEqual(['断档前的文章', '更早的文章', '断档前的快讯', '更早的快讯']);
+
+    stream().emit('flash', { items: [flash('断档后的快讯')], gap: true });
+    stream().emit('news', { items: [news('9', '断档后的文章')], gap: true });
+    expect(shown()).toEqual(['断档后的文章', '断档后的快讯']);
   });
 
   it('页面自己断线时只说连接的事', async () => {

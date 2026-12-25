@@ -237,13 +237,13 @@ export default function App() {
                   {tab === 'calendar' ? (
                     <CalendarPanel events={stream.calendar} now={now} />
                   ) : (
-                    <NewsPanel live={stream.news} onOpen={setArticleId} />
+                    <NewsPanel live={stream.news} gaps={stream.gaps.news} onOpen={setArticleId} />
                   )}
                 </section>
               </div>
 
               <div className="col">
-                <FlashFeed live={stream.flashes} fresh={stream.freshFlash} now={now} />
+                <FlashFeed live={stream.flashes} fresh={stream.freshFlash} gaps={stream.gaps.flash} now={now} />
               </div>
             </div>
           )}

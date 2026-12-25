@@ -185,6 +185,26 @@ describe('快讯翻页', () => {
   });
 });
 
+describe('断档以后', () => {
+  it('翻出来的旧页和游标都清掉，还在路上的那一页也作废，重新从新列表的最后一条往下翻', async () => {
+    const late = deferred();
+    const replies = [page([flash('翻出来的旧闻')], { next_cursor: 'c2' }), late.promise, page([])];
+    const calls = stubApi(() => replies.shift());
+    const view = show([flash('断档前')]);
+    await userEvent.click(moreButton()!);
+    await screen.findByText('翻出来的旧闻');
+    await userEvent.click(moreButton()!);
+
+    const live = [flash('断档后', { time: '2026-07-23 11:30:00' })];
+    view.rerender(<FlashFeed live={live} fresh={new Set()} now={NOW} gaps={1} />);
+    await settle(() => late.resolve(page([flash('迟到的一页')])));
+    expect(contents()).toEqual(['断档后']);
+
+    await userEvent.click(moreButton()!);
+    expect(calls.at(-1)!.searchParams.get('cursor')).toBe(String(Date.UTC(2026, 6, 23, 3, 30)));
+  });
+});
+
 describe('快讯条目', () => {
   it('时间按北京时间显示，写坏的时间只留占位符', () => {
     show([

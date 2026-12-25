@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { flashKey, nextCursor, splitMatches, timeCursor, uniqueBy } from '../src/lib/feed';
+import { flashKey, joinFeed, nextCursor, splitMatches, timeCursor, uniqueBy } from '../src/lib/feed';
 import { flash } from './support';
 
 const at = (time: string) => ({ time });
@@ -21,6 +21,23 @@ describe('快讯的身份', () => {
   it('去重时保留先出现的那条，顺序不变', () => {
     const items = [{ id: 'b', n: 1 }, { id: 'a', n: 2 }, { id: 'b', n: 3 }];
     expect(uniqueBy(items, (i) => i.id).map((i) => i.n)).toEqual([1, 2]);
+  });
+});
+
+describe('接上新推来的一批', () => {
+  const join = (held: string, batch: string, mayMiss: boolean) => {
+    const { items, broken } = joinFeed([...held], [...batch], (x) => x, mayMiss);
+    return [items.join(''), broken];
+  };
+
+  it.each([
+    ['平常的增量接在前面', 'BA', 'C', false, 'CBA', false],
+    ['可能断档，但有重叠，照常合并', 'BA', 'DCB', true, 'DCBA', false],
+    ['可能断档，一条都不重叠，整个换掉', 'BA', 'ZY', true, 'ZY', true],
+    ['手上本来就空，谈不上断档', '', 'BA', true, 'BA', false],
+    ['推来空的一批，手上的不能丢', 'BA', '', true, 'BA', false],
+  ])('%s', (_name, held, batch, mayMiss, items, broken) => {
+    expect(join(held, batch, mayMiss)).toEqual([items, broken]);
   });
 });
 

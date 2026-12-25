@@ -12,13 +12,15 @@ interface Props {
   live: FlashItem[];
   fresh: Set<string>;
   now: number;
+  /** 断过几次档。变了就是换了一条列表，翻出来的旧页和游标都作废。 */
+  gaps?: number;
 }
 
 /** 高亮命中的关键词，让搜索结果一眼能看出为什么被匹配。 */
 const highlight = (text: string, kw: string) =>
   splitMatches(text, kw).map((part, i) => (i % 2 ? <mark key={i}>{part}</mark> : part));
 
-export function FlashFeed({ live, fresh, now }: Props) {
+export function FlashFeed({ live, fresh, now, gaps = 0 }: Props) {
   const [kw, setKw] = useState('');
   const [query, setQuery] = useState('');
   const bodyRef = useRef<HTMLDivElement>(null);
@@ -31,7 +33,7 @@ export function FlashFeed({ live, fresh, now }: Props) {
   );
   // 首屏由实时推送给出，这里只管更早的部分
   const older = usePages<FlashItem>(
-    'live',
+    `live${gaps}`,
     async (cursor, signal) => {
       const page = await api.flash(cursor, signal);
       return { items: page.items ?? [], next: nextCursor(page, cursor) };

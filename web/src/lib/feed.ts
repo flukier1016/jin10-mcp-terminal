@@ -14,6 +14,19 @@ export function uniqueBy<T>(items: T[], keyOf: (item: T) => string): T[] {
   return [...byKey.values()];
 }
 
+/**
+ * 把推来的一批接到手上的列表前面。
+ *
+ * mayMiss 表示这一批和手上的可能接不上：服务端说上游断过，或者是刚连上时的回填。真的一条都不重叠，
+ * 就是中间漏了一段，整个换掉；拼在一起看上去会像什么都没漏。只要有重叠就照常合并。
+ */
+export function joinFeed<T>(held: T[], batch: T[], keyOf: (item: T) => string, mayMiss: boolean) {
+  const seen = new Set(held.map(keyOf));
+  const fresh = batch.filter((item) => !seen.has(keyOf(item)));
+  const broken = mayMiss && held.length > 0 && fresh.length > 0 && fresh.length === batch.length;
+  return { items: broken ? fresh : [...fresh, ...held], fresh, broken };
+}
+
 /** 拿最后一条的时间（毫秒）当翻页游标。时间认不出来就往前找，都认不出来就不带，不能把 NaN 发出去。 */
 export function timeCursor(items: Array<{ time: string }>): string | undefined {
   const last = items.map((item) => parseTime(item.time)).filter(Number.isFinite).at(-1);

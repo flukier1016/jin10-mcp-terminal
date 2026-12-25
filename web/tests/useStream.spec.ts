@@ -55,6 +55,32 @@ describe('订阅数据', () => {
     expect(result.current.news.map((n) => n.id)).toEqual(['2', '1']);
   });
 
+  it('服务端说断过档，且和手上的一条都不重叠：整个换掉，不把旧的接在后面，也不整批标成新的', () => {
+    const { result } = start();
+    current().emit('flash', { items: [flash('旧一'), flash('旧二')] });
+    current().emit('flash', { items: [flash('突发')] });
+    current().emit('news', { items: [news('1', '早盘')] });
+
+    current().emit('flash', { items: [flash('三小时后甲'), flash('三小时后乙')], gap: true });
+    current().emit('news', { items: [news('9', '夜盘')], gap: true });
+    expect(result.current.flashes.map((f) => f.content)).toEqual(['三小时后甲', '三小时后乙']);
+    expect(result.current.freshFlash.size).toBe(0);
+    expect(result.current.news.map((n) => n.id)).toEqual(['9']);
+    expect(result.current.gaps).toEqual({ flash: 1, news: 1 });
+  });
+
+  it('带了 gap 但和手上的有重叠（比如服务端刚重启），照常合并', () => {
+    const { result } = start();
+    current().emit('flash', { items: [flash('旧一'), flash('旧二')] });
+    current().emit('news', { items: [news('1', '早盘')] });
+    current().emit('flash', { items: [flash('突发'), flash('旧一')], gap: true });
+    current().emit('news', { items: [news('2', '午盘'), news('1', '早盘')], gap: true });
+    expect(result.current.flashes.map((f) => f.content)).toEqual(['突发', '旧一', '旧二']);
+    expect([...result.current.freshFlash]).toEqual([flash('突发').url]);
+    expect(result.current.news.map((n) => n.id)).toEqual(['2', '1']);
+    expect(result.current.gaps).toEqual({ flash: 0, news: 0 });
+  });
+
   it('报价带出相对上一笔的方向，每次推送都有新的序号', () => {
     const { result } = start();
     const seen: Array<[string, number]> = [];
@@ -175,6 +201,37 @@ describe('断线重连', () => {
     expect(connections()).toBe(2);
     current().open();
     expect(result.current.conn).toBe<ConnState>('live');
+  });
+
+  it('重连后的第一批接不上手上的，整个换掉；之后的增量照常接在前面', async () => {
+    const { result } = start();
+    current().emit('flash', { items: [flash('睡前')] });
+    current().emit('news', { items: [news('1', '早盘')] });
+    current().fail();
+    await advance(1_000);
+    expect(connections()).toBe(2);
+
+    current().emit('flash', { items: [flash('醒来甲'), flash('醒来乙')] });
+    current().emit('news', { items: [news('9', '夜盘')] });
+    expect(result.current.flashes.map((f) => f.content)).toEqual(['醒来甲', '醒来乙']);
+    expect(result.current.freshFlash.size).toBe(0);
+    expect(result.current.news.map((n) => n.id)).toEqual(['9']);
+
+    current().emit('flash', { items: [flash('突发')] });
+    current().emit('news', { items: [news('10', '快评')] });
+    expect(result.current.flashes.map((f) => f.content)).toEqual(['突发', '醒来甲', '醒来乙']);
+    expect(result.current.news.map((n) => n.id)).toEqual(['10', '9']);
+    expect(result.current.gaps).toEqual({ flash: 1, news: 1 });
+  });
+
+  it('重连后的第一批和手上的有重叠，照常合并', async () => {
+    const { result } = start();
+    current().emit('flash', { items: [flash('甲')] });
+    current().fail();
+    await advance(1_000);
+    current().emit('flash', { items: [flash('乙'), flash('甲')] });
+    expect(result.current.flashes.map((f) => f.content)).toEqual(['乙', '甲']);
+    expect(result.current.gaps.flash).toBe(0);
   });
 
   it('心跳正常时不会误判断线', async () => {

@@ -9,7 +9,7 @@ import type {
   QuotaSnapshot,
 } from '../types';
 import type { Coverage } from './api';
-import { flashKey } from './feed';
+import { flashKey, joinFeed } from './feed';
 import { newestKline, type KlineSnapshot } from './kline';
 import { apiUrl } from './runtime';
 
@@ -37,6 +37,8 @@ export interface StreamState {
   flashes: FlashItem[];
   freshFlash: Set<string>;
   news: NewsItem[];
+  /** 快讯、资讯各断过几次档。断一次就是另一条列表，之前往下翻出来的旧页不能再接在后面。 */
+  gaps: { flash: number; news: number };
   calendar: CalendarEvent[];
   quota: QuotaState | null;
   codes: QuoteCode[];
@@ -68,6 +70,7 @@ export function useStream(codes: string[], focus: string | null): StreamState {
     flashes: [],
     freshFlash: new Set(),
     news: [],
+    gaps: { flash: 0, news: 0 },
     calendar: [],
     quota: null,
     codes: [],
@@ -150,22 +153,25 @@ export function useStream(codes: string[], focus: string | null): StreamState {
         kline: newestKline(code, [{ code, bars: bars ?? [], at }, s.kline]),
       }));
 
-      on<{ items: FlashItem[] }>('flash', (d, s) => {
-        const seen = new Set(s.flashes.map(flashKey));
-        const fresh = (d.items ?? []).filter((i) => !seen.has(flashKey(i)));
+      // 每次连上后的第一批是回填。电脑睡久了再醒，它可能和手上的接不上，和服务端明说断档（gap）同样处理
+      const backfill = { flash: true, news: true };
+
+      on<{ items: FlashItem[]; gap?: boolean }>('flash', (d, s) => {
+        const { items, fresh, broken } = joinFeed(s.flashes, d.items ?? [], flashKey, backfill.flash || !!d.gap);
+        backfill.flash = false;
         if (!fresh.length) return {};
+        const flashes = items.slice(0, 400);
+        if (broken) return { flashes, freshFlash: new Set(), gaps: { ...s.gaps, flash: s.gaps.flash + 1 } };
         // 首屏回填的一整批不该全部高亮，只有增量推送才标记为“新”
-        const isBackfill = s.flashes.length === 0;
-        return {
-          flashes: [...fresh, ...s.flashes].slice(0, 400),
-          freshFlash: isBackfill ? s.freshFlash : new Set([...fresh.map(flashKey), ...s.freshFlash].slice(0, 60)),
-        };
+        if (!s.flashes.length) return { flashes };
+        return { flashes, freshFlash: new Set([...fresh.map(flashKey), ...s.freshFlash].slice(0, 60)) };
       });
 
-      on<{ items: NewsItem[] }>('news', (d, s) => {
-        const seen = new Set(s.news.map((n) => n.id));
-        const fresh = (d.items ?? []).filter((n) => !seen.has(n.id));
-        return fresh.length ? { news: [...fresh, ...s.news].slice(0, 200) } : {};
+      on<{ items: NewsItem[]; gap?: boolean }>('news', (d, s) => {
+        const { items, fresh, broken } = joinFeed(s.news, d.items ?? [], (n) => n.id, backfill.news || !!d.gap);
+        backfill.news = false;
+        if (!fresh.length) return {};
+        return { news: items.slice(0, 200), gaps: broken ? { ...s.gaps, news: s.gaps.news + 1 } : s.gaps };
       });
 
       on<{ events: CalendarEvent[] }>('calendar', (d) => ({ calendar: d.events ?? [] }));

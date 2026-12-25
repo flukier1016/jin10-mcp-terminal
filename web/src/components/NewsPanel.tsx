@@ -8,9 +8,11 @@ import { usePages } from '../lib/usePages';
 interface Props {
   live: NewsItem[];
   onOpen: (id: string) => void;
+  /** 断过几次档。变了就是换了一条列表，翻出来的旧页和游标都作废。 */
+  gaps?: number;
 }
 
-export function NewsPanel({ live, onOpen }: Props) {
+export function NewsPanel({ live, onOpen, gaps = 0 }: Props) {
   const [kw, setKw] = useState('');
   const [query, setQuery] = useState('');
 
@@ -26,7 +28,7 @@ export function NewsPanel({ live, onOpen }: Props) {
   );
   // 首屏由实时推送给出，这里只管更早的部分
   const older = usePages<NewsItem>(
-    'live',
+    `live${gaps}`,
     async (cursor, signal) => {
       const page = await api.news(cursor, signal);
       return { items: page.items ?? [], next: nextCursor(page, cursor) };
