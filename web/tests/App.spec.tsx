@@ -1,5 +1,7 @@
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import App from '../src/App';
 import type { KlineSeries } from '../src/types';
 import { charts } from './fakeCharts';
@@ -113,6 +115,29 @@ describe('记住的设置', () => {
     expect(screen.getByText('自选行情')).toBeTruthy();
     await click(screen.getByRole('button', { name: '切换到日间模式' }));
     expect(document.documentElement.dataset.theme).toBe('light');
+  });
+
+  it('切换日夜后，整页的底色和手机地址栏的颜色一起换', async () => {
+    const page = new DOMParser().parseFromString(readFileSync(join(import.meta.dirname, '../index.html'), 'utf8'), 'text/html');
+    const head = [...page.querySelectorAll('meta[name="theme-color"], style')];
+    document.head.append(...head);
+    onTestFinished(() => {
+      head.forEach((el) => el.remove());
+      document.documentElement.removeAttribute('style');
+    });
+    // 挂载之前那段脚本也照跑一遍
+    new Function(page.querySelector('body script:not([src])')!.textContent!)();
+    await open();
+
+    const colors = () => [
+      getComputedStyle(document.documentElement).backgroundColor,
+      document.querySelector<HTMLMetaElement>('meta[name="theme-color"]')!.content,
+    ];
+    expect(colors()).toEqual(['rgb(5, 7, 12)', '#05070c']);
+    await click(screen.getByRole('button', { name: '切换到日间模式' }));
+    expect(colors()).toEqual(['rgb(238, 241, 246)', '#eef1f6']);
+    await click(screen.getByRole('button', { name: '切换到夜间模式' }));
+    expect(colors()).toEqual(['rgb(5, 7, 12)', '#05070c']);
   });
 
   it('自选、页面、主题和配色下次打开都还在；写坏的配色值当没存过', async () => {
