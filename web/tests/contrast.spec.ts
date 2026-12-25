@@ -33,6 +33,7 @@ const TEXT: [ink: string, ...layers: string[]][] = [
   ['.tag.bull color', PANEL, '.tag.bull background'],
   ['.tag.bear color', PANEL, '.tag.bear background'],
   ['.err color', PANEL, '.err background'],
+  ['.export-item em.failed color', 'var(--panel-solid)', '.export-item:hover background'],
   ['.article a color', PANEL],
   ['var(--body-fg)', PANEL, '.article code background'],
   ['.stars color', PANEL],

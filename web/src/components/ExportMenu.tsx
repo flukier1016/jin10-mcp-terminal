@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { ApiError, report } from '../lib/api';
 import { apiUrl } from '../lib/runtime';
 
 interface Props {
@@ -27,6 +28,19 @@ const OPTIONS = [
   },
 ] as const;
 
+type Format = (typeof OPTIONS)[number]['key'];
+
+function save(blob: Blob, name: string) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.append(a);
+  a.click();
+  a.remove();
+  // 有的浏览器过一会儿才开始读，不能马上收回
+  setTimeout(() => URL.revokeObjectURL(a.href), 60_000);
+}
+
 /**
  * 一键导出市场日报。
  *
@@ -36,6 +50,9 @@ const OPTIONS = [
 export function ExportMenu({ wisburgOn }: Props) {
   const [open, setOpen] = useState(false);
   const [research, setResearch] = useState(wisburgOn);
+  /** 正在导出的那一种；带着 error 就是没导出来。 */
+  const [job, setJob] = useState<{ format: Format; error?: string } | null>(null);
+  const busy = job !== null && !job.error;
   const boxRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuRef = useRef<HTMLDivElement>(null);
@@ -58,6 +75,8 @@ export function ExportMenu({ wisburgOn }: Props) {
     return () => {
       document.removeEventListener('mousedown', onDown);
       window.removeEventListener('keydown', onKey);
+      // 原因看过了，收起菜单就算过去
+      setJob((current) => (current?.error ? null : current));
     };
   }, [open]);
 
@@ -71,23 +90,37 @@ export function ExportMenu({ wisburgOn }: Props) {
     all.at(to % all.length)?.focus();
   };
 
-  const go = (format: string) => {
+  const close = () => {
+    // 等文件的时候人已经去了别处，就不把焦点抢回来
+    if (menuRef.current?.contains(document.activeElement)) triggerRef.current?.focus();
+    setOpen(false);
+  };
+
+  const go = async (format: Format) => {
+    if (busy) return;
     const q = new URLSearchParams({ format });
     if (research && wisburgOn) q.set('research', '1');
-    // HTML 走新标签（里面自带打印按钮），其余走下载
+    // HTML 走新标签，里面自带打印按钮
     if (format === 'html') {
       window.open(apiUrl(`/report?${q}`), '_blank', 'noopener');
-    } else {
-      q.set('download', '1');
-      const a = document.createElement('a');
-      a.href = apiUrl(`/report?${q}`);
-      a.rel = 'noopener';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
+      return close();
     }
-    setOpen(false);
-    triggerRef.current?.focus();
+    // 其余先取回来再存。直接跳过去下载，没取到时整个终端页会被换成一行报错
+    q.set('download', '1');
+    setJob({ format });
+    try {
+      const { blob, name } = await report(q);
+      save(blob, name ?? `市场日报.${format}`);
+      setJob(null);
+      close();
+    } catch (e) {
+      setJob({ format, error: e instanceof ApiError ? e.message : '网络不通' });
+    }
+  };
+
+  const hintOf = ({ key, hint }: (typeof OPTIONS)[number]) => {
+    if (job?.format !== key) return hint;
+    return job.error ? `没导出来：${job.error}（再点一次重试）` : '正在导出…';
   };
 
   return (
@@ -111,8 +144,13 @@ export function ExportMenu({ wisburgOn }: Props) {
         aria-expanded={open}
         aria-haspopup="menu"
       >
-        ⤓ 导出报告
+        ⤓ {busy ? '导出中…' : job && !open ? '导出失败' : '导出报告'}
       </button>
+      {job?.error && (
+        <span className="sr-only" role="alert">
+          没导出来：{job.error}
+        </span>
+      )}
 
       {open && (
         <div className="export-menu" role="menu" aria-label="导出市场日报" ref={menuRef} onKeyDown={onArrow}>
@@ -124,12 +162,13 @@ export function ExportMenu({ wisburgOn }: Props) {
               className="export-item"
               role="menuitem"
               tabIndex={-1}
-              onClick={() => go(o.key)}
+              aria-disabled={busy}
+              onClick={() => void go(o.key)}
             >
               <i aria-hidden="true">{o.icon}</i>
               <span>
                 <b>{o.label}</b>
-                <em>{o.hint}</em>
+                <em className={job?.error && job.format === o.key ? 'failed' : undefined}>{hintOf(o)}</em>
               </span>
             </button>
           ))}

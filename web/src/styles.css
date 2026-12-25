@@ -655,6 +655,14 @@ a.chip {
   margin-top: 1px;
 }
 
+.export-item em.failed {
+  color: color-mix(in srgb, var(--up) 78%, var(--fg));
+}
+.export-item[aria-disabled='true'] {
+  opacity: 0.6;
+  cursor: default;
+}
+
 .export-opt {
   display: flex;
   align-items: flex-start;

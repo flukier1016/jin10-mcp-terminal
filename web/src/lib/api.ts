@@ -17,7 +17,7 @@ export class ApiError extends Error {
 
 /** 服务端等上游最多二十来秒，再久多半是线路断了，却没人告诉页面。 */
 const TIMEOUT_MS = 25_000;
-/** 主题和公司背后要连着问好几处，放宽些。 */
+/** 主题、公司和导出背后要连着问好几处，放宽些。 */
 const SLOW_MS = 60_000;
 
 /** 发请求并读完正文，两步一起算时间。 */
@@ -87,6 +87,29 @@ export const api = {
 
   universe: (signal?: AbortSignal) => get<UniverseMeta>('/universe', signal),
 };
+
+// ── 导出 ───────────────────────────────────────────────────────
+
+/** 服务端起的文件名，中文写在 filename* 里。前后端分开部署时浏览器可能不给看这个头，返回 undefined。 */
+function fileName(disposition: string | null): string | undefined {
+  const encoded = /filename\*=UTF-8''([^;]+)/i.exec(disposition ?? '')?.[1];
+  try {
+    if (encoded) return decodeURIComponent(encoded);
+  } catch {
+    /* 编码写坏了就用下面那个 */
+  }
+  return /filename="([^"]+)"/i.exec(disposition ?? '')?.[1];
+}
+
+/** 取回一份报告，由页面自己存成文件。没取到时服务端回的是说明原因的 JSON，和别的接口一样读。 */
+export const report = (query: URLSearchParams): Promise<{ blob: Blob; name?: string }> =>
+  send(
+    `/report?${query}`,
+    {},
+    async (res) =>
+      res.ok ? { blob: await res.blob(), name: fileName(res.headers.get('Content-Disposition')) } : unwrap(res),
+    SLOW_MS,
+  );
 
 // ── 智堡 Wisburg 研究 ───────────────────────────────────────────
 
