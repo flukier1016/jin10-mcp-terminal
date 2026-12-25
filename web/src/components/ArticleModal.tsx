@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { NewsDetail } from '../types';
 import { api, ApiError } from '../lib/api';
 import { bjFull } from '../lib/format';
+import { safeUrl } from '../lib/links';
 
 interface Props {
   id: string;
@@ -38,6 +39,8 @@ export function ArticleModal({ id, onClose }: Props) {
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
+  const url = safeUrl(data?.url);
+
   return (
     <div className="overlay" onClick={onClose}>
       <div
@@ -52,8 +55,8 @@ export function ArticleModal({ id, onClose }: Props) {
             资讯详情
           </span>
           <div className="spacer" />
-          {data?.url && (
-            <a className="chip" href={data.url} target="_blank" rel="noreferrer noopener">
+          {url && (
+            <a className="chip" href={url} target="_blank" rel="noreferrer noopener">
               金十原文 ↗
             </a>
           )}

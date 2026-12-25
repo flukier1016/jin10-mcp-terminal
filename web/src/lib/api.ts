@@ -15,8 +15,8 @@ export class ApiError extends Error {
   }
 }
 
-async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
-  const res = await fetch(apiUrl(path), { signal, headers: { Accept: 'application/json' } });
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(apiUrl(path), init);
   let body: Envelope<T>;
   try {
     body = (await res.json()) as Envelope<T>;
@@ -28,6 +28,9 @@ async function get<T>(path: string, signal?: AbortSignal): Promise<T> {
   }
   return body.data as T;
 }
+
+const get = <T>(path: string, signal?: AbortSignal): Promise<T> =>
+  request<T>(path, { signal, headers: { Accept: 'application/json' } });
 
 const q = (params: Record<string, string | number | undefined>): string => {
   const sp = new URLSearchParams();
@@ -105,16 +108,12 @@ export interface UniverseMeta {
 }
 
 /** 切换服务端覆盖范围（core = 9 品种 5 分钟；full = 33 品种）。 */
-export async function setScope(scope: 'core' | 'full'): Promise<Coverage> {
-  const res = await fetch(apiUrl('/scope'), {
+export const setScope = (scope: 'core' | 'full'): Promise<Coverage> =>
+  request('/scope', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ scope }),
   });
-  const body = (await res.json()) as Envelope<Coverage>;
-  if (!res.ok || !body.ok) throw new ApiError(body.error?.message ?? '切换失败');
-  return body.data as Coverage;
-}
 
 export interface ResearchMeta {
   categories: Array<{ key: string; label: string }>;
@@ -234,15 +233,12 @@ export interface MatrixStats {
     items: number;
     calls: number;
     lastSyncedAt: number;
-    lastError: string | null;
   }>;
   lastRun: {
     id: number;
     startedAt: number;
     finishedAt: number | null;
     status: string;
-    resultJson: string;
-    error: string | null;
   } | null;
 }
 
@@ -272,6 +268,8 @@ export const matrix = {
       topic?: string;
       company?: string;
       stance?: string;
+      horizon?: string;
+      region?: string;
       limit?: number;
       offset?: number;
     } = {},

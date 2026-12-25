@@ -1,4 +1,5 @@
-export type View = 'terminal' | 'overview' | 'workbench' | 'matrix' | 'research';
+export const VIEWS = ['terminal', 'overview', 'workbench', 'matrix', 'research'] as const;
+export type View = (typeof VIEWS)[number];
 
 interface Props {
   view: View;

@@ -28,9 +28,7 @@ function WatchlistInner({ codes, quotes, active, now, onPick, onRemove }: Props)
           return (
             <div
               key={code}
-              // seq 变化会让 React 重建节点，从而重放闪烁动画
-              {...(tick ? { 'data-seq': tick.seq } : {})}
-              className={`wl-row${code === active ? ' on' : ''}${tick && tick.dir !== 'flat' ? ` tick-${tick.dir}` : ''}`}
+              className={`wl-row${code === active ? ' on' : ''}`}
               onClick={() => onPick(code)}
               onKeyDown={(event) => {
                 if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return;
@@ -62,6 +60,10 @@ function WatchlistInner({ codes, quotes, active, now, onPick, onRemove }: Props)
               >
                 ×
               </button>
+              {/* 动画只在节点新建时播放，所以拿 seq 当 key 每次换一个新的；不能换整行，否则键盘焦点会丢 */}
+              {tick && tick.dir !== 'flat' && (
+                <i key={tick.seq} className={`wl-flash tick-${tick.dir}`} aria-hidden="true" />
+              )}
             </div>
           );
         })}

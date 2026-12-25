@@ -11,11 +11,13 @@ import {
   type UTCTimestamp,
 } from 'lightweight-charts';
 import type { KlineBar } from '../types';
+import { priceDecimals } from '../lib/kline';
 
 /** lightweight-charts 按 UTC 渲染时间轴，整体平移 8 小时即可显示北京时间。 */
 const BJ_SHIFT = 8 * 3600;
 
 interface Props {
+  code: string;
   bars: KlineBar[];
   /** 最新成交价：在两次 K 线拉取之间用它顶住最后一根蜡烛，图表才跟着报价一起跳。 */
   livePrice?: number;
@@ -43,12 +45,13 @@ function chartPalette(theme: 'dark' | 'light') {
       };
 }
 
-export function Chart({ bars, livePrice, scheme, theme, loading }: Props) {
+export function Chart({ code, bars, livePrice, scheme, theme, loading }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candleRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
   const volRef = useRef<ISeriesApi<'Histogram'> | null>(null);
-  const lastBarRef = useRef<KlineBar | null>(null);
+  /** 已经铺满过一次的品种。同一品种之后的推送不再动视野，用户自己缩放的范围才留得住。 */
+  const fittedRef = useRef<string | null>(null);
 
   const strong = theme === 'light';
   const up = scheme === 'cn' ? (strong ? '#d81e3c' : '#ff5c72') : strong ? '#06865c' : '#19cb96';
@@ -119,6 +122,7 @@ export function Chart({ bars, livePrice, scheme, theme, loading }: Props) {
       chartRef.current = null;
       candleRef.current = null;
       volRef.current = null;
+      fittedRef.current = null;
     };
   }, []);
 
@@ -151,12 +155,12 @@ export function Chart({ bars, livePrice, scheme, theme, loading }: Props) {
     });
   }, [theme]);
 
-  // 数据装载
+  // 蜡烛。没有数据也要装进去：换到取不到 K 线的品种时，得把上一个品种的图清掉
   useEffect(() => {
     const candle = candleRef.current;
-    const vol = volRef.current;
-    if (!candle || !vol || !bars.length) return;
-
+    if (!candle) return;
+    const precision = priceDecimals(bars);
+    candle.applyOptions({ priceFormat: { type: 'price', precision, minMove: 1 / 10 ** precision } });
     candle.setData(
       bars.map((b) => ({
         time: (b.time + BJ_SHIFT) as UTCTimestamp,
@@ -166,30 +170,35 @@ export function Chart({ bars, livePrice, scheme, theme, loading }: Props) {
         close: Number(b.close),
       })),
     );
-    vol.setData(
+    if (bars.length && fittedRef.current !== code) {
+      fittedRef.current = code;
+      chartRef.current?.timeScale().fitContent();
+    }
+  }, [bars, code]);
+
+  // 成交量柱的颜色写在数据里，换配色要重装；和蜡烛分开，换主题才不会动到蜡烛
+  useEffect(() => {
+    volRef.current?.setData(
       bars.map((b) => ({
         time: (b.time + BJ_SHIFT) as UTCTimestamp,
         value: b.volume,
         color: Number(b.close) >= Number(b.open) ? `${up}44` : `${down}44`,
       })),
     );
-    lastBarRef.current = bars[bars.length - 1] ?? null;
-    chartRef.current?.timeScale().fitContent();
   }, [bars, up, down]);
 
   // 实时价推动最后一根蜡烛
   useEffect(() => {
-    const candle = candleRef.current;
-    const last = lastBarRef.current;
-    if (!candle || !last || !livePrice || !Number.isFinite(livePrice)) return;
-    candle.update({
+    const last = bars.at(-1);
+    if (!last || !livePrice || !Number.isFinite(livePrice)) return;
+    candleRef.current?.update({
       time: (last.time + BJ_SHIFT) as UTCTimestamp,
       open: Number(last.open),
       high: Math.max(Number(last.high), livePrice),
       low: Math.min(Number(last.low), livePrice),
       close: livePrice,
     });
-  }, [livePrice]);
+  }, [bars, livePrice]);
 
   return (
     <div className="chart-wrap">

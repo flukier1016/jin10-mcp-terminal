@@ -687,6 +687,7 @@ a {
   border-bottom: 1px solid var(--line);
   cursor: pointer;
   position: relative;
+  isolation: isolate;
   transition: background 0.14s;
 }
 
@@ -762,7 +763,14 @@ a {
   background: var(--up-bg);
 }
 
-/* 报价跳动时闪一下背景，比单纯变色更容易被余光捕捉到 */
+/* 报价跳动时闪一下背景，比单纯变色更容易被余光捕捉到。单独一层垫在文字下面 */
+.wl-flash {
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  border-radius: inherit;
+  pointer-events: none;
+}
 @keyframes flashUp {
   from {
     background-color: var(--up-bg);
@@ -1784,6 +1792,11 @@ a {
   transition: background 0.13s;
 }
 
+/* 没有原文可打开的条目只是文字，不给点击的手势 */
+.tl-item:not([role='button']) {
+  cursor: default;
+}
+
 .tl-item::before {
   content: '';
   position: absolute;
@@ -2177,7 +2190,7 @@ a {
     border-color 0.14s;
 }
 
-.matrix-cell:hover,
+.matrix-cell:hover:not(:disabled),
 .matrix-cell.on {
   border-color: var(--violet);
   transform: translateY(-1px);

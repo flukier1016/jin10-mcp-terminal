@@ -24,6 +24,8 @@ export interface KlineSeries {
   code: string;
   name: string;
   klines: KlineBar[];
+  /** 服务端取到这份数据的时刻（毫秒）；旧版服务端不返回。 */
+  _at?: number;
 }
 
 export interface FlashItem {

@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { NewsItem } from '../types';
-import { api, ApiError } from '../lib/api';
+import { api } from '../lib/api';
+import { nextCursor, timeCursor, uniqueBy } from '../lib/feed';
 import { bjFull } from '../lib/format';
+import { usePages } from '../lib/usePages';
 
 interface Props {
   live: NewsItem[];
@@ -11,61 +13,31 @@ interface Props {
 export function NewsPanel({ live, onOpen }: Props) {
   const [kw, setKw] = useState('');
   const [query, setQuery] = useState('');
-  const [found, setFound] = useState<NewsItem[] | null>(null);
-  const [cursor, setCursor] = useState<string | null>(null);
-  const [older, setOlder] = useState<NewsItem[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!query) {
-      setFound(null);
-      setCursor(null);
-      setErr(null);
-      return;
-    }
-    const ac = new AbortController();
-    setBusy(true);
-    setErr(null);
-    api
-      .searchNews(query, undefined, ac.signal)
-      .then((p) => {
-        setFound(p.items ?? []);
-        setCursor(p.next_cursor != null ? String(p.next_cursor) : null);
-      })
-      .catch((e) => {
-        if (ac.signal.aborted) return;
-        setErr(e instanceof ApiError ? e.message : '搜索失败');
-        setFound([]);
-      })
-      .finally(() => !ac.signal.aborted && setBusy(false));
-    return () => ac.abort();
-  }, [query]);
-
-  const loadMore = async () => {
-    setBusy(true);
-    setErr(null);
-    try {
-      if (query) {
-        const page = await api.searchNews(query, cursor ?? undefined);
-        setFound((prev) => [...(prev ?? []), ...(page.items ?? [])]);
-        setCursor(page.next_cursor != null ? String(page.next_cursor) : null);
-      } else {
-        const tail = older.at(-1) ?? live.at(-1);
-        const c = cursor ?? (tail ? String(new Date(tail.time).getTime()) : undefined);
-        const page = await api.news(c);
-        const seen = new Set([...live, ...older].map((n) => n.id));
-        setOlder((prev) => [...prev, ...(page.items ?? []).filter((n) => !seen.has(n.id))]);
-        setCursor(page.next_cursor != null ? String(page.next_cursor) : null);
-      }
-    } catch (e) {
-      setErr(e instanceof ApiError ? e.message : '加载失败');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const items = useMemo(() => (found ? found : [...live, ...older]), [found, live, older]);
+  const search = usePages<NewsItem>(
+    query,
+    async (cursor, signal) => {
+      const page = await api.searchNews(query, cursor, signal);
+      // 搜索只认服务端给的游标，没给就是没有下一页
+      const next = page.has_more === false || page.next_cursor == null ? null : String(page.next_cursor);
+      return { items: page.items ?? [], next };
+    },
+    query !== '',
+  );
+  // 首屏由实时推送给出，这里只管更早的部分
+  const older = usePages<NewsItem>(
+    'live',
+    async (cursor, signal) => {
+      const page = await api.news(cursor, signal);
+      return { items: page.items ?? [], next: nextCursor(page, cursor) };
+    },
+    false,
+  );
+  const { busy, error, next, load } = query ? search : older;
+  const items = useMemo(
+    () => uniqueBy(query ? search.items : [...live, ...older.items], (n) => n.id),
+    [query, search.items, live, older.items],
+  );
 
   return (
     <>
@@ -80,10 +52,7 @@ export function NewsPanel({ live, onOpen }: Props) {
             placeholder="搜索文章…"
             onChange={(e) => setKw(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key !== 'Enter') return;
-              setOlder([]);
-              setCursor(null);
-              setQuery(kw.trim());
+              if (e.key === 'Enter') setQuery(kw.trim());
             }}
           />
           {kw && (
@@ -103,7 +72,7 @@ export function NewsPanel({ live, onOpen }: Props) {
         </div>
       </div>
 
-      {err && <div className="err">{err}</div>}
+      {error && <div className="err">{error}</div>}
 
       <div className="panel-body">
         {busy && !items.length && (
@@ -117,7 +86,9 @@ export function NewsPanel({ live, onOpen }: Props) {
           </div>
         )}
 
-        {!busy && !items.length && <div className="empty">{query ? '没有匹配的文章' : '等待资讯…'}</div>}
+        {!busy && !error && !items.length && (
+          <div className="empty">{query ? '没有匹配的文章' : '等待资讯…'}</div>
+        )}
 
         {items.map((n) => (
           <article
@@ -139,11 +110,14 @@ export function NewsPanel({ live, onOpen }: Props) {
           </article>
         ))}
 
-        {items.length > 0 && (!query || cursor) && (
-          <button className="more" onClick={loadMore} disabled={busy}>
-            {busy ? '加载中…' : '加载更多'}
-          </button>
-        )}
+        {items.length > 0 &&
+          (next === null ? (
+            <div className="empty">没有更早的内容了</div>
+          ) : (
+            <button className="more" onClick={() => load(next ?? timeCursor(live))} disabled={busy}>
+              {busy ? '加载中…' : '加载更多'}
+            </button>
+          ))}
       </div>
     </>
   );

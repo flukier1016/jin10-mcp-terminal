@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import { ApiError, topics, type CompanyFacet, type TimelineItem, type TopicDef, type TopicFeed } from '../lib/api';
-import { ago, bjFull, bjHM, fmtPct, fmtPrice, sign } from '../lib/format';
+import { ago, bjFull, bjHM, fmtPct, fmtPrice, parseTime, sign } from '../lib/format';
+import { safeUrl } from '../lib/links';
+import type { QuoteTick } from '../lib/useStream';
 
 type Lens = 'all' | 'research' | 'market';
 
@@ -12,6 +14,7 @@ const LENS: Array<{ key: Lens; label: string; kinds: TimelineItem['kind'][] }> =
 
 interface Props {
   now: number;
+  quotes: Map<string, QuoteTick>;
   onOpenWisburg: (t: { kind: 'article' | 'report'; id: string; category?: string }) => void;
   onOpenJin10News: (id: string) => void;
   onPickCode: (code: string) => void;
@@ -23,7 +26,7 @@ interface Props {
  * 左侧按「品种 / 主题」和「公司」两个维度分面。缓存模式只显示金十盘面；
  * 智堡实时研究开启后才合并研究观点。主题若对应可交易品种，顶部直接给出实时报价。
  */
-export function Workbench({ now, onOpenWisburg, onOpenJin10News, onPickCode }: Props) {
+export function Workbench({ now, quotes, onOpenWisburg, onOpenJin10News, onPickCode }: Props) {
   const [defs, setDefs] = useState<TopicDef[]>([]);
   const [groups, setGroups] = useState<Record<string, string>>({});
   const [wisburgOn, setWisburgOn] = useState(false);
@@ -63,7 +66,8 @@ export function Workbench({ now, onOpenWisburg, onOpenJin10News, onPickCode }: P
     topics
       .companies(ac.signal)
       .then((d) => setFacets(d.facets))
-      .catch(() => setFacets([]))
+      // 没取到就留空，下次切回来再取；存成空列表会被当成“已经取过了”
+      .catch(() => undefined)
       .finally(() => !ac.signal.aborted && setFacetBusy(false));
     return () => ac.abort();
   }, [dim, facets]);
@@ -113,17 +117,20 @@ export function Workbench({ now, onOpenWisburg, onOpenJin10News, onPickCode }: P
     return q ? facets.filter((f) => f.name.toLowerCase().includes(q)) : facets;
   }, [facets, kw]);
 
-  const open = (it: TimelineItem) => {
+  /** 点开一条要做什么。没有可去的地方就返回 undefined，那一条只显示成文字，不做成按钮。 */
+  const openerOf = (it: TimelineItem): (() => void) | undefined => {
     if (it.source === 'wisburg') {
-      onOpenWisburg({ kind: it.kind === 'article' ? 'article' : 'report', id: it.id, category: it.category ?? 'ib' });
-    } else if (it.kind === 'news') {
-      onOpenJin10News(it.id);
-    } else if (it.url) {
-      window.open(it.url, '_blank', 'noopener,noreferrer');
+      const kind = it.kind === 'article' ? 'article' : 'report';
+      return () => onOpenWisburg({ kind, id: it.id, category: it.category ?? 'ib' });
     }
+    if (it.kind === 'news') return () => onOpenJin10News(it.id);
+    const url = safeUrl(it.url);
+    return url ? () => void window.open(url, '_blank', 'noopener,noreferrer') : undefined;
   };
 
-  const q = feed?.quote;
+  // 接口里的报价停在打开主题那一刻，实时推送一有更新的就换过去
+  const live = feed?.code ? quotes.get(feed.code) : undefined;
+  const q = live && live.at > (feed?.quote?._at ?? 0) ? { ...live.quote, _at: live.at } : feed?.quote;
   const s = sign(q?.ups_percent);
 
   return (
@@ -287,55 +294,60 @@ export function Workbench({ now, onOpenWisburg, onOpenJin10News, onPickCode }: P
             </div>
           )}
 
-          {!busy && !shown.length && (
+          {!busy && !err && !shown.length && (
             <div className="empty">
               {lens === 'research' && !wisburgOn ? '实时研究连接已关闭；历史内容请到矩阵' : '该视角下暂无内容'}
             </div>
           )}
 
           {!busy &&
-            shown.map((it) => (
-              <article
-                key={`${it.source}-${it.kind}-${it.id}`}
-                className={`tl-item ${it.source}`}
-                onClick={() => open(it)}
-                onKeyDown={(event) => {
-                  if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return;
-                  event.preventDefault();
-                  open(it);
-                }}
-                role="button"
-                tabIndex={0}
-                aria-label={`打开${it.kindLabel}：${it.title}`}
-              >
-                <div className="tl-time">
-                  <b>{bjHM(it.time)}</b>
-                  <em>{ago(new Date(it.time).getTime(), now)}</em>
-                </div>
-                <div className="tl-body">
-                  <div className="tl-meta">
-                    <span className={`tl-badge ${it.source}`}>{it.kindLabel}</span>
-                    {it.companies?.slice(0, 3).map((c) => (
-                      <button
-                        type="button"
-                        key={c}
-                        className="tl-chip"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setDim('company');
-                          setCompany(c);
-                        }}
-                      >
-                        {c}
-                      </button>
-                    ))}
-                    <time>{bjFull(it.time)}</time>
+            shown.map((it) => {
+              const open = openerOf(it);
+              return (
+                <article
+                  key={`${it.source}-${it.kind}-${it.id || `${it.time}|${it.title}`}`}
+                  className={`tl-item ${it.source}`}
+                  {...(open && {
+                    role: 'button',
+                    tabIndex: 0,
+                    'aria-label': `打开${it.kindLabel}：${it.title}`,
+                    onClick: open,
+                    onKeyDown: (event: KeyboardEvent) => {
+                      if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return;
+                      event.preventDefault();
+                      open();
+                    },
+                  })}
+                >
+                  <div className="tl-time">
+                    <b>{bjHM(it.time)}</b>
+                    <em>{ago(parseTime(it.time), now)}</em>
                   </div>
-                  <div className="tl-title">{it.title}</div>
-                  {it.summary && <p className="tl-sum">{it.summary}</p>}
-                </div>
-              </article>
-            ))}
+                  <div className="tl-body">
+                    <div className="tl-meta">
+                      <span className={`tl-badge ${it.source}`}>{it.kindLabel}</span>
+                      {it.companies?.slice(0, 3).map((c) => (
+                        <button
+                          type="button"
+                          key={c}
+                          className="tl-chip"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setDim('company');
+                            setCompany(c);
+                          }}
+                        >
+                          {c}
+                        </button>
+                      ))}
+                      <time>{bjFull(it.time)}</time>
+                    </div>
+                    <div className="tl-title">{it.title}</div>
+                    {it.summary && <p className="tl-sum">{it.summary}</p>}
+                  </div>
+                </article>
+              );
+            })}
         </div>
       </section>
     </div>

@@ -3,12 +3,14 @@ import type {
   CalendarEvent,
   ConnState,
   FlashItem,
-  KlineBar,
   NewsItem,
   Quote,
   QuoteCode,
   QuotaSnapshot,
 } from '../types';
+import type { Coverage } from './api';
+import { flashKey } from './feed';
+import { newestKline, type KlineSnapshot } from './kline';
 import { apiUrl } from './runtime';
 
 export interface QuoteTick {
@@ -20,10 +22,12 @@ export interface QuoteTick {
   seq: number;
 }
 
-export interface KlineSnapshot {
-  code: string;
-  bars: KlineBar[];
-  at: number;
+/** 额度快照加上按本机时钟算好的重置时刻：推送不是每秒都有，倒计时得自己走。 */
+export type QuotaState = QuotaSnapshot & { resetAt: number };
+
+export interface UpstreamStatus {
+  mcp: 'up' | 'down' | 'connecting';
+  detail?: string;
 }
 
 export interface StreamState {
@@ -34,18 +38,27 @@ export interface StreamState {
   freshFlash: Set<string>;
   news: NewsItem[];
   calendar: CalendarEvent[];
-  quota: QuotaSnapshot | null;
+  quota: QuotaState | null;
   codes: QuoteCode[];
-  lastEventAt: number;
+  /** 服务端和数据源之间通不通；页面自己断线、或服务端版本较旧时未知。 */
+  upstream?: UpstreamStatus;
+  /** 旧版服务端不推送覆盖度。 */
+  coverage?: Coverage;
 }
 
-const flashKey = (i: FlashItem) => i.id ?? i.url ?? `${i.time}|${i.content.slice(0, 40)}`;
+/** 服务端每 25 秒必有一次心跳，这么久什么都没收到，就是连接已经悄悄断了。 */
+const SILENCE_MS = 60_000;
+const CHECK_MS = 5_000;
+
+const withReset = (quota: QuotaSnapshot): QuotaState => ({ ...quota, resetAt: Date.now() + quota.resetInMs });
 
 /**
  * 订阅服务端 SSE。
  *
- * 自选或聚焦变化时重建连接 —— 重连本身不消耗金十额度（服务端只是换个订阅集合），
- * 换来的是新品种立刻被纳入轮询并立即回填首屏快照。
+ * 自选或聚焦变化时重建连接：重连本身不消耗金十额度（服务端只是换个订阅集合），
+ * 换来的是新品种立刻被纳入轮询并立即回填首屏快照。已经收到的数据在重连期间一直留着。
+ *
+ * focus 是正在看图表的品种；没在看图表时传 null，服务端就能把 K 线额度让给总览。
  */
 export function useStream(codes: string[], focus: string | null): StreamState {
   const [state, setState] = useState<StreamState>({
@@ -58,104 +71,130 @@ export function useStream(codes: string[], focus: string | null): StreamState {
     calendar: [],
     quota: null,
     codes: [],
-    lastEventAt: 0,
   });
 
-  const seqRef = useRef(0);
+  const latest = useRef(state);
+  const seq = useRef(0);
   const key = `${[...codes].sort().join(',')}|${focus ?? ''}`;
 
   useEffect(() => {
     let es: EventSource | null = null;
-    let retry: number | null = null;
+    let retry: number | undefined;
     let backoff = 1000;
-    let alive = true;
+    let heardAt = 0;
+
+    // 收到事件的当下就把新状态算好。放进 setState 的回调里会拖到渲染时才执行，一帧坏数据就能让整页崩掉
+    const update = (change: (s: StreamState) => Partial<StreamState>) => {
+      latest.current = { ...latest.current, ...change(latest.current) };
+      setState(latest.current);
+    };
+
+    const drop = () => {
+      es?.close();
+      es = null;
+      update(() => ({ conn: 'down', upstream: undefined }));
+      retry = window.setTimeout(connect, backoff);
+      backoff = Math.min(backoff * 2, 15_000);
+    };
 
     const connect = () => {
-      if (!alive) return;
-      const url = apiUrl(`/stream?codes=${encodeURIComponent(codes.join(','))}&focus=${encodeURIComponent(focus ?? '')}`);
-      es = new EventSource(url);
+      clearTimeout(retry);
+      es?.close();
+      heardAt = Date.now();
+      const chart = focus ? `&focus=${encodeURIComponent(focus)}` : '';
+      const source = new EventSource(apiUrl(`/stream?codes=${encodeURIComponent(codes.join(','))}${chart}`));
+      es = source;
 
-      es.onopen = () => {
+      source.onopen = () => {
         backoff = 1000;
-        setState((s) => ({ ...s, conn: 'live' }));
+        update(() => ({ conn: 'live' }));
       };
+      source.onerror = drop;
 
-      es.onerror = () => {
-        setState((s) => ({ ...s, conn: 'down' }));
-        es?.close();
-        if (!alive) return;
-        retry = window.setTimeout(connect, backoff);
-        backoff = Math.min(backoff * 2, 15_000);
-      };
-
-      const on = <T,>(type: string, fn: (d: T) => void) => {
-        es?.addEventListener(type, (ev) => {
+      const on = <T,>(type: string, change: (d: T, s: StreamState) => Partial<StreamState>) => {
+        source.addEventListener(type, (ev) => {
+          heardAt = Date.now();
           try {
-            fn(JSON.parse((ev as MessageEvent).data) as T);
+            const data = JSON.parse((ev as MessageEvent).data) as T;
+            update((s) => change(data, s));
           } catch {
             /* 忽略坏帧 */
           }
         });
       };
 
-      on<{ quota: QuotaSnapshot; codes: QuoteCode[] }>('hello', (d) => {
-        setState((s) => ({ ...s, conn: 'live', quota: d.quota, codes: d.codes ?? [], lastEventAt: Date.now() }));
+      on<{ quota: QuotaSnapshot; codes?: QuoteCode[]; coverage?: Coverage }>('hello', (d, s) => ({
+        conn: 'live',
+        quota: withReset(d.quota),
+        coverage: d.coverage ?? s.coverage,
+        // 服务端刚重启时品种列表可能还没取到，先沿用手上的
+        codes: d.codes?.length ? d.codes : s.codes,
+      }));
+
+      on<{ quota: QuotaSnapshot; coverage?: Coverage }>('quota', (d, s) => ({
+        quota: withReset(d.quota),
+        coverage: d.coverage ?? s.coverage,
+      }));
+
+      on<UpstreamStatus>('status', ({ mcp, detail }) => ({ upstream: { mcp, detail } }));
+
+      on<{ quote: Quote; at: number }>('quote', ({ quote, at }, s) => {
+        const before = Number(s.quotes.get(quote.code)?.quote.close);
+        const after = Number(quote.close);
+        const dir = after > before ? 'up' : after < before ? 'down' : 'flat';
+        return { quotes: new Map(s.quotes).set(quote.code, { quote, at, dir, seq: ++seq.current }) };
       });
 
-      on<{ quote: Quote; at: number }>('quote', (d) => {
-        setState((s) => {
-          const prev = s.quotes.get(d.quote.code);
-          const before = prev ? Number(prev.quote.close) : NaN;
-          const after = Number(d.quote.close);
-          const dir: QuoteTick['dir'] =
-            !Number.isFinite(before) || before === after ? 'flat' : after > before ? 'up' : 'down';
-          const quotes = new Map(s.quotes);
-          quotes.set(d.quote.code, { quote: d.quote, at: d.at, dir, seq: ++seqRef.current });
-          return { ...s, quotes, lastEventAt: Date.now() };
-        });
+      // 重连后服务端会回填一份快照，可能比手上的旧，不能倒退
+      on<KlineSnapshot>('kline', ({ code, bars, at }, s) => ({
+        kline: newestKline(code, [{ code, bars: bars ?? [], at }, s.kline]),
+      }));
+
+      on<{ items: FlashItem[] }>('flash', (d, s) => {
+        const seen = new Set(s.flashes.map(flashKey));
+        const fresh = (d.items ?? []).filter((i) => !seen.has(flashKey(i)));
+        if (!fresh.length) return {};
+        // 首屏回填的一整批不该全部高亮，只有增量推送才标记为“新”
+        const isBackfill = s.flashes.length === 0;
+        return {
+          flashes: [...fresh, ...s.flashes].slice(0, 400),
+          freshFlash: isBackfill ? s.freshFlash : new Set([...fresh.map(flashKey), ...s.freshFlash].slice(0, 60)),
+        };
       });
 
-      on<{ code: string; bars: KlineBar[]; at: number }>('kline', (d) => {
-        setState((s) => ({ ...s, kline: { code: d.code, bars: d.bars ?? [], at: d.at }, lastEventAt: Date.now() }));
+      on<{ items: NewsItem[] }>('news', (d, s) => {
+        const seen = new Set(s.news.map((n) => n.id));
+        const fresh = (d.items ?? []).filter((n) => !seen.has(n.id));
+        return fresh.length ? { news: [...fresh, ...s.news].slice(0, 200) } : {};
       });
 
-      on<{ items: FlashItem[] }>('flash', (d) => {
-        setState((s) => {
-          const seen = new Set(s.flashes.map(flashKey));
-          const fresh = (d.items ?? []).filter((i) => !seen.has(flashKey(i)));
-          if (!fresh.length) return { ...s, lastEventAt: Date.now() };
-          // 首屏回填的一整批不该全部高亮，只有增量推送才标记为"新"
-          const isBackfill = s.flashes.length === 0;
-          return {
-            ...s,
-            flashes: [...fresh, ...s.flashes].slice(0, 400),
-            freshFlash: isBackfill ? s.freshFlash : new Set([...fresh.map(flashKey), ...s.freshFlash].slice(0, 60)),
-            lastEventAt: Date.now(),
-          };
-        });
-      });
+      on<{ events: CalendarEvent[] }>('calendar', (d) => ({ calendar: d.events ?? [] }));
 
-      on<{ items: NewsItem[] }>('news', (d) => {
-        setState((s) => {
-          const seen = new Set(s.news.map((n) => n.id));
-          const fresh = (d.items ?? []).filter((n) => !seen.has(n.id));
-          if (!fresh.length) return s;
-          return { ...s, news: [...fresh, ...s.news].slice(0, 200), lastEventAt: Date.now() };
-        });
-      });
+      on<unknown>('ping', () => ({ conn: 'live' }));
+    };
 
-      on<{ events: CalendarEvent[] }>('calendar', (d) => {
-        setState((s) => ({ ...s, calendar: d.events ?? [], lastEventAt: Date.now() }));
-      });
-
-      on<{ quota: QuotaSnapshot }>('quota', (d) => setState((s) => ({ ...s, quota: d.quota })));
-      on<unknown>('ping', () => setState((s) => ({ ...s, conn: 'live' })));
+    // 电脑睡眠或网络悄悄断掉时，浏览器不会报错，只能靠多久没动静来判断
+    const check = () => {
+      if (es && Date.now() - heardAt >= SILENCE_MS) drop();
+    };
+    // 刚恢复网络、刚切回这个页面：正等着重试或早就没动静的，马上重连，不必等倒计时
+    const wake = () => {
+      check();
+      if (!es) connect();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') wake();
     };
 
     connect();
+    const watchdog = window.setInterval(check, CHECK_MS);
+    window.addEventListener('online', wake);
+    document.addEventListener('visibilitychange', onVisibility);
     return () => {
-      alive = false;
-      if (retry) clearTimeout(retry);
+      clearTimeout(retry);
+      clearInterval(watchdog);
+      window.removeEventListener('online', wake);
+      document.removeEventListener('visibilitychange', onVisibility);
       es?.close();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -164,7 +203,7 @@ export function useStream(codes: string[], focus: string | null): StreamState {
   return state;
 }
 
-/** 每秒滴答一次，供"N秒前"这类相对时间实时走动。 */
+/** 每秒滴答一次，供“N秒前”这类相对时间实时走动。 */
 export function useNow(intervalMs = 1000): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {

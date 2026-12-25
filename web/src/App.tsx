@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { Header } from './components/Header';
-import { Sidebar, type View } from './components/Sidebar';
+import { Sidebar, VIEWS, type View } from './components/Sidebar';
 import { Watchlist } from './components/Watchlist';
 import { Hero } from './components/Hero';
 import { Chart } from './components/Chart';
@@ -13,8 +13,12 @@ import { Overview } from './components/Overview';
 import { Research, ResearchModal } from './components/Research';
 import { Workbench } from './components/Workbench';
 import { ResearchMatrix } from './components/ResearchMatrix';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { useNow, useStream } from './lib/useStream';
 import { api, type UniverseMeta } from './lib/api';
+import { newestKline, toSnapshot, type KlineSnapshot } from './lib/kline';
+import { readStored, writeStored } from './lib/storage';
+import { openCode, toggleCode, type Watch } from './lib/watchlist';
 import type { KlineBar } from './types';
 
 const DEFAULT_WATCH = ['XAUUSD', 'XAGUSD', 'USOIL', 'UKOIL', 'USDCNH', 'USDJPY', 'EURUSD', 'COPPER'];
@@ -23,30 +27,33 @@ const LS_SCHEME = 'jin10.scheme';
 const LS_VIEW = 'jin10.view';
 const LS_THEME = 'jin10.theme';
 
+const META_RETRY_MS = 5_000;
+/** 没有 K 线时始终用同一个空数组，图表才不会每秒重装一次。 */
+const NO_BARS: KlineBar[] = [];
+
 /** 首次访问跟随系统的深色偏好，之后以用户显式选择为准。 */
 function initialTheme(): 'dark' | 'light' {
-  const saved = localStorage.getItem(LS_THEME);
+  const saved = readStored(LS_THEME);
   if (saved === 'dark' || saved === 'light') return saved;
   return window.matchMedia?.('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
 }
 
-function loadWatch(): string[] {
+function initialWatch(): Watch {
+  let codes = DEFAULT_WATCH;
   try {
-    const raw = localStorage.getItem(LS_WATCH);
-    const arr = raw ? (JSON.parse(raw) as unknown) : null;
-    if (Array.isArray(arr) && arr.length && arr.every((x) => typeof x === 'string')) return arr as string[];
+    const saved = JSON.parse(readStored(LS_WATCH) ?? 'null') as unknown;
+    if (Array.isArray(saved) && saved.length && saved.every((x) => typeof x === 'string')) codes = saved;
   } catch {
     /* 存储损坏就回退默认 */
   }
-  return DEFAULT_WATCH;
+  return { codes, active: codes[0]! };
 }
 
 export default function App() {
-  const [view, setView] = useState<View>(() => (localStorage.getItem(LS_VIEW) as View) ?? 'terminal');
-  const [watch, setWatch] = useState<string[]>(loadWatch);
-  const [active, setActive] = useState<string>(() => loadWatch()[0] ?? 'XAUUSD');
-  const [scheme, setScheme] = useState<'cn' | 'western'>(
-    () => (localStorage.getItem(LS_SCHEME) as 'cn' | 'western') ?? 'cn',
+  const [chosenView, setView] = useState(() => VIEWS.find((v) => v === readStored(LS_VIEW)) ?? 'terminal');
+  const [watch, setWatch] = useState(initialWatch);
+  const [scheme, setScheme] = useState<'cn' | 'western'>(() =>
+    readStored(LS_SCHEME) === 'western' ? 'western' : 'cn',
   );
   const [theme, setTheme] = useState<'dark' | 'light'>(initialTheme);
   const [tab, setTab] = useState<'calendar' | 'news'>('calendar');
@@ -55,97 +62,95 @@ export default function App() {
   const [resTarget, setResTarget] = useState<{ kind: 'article' | 'report'; id: string; category?: string } | null>(null);
 
   const [meta, setMeta] = useState<UniverseMeta | null>(null);
-  const [bars, setBars] = useState<KlineBar[]>([]);
-  const [barsLoading, setBarsLoading] = useState(false);
+  const [fetched, setFetched] = useState<KlineSnapshot | null>(null);
+  /** K 线请求已经有结果（不论成败）的品种，和当前品种不同就是还在加载。 */
+  const [settledCode, setSettledCode] = useState('');
 
   const now = useNow();
+  const { codes, active } = watch;
+  // 研究页完全依赖智堡，源关着时停在那里只会看到报错
+  const view: View = chosenView === 'research' && meta && !meta.sources.wisburg ? 'terminal' : chosenView;
 
   // 订阅 = 自选 ∪ 总览宇宙。服务端本来就 24/7 覆盖宇宙，
   // 这里把它们都订上，切到总览页时热力图立刻是满的，不用等。
   const subscribe = useMemo(() => {
     const uni = meta?.instruments.map((i) => i.code) ?? [];
-    return [...new Set([...watch, ...uni])];
-  }, [watch, meta]);
+    return [...new Set([...codes, ...uni])];
+  }, [codes, meta]);
 
-  const stream = useStream(subscribe, active);
+  // 只有终端页画图表。别的页面不报聚焦品种，服务端就把 K 线额度用来刷新总览
+  const stream = useStream(subscribe, view === 'terminal' ? active : null);
 
+  // 品种清单和数据源开关只取一次；服务端刚启动时可能还没准备好，没取到就隔几秒再来
   useEffect(() => {
     const ac = new AbortController();
-    api
-      .universe(ac.signal)
-      .then(setMeta)
-      .catch(() => undefined);
-    return () => ac.abort();
+    let retry: number | undefined;
+    const load = () => {
+      api
+        .universe(ac.signal)
+        .then(setMeta)
+        .catch(() => {
+          if (!ac.signal.aborted) retry = window.setTimeout(load, META_RETRY_MS);
+        });
+    };
+    load();
+    return () => {
+      ac.abort();
+      clearTimeout(retry);
+    };
   }, []);
 
-  useEffect(() => localStorage.setItem(LS_WATCH, JSON.stringify(watch)), [watch]);
-  useEffect(() => localStorage.setItem(LS_VIEW, view), [view]);
+  useEffect(() => writeStored(LS_WATCH, JSON.stringify(codes)), [codes]);
+  useEffect(() => writeStored(LS_VIEW, view), [view]);
   useEffect(() => {
-    localStorage.setItem(LS_SCHEME, scheme);
+    writeStored(LS_SCHEME, scheme);
     document.documentElement.dataset.scheme = scheme === 'western' ? 'western' : 'cn';
   }, [scheme]);
 
   useEffect(() => {
-    localStorage.setItem(LS_THEME, theme);
+    writeStored(LS_THEME, theme);
     document.documentElement.dataset.theme = theme;
     // 移动端地址栏跟着主题走
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', theme === 'light' ? '#eef1f6' : '#05070c');
   }, [theme]);
 
   // 切换品种先用 REST 抢一次首屏（服务端有缓存，通常不产生真实调用），
-  // 之后交给 SSE 的 kline 推送持续更新 —— 不再做客户端定时轮询。
+  // 之后交给 SSE 的 kline 推送持续更新，不再做客户端定时轮询。
   useEffect(() => {
     if (!active || view !== 'terminal') return;
-    let alive = true;
     const ac = new AbortController();
-    setBars([]);
-    setBarsLoading(true);
+    setSettledCode('');
     api
       .kline(active, 100, ac.signal)
-      .then((s) => alive && setBars(s.klines ?? []))
+      .then((series) => setFetched(toSnapshot({ ...series, code: active })))
       .catch(() => undefined)
-      .finally(() => alive && setBarsLoading(false));
-    return () => {
-      alive = false;
-      ac.abort();
-    };
+      .finally(() => !ac.signal.aborted && setSettledCode(active));
+    return () => ac.abort();
   }, [active, view]);
 
-  useEffect(() => {
-    if (stream.kline && stream.kline.code === active && stream.kline.bars.length) {
-      setBars(stream.kline.bars);
-      setBarsLoading(false);
-    }
-  }, [stream.kline, active]);
-
+  // 按当前品种现挑，换品种的那一刻起就不会再用到上一个品种的 K 线
+  const kline = newestKline(active, [stream.kline, fetched]);
   const tick = stream.quotes.get(active);
   // 最后一根分钟线的收盘价往往比 get_quote 的快照更新，取两者里较新的那个
-  const lastBarClose = bars.length ? Number(bars[bars.length - 1]!.close) : undefined;
-  const quoteAt = tick?.at ?? 0;
-  const klineAt = stream.kline?.code === active ? stream.kline.at : 0;
-  const livePrice = klineAt > quoteAt && lastBarClose ? lastBarClose : tick ? Number(tick.quote.close) : lastBarClose;
+  const newest = kline && kline.at > (tick?.at ?? 0) ? kline.bars.at(-1) : tick?.quote;
 
-  const toggleCode = useCallback((code: string) => {
-    setWatch((prev) => (prev.includes(code) ? prev.filter((c) => c !== code) : [...prev, code]));
-  }, []);
-
-  const removeCode = useCallback(
-    (code: string) => {
-      setWatch((prev) => {
-        const next = prev.filter((c) => c !== code);
-        if (code === active) setActive(next[0] ?? '');
-        return next;
-      });
-    },
-    [active],
-  );
+  const pick = useCallback((code: string) => setWatch((w) => openCode(w, code)), []);
+  const toggle = useCallback((code: string) => setWatch((w) => toggleCode(w, code)), []);
 
   /** 从总览点进某个品种 → 加进自选并跳回终端页 */
-  const pickFromOverview = useCallback((code: string) => {
-    setWatch((prev) => (prev.includes(code) ? prev : [...prev, code]));
-    setActive(code);
-    setView('terminal');
-  }, []);
+  const pickFromOverview = useCallback(
+    (code: string) => {
+      pick(code);
+      setView('terminal');
+    },
+    [pick],
+  );
+
+  const closeOverlays = () => {
+    setPickerOpen(false);
+    setArticleId(null);
+    setResTarget(null);
+  };
 
   return (
     <div className="app">
@@ -169,93 +174,115 @@ export default function App() {
             <span>{stream.conn === 'connecting' ? '首批行情到达后会自动更新。' : '页面保留最近一次快照，无需手动刷新。'}</span>
           </div>
         )}
+        {stream.conn === 'live' && stream.upstream?.mcp === 'down' && (
+          <div className="connection-banner" role="status" aria-live="polite">
+            <b>上游数据源暂时不可用</b>
+            <span>页面保留最近一次快照。{stream.upstream.detail ?? '恢复后会自动更新。'}</span>
+          </div>
+        )}
       </div>
 
       <div className="shell">
         <Sidebar view={view} onView={setView} wisburgOn={meta?.sources.wisburg ?? false} />
 
-        {view === 'terminal' && (
-          <div className="grid">
-            <div className="col">
-              <Watchlist
-                codes={watch}
+        <ErrorBoundary key={view} onRetry={closeOverlays}>
+          {view === 'terminal' && (
+            <div className="grid">
+              <div className="col">
+                <Watchlist
+                  codes={codes}
+                  quotes={stream.quotes}
+                  active={active}
+                  now={now}
+                  onPick={pick}
+                  onRemove={toggle}
+                />
+              </div>
+
+              <div className="col">
+                <section className="panel" style={{ flex: '1 1 58%' }}>
+                  <Hero code={active} tick={tick} now={now} />
+                  <Chart
+                    code={active}
+                    bars={kline?.bars ?? NO_BARS}
+                    livePrice={newest && Number(newest.close)}
+                    scheme={scheme}
+                    theme={theme}
+                    loading={active !== '' && settledCode !== active}
+                  />
+                </section>
+
+                <section className="panel" style={{ flex: '1 1 42%' }}>
+                  <div className="panel-head">
+                    <div className="tabs">
+                      <button className={`tab${tab === 'calendar' ? ' on' : ''}`} onClick={() => setTab('calendar')}>
+                        财经日历
+                      </button>
+                      <button className={`tab${tab === 'news' ? ' on' : ''}`} onClick={() => setTab('news')}>
+                        深度资讯
+                      </button>
+                    </div>
+                    <span className="panel-sub">
+                      {tab === 'calendar' ? `本周 ${stream.calendar.length} 项` : `${stream.news.length} 篇`}
+                    </span>
+                  </div>
+                  {tab === 'calendar' ? (
+                    <CalendarPanel events={stream.calendar} now={now} />
+                  ) : (
+                    <NewsPanel live={stream.news} onOpen={setArticleId} />
+                  )}
+                </section>
+              </div>
+
+              <div className="col">
+                <FlashFeed live={stream.flashes} fresh={stream.freshFlash} now={now} />
+              </div>
+            </div>
+          )}
+
+          {view === 'overview' && (
+            <div className="page">
+              <Overview
+                meta={meta}
+                coverage={stream.coverage}
                 quotes={stream.quotes}
-                active={active}
                 now={now}
-                onPick={setActive}
-                onRemove={removeCode}
+                onPick={pickFromOverview}
               />
             </div>
+          )}
 
-            <div className="col">
-              <section className="panel" style={{ flex: '1 1 58%' }}>
-                <Hero code={active} tick={tick} now={now} />
-                <Chart bars={bars} livePrice={livePrice} scheme={scheme} theme={theme} loading={barsLoading} />
-              </section>
-
-              <section className="panel" style={{ flex: '1 1 42%' }}>
-                <div className="panel-head">
-                  <div className="tabs">
-                    <button className={`tab${tab === 'calendar' ? ' on' : ''}`} onClick={() => setTab('calendar')}>
-                      财经日历
-                    </button>
-                    <button className={`tab${tab === 'news' ? ' on' : ''}`} onClick={() => setTab('news')}>
-                      深度资讯
-                    </button>
-                  </div>
-                  <span className="panel-sub">
-                    {tab === 'calendar' ? `本周 ${stream.calendar.length} 项` : `${stream.news.length} 篇`}
-                  </span>
-                </div>
-                {tab === 'calendar' ? (
-                  <CalendarPanel events={stream.calendar} now={now} />
-                ) : (
-                  <NewsPanel live={stream.news} onOpen={setArticleId} />
-                )}
-              </section>
+          {view === 'workbench' && (
+            <div className="page page-flush">
+              <Workbench
+                now={now}
+                quotes={stream.quotes}
+                onOpenWisburg={setResTarget}
+                onOpenJin10News={setArticleId}
+                onPickCode={pickFromOverview}
+              />
             </div>
+          )}
 
-            <div className="col">
-              <FlashFeed live={stream.flashes} fresh={stream.freshFlash} now={now} />
+          {view === 'research' && (
+            <div className="page">
+              {meta ? <Research onOpen={setResTarget} /> : <div className="empty">正在确认研究源是否开启…</div>}
             </div>
-          </div>
-        )}
+          )}
 
-        {view === 'overview' && (
-          <div className="page">
-            <Overview meta={meta} quotes={stream.quotes} now={now} onPick={pickFromOverview} />
-          </div>
-        )}
+          {view === 'matrix' && (
+            <div className="page">
+              <ResearchMatrix />
+            </div>
+          )}
 
-        {view === 'workbench' && (
-          <div className="page page-flush">
-            <Workbench
-              now={now}
-              onOpenWisburg={setResTarget}
-              onOpenJin10News={setArticleId}
-              onPickCode={pickFromOverview}
-            />
-          </div>
-        )}
-
-        {view === 'research' && (
-          <div className="page">
-            <Research onOpen={setResTarget} />
-          </div>
-        )}
-
-        {view === 'matrix' && (
-          <div className="page">
-            <ResearchMatrix />
-          </div>
-        )}
+          {pickerOpen && (
+            <CodePicker codes={stream.codes} selected={codes} onToggle={toggle} onClose={() => setPickerOpen(false)} />
+          )}
+          {articleId && <ArticleModal id={articleId} onClose={() => setArticleId(null)} />}
+          {resTarget && <ResearchModal target={resTarget} onClose={() => setResTarget(null)} />}
+        </ErrorBoundary>
       </div>
-
-      {pickerOpen && (
-        <CodePicker codes={stream.codes} selected={watch} onToggle={toggleCode} onClose={() => setPickerOpen(false)} />
-      )}
-      {articleId && <ArticleModal id={articleId} onClose={() => setArticleId(null)} />}
-      {resTarget && <ResearchModal target={resTarget} onClose={() => setResTarget(null)} />}
     </div>
   );
 }

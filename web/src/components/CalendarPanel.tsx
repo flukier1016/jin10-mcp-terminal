@@ -1,32 +1,26 @@
 import { useEffect, useMemo, useRef } from 'react';
 import type { CalendarEvent } from '../types';
-import { dash } from '../lib/format';
+import { bjDate, bjHM, bjWeekday, dash, parseTime } from '../lib/format';
 
 interface Props {
   events: CalendarEvent[];
   now: number;
 }
 
-/** "2026-07-20 06:45" 是北京时间字符串，直接按本地字段解析避免时区二次偏移。 */
-function parseBj(s: string): number {
-  const m = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2})/.exec(s);
-  if (!m) return NaN;
-  const [, y, mo, d, h, mi] = m;
-  return Date.UTC(+y!, +mo! - 1, +d!, +h! - 8, +mi!);
-}
-
-const WEEK = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
-
 export function CalendarPanel({ events, now }: Props) {
   const bodyRef = useRef<HTMLDivElement>(null);
   const nextRef = useRef<HTMLDivElement>(null);
   const scrolled = useRef(false);
 
-  const { rows, nextIdx } = useMemo(() => {
-    const sorted = [...events].sort((a, b) => parseBj(a.pub_time) - parseBj(b.pub_time));
-    const idx = sorted.findIndex((e) => parseBj(e.pub_time) > now);
-    return { rows: sorted, nextIdx: idx };
-  }, [events, now]);
+  const rows = useMemo(
+    () =>
+      events
+        .map((event) => ({ event, at: parseTime(event.pub_time) }))
+        // 时间认不出来的排最后。NaN 不能进比较函数，否则整张表的顺序都会乱
+        .sort((a, b) => (a.at || Infinity) - (b.at || Infinity) || 0),
+    [events],
+  );
+  const nextIdx = rows.findIndex((row) => row.at > now);
 
   // 本周数据从周一开始，但用户真正关心的是"下一个待公布"，首次渲染时滚过去
   useEffect(() => {
@@ -52,12 +46,13 @@ export function CalendarPanel({ events, now }: Props) {
 
         {!rows.length && <div className="empty">暂无日历数据</div>}
 
-        {rows.map((e, i) => {
-          const t = parseBj(e.pub_time);
-          const day = e.pub_time.slice(0, 10);
+        {rows.map(({ event: e, at }, i) => {
+          const day = Number.isNaN(at) ? '时间待定' : `${bjDate(at).replace('/', '月')}日 · ${bjWeekday(at)}`;
           const showDay = day !== lastDay;
           lastDay = day;
-          const past = t <= now;
+          // 只有日期没有钟点的，既不能写成 00:00 公布，也不能一过零点就当成已经公布
+          const timed = !!e.pub_time?.includes(':');
+          const past = timed && at <= now;
           const bull = e.affect_txt === '利多';
           const bear = e.affect_txt === '利空';
 
@@ -74,14 +69,14 @@ export function CalendarPanel({ events, now }: Props) {
                     background: 'rgba(0,0,0,0.22)',
                   }}
                 >
-                  {day.slice(5).replace('-', '月')}日 · {WEEK[new Date(t).getUTCDay()] ?? ''}
+                  {day}
                 </div>
               )}
               <div
                 ref={i === nextIdx ? nextRef : undefined}
                 className={`cal-row${past ? ' done' : ''}${i === nextIdx ? ' next' : ''}`}
               >
-                <span className="cal-time">{e.pub_time.slice(11, 16)}</span>
+                <span className="cal-time">{timed ? bjHM(at) : '—'}</span>
                 <span className="stars" title={`重要性 ${e.star}/5`}>
                   {'★'.repeat(Math.max(0, Math.min(5, e.star)))}
                   <span style={{ color: 'var(--fg-mute)', opacity: 0.4 }}>

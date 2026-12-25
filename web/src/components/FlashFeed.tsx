@@ -1,7 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import type { FlashItem } from '../types';
-import { api, ApiError } from '../lib/api';
-import { ago, bjHM } from '../lib/format';
+import { api } from '../lib/api';
+import { flashKey, nextCursor, splitMatches, timeCursor, uniqueBy } from '../lib/feed';
+import { ago, bjHM, parseTime } from '../lib/format';
+import { safeUrl } from '../lib/links';
+import { usePages } from '../lib/usePages';
 
 const HOT = ['黄金', '原油', '美联储', '日元', '通胀', '非农', '日本央行', '欧佩克'];
 
@@ -11,67 +14,35 @@ interface Props {
   now: number;
 }
 
-const keyOf = (i: FlashItem) => i.id ?? i.url ?? `${i.time}|${i.content.slice(0, 40)}`;
-
 /** 高亮命中的关键词，让搜索结果一眼能看出为什么被匹配。 */
-function highlight(text: string, kw: string) {
-  if (!kw) return text;
-  const parts = text.split(kw);
-  if (parts.length === 1) return text;
-  return parts.flatMap((p, i) => (i === 0 ? [p] : [<mark key={i}>{kw}</mark>, p]));
-}
+const highlight = (text: string, kw: string) =>
+  splitMatches(text, kw).map((part, i) => (i % 2 ? <mark key={i}>{part}</mark> : part));
 
 export function FlashFeed({ live, fresh, now }: Props) {
   const [kw, setKw] = useState('');
   const [query, setQuery] = useState('');
-  const [found, setFound] = useState<FlashItem[] | null>(null);
-  const [older, setOlder] = useState<FlashItem[]>([]);
-  const [cursor, setCursor] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
 
   // 搜索：search_flash 一次最多 150 条且不支持翻页
-  useEffect(() => {
-    if (!query) {
-      setFound(null);
-      setErr(null);
-      return;
-    }
-    const ac = new AbortController();
-    setBusy(true);
-    setErr(null);
-    api
-      .searchFlash(query, ac.signal)
-      .then((p) => setFound(p.items ?? []))
-      .catch((e) => {
-        if (ac.signal.aborted) return;
-        setErr(e instanceof ApiError ? e.message : '搜索失败');
-        setFound([]);
-      })
-      .finally(() => !ac.signal.aborted && setBusy(false));
-    return () => ac.abort();
-  }, [query]);
-
-  const loadMore = async () => {
-    setBusy(true);
-    setErr(null);
-    try {
-      const tail = older.at(-1) ?? live.at(-1);
-      // 首次翻页没有服务端 cursor，用最后一条的时间戳（毫秒）当游标
-      const c = cursor ?? (tail ? String(new Date(tail.time).getTime()) : undefined);
-      const page = await api.flash(c);
-      const seen = new Set([...live, ...older].map(keyOf));
-      setOlder((prev) => [...prev, ...(page.items ?? []).filter((i) => !seen.has(keyOf(i)))]);
-      setCursor(page.next_cursor !== null && page.next_cursor !== undefined ? String(page.next_cursor) : null);
-    } catch (e) {
-      setErr(e instanceof ApiError ? e.message : '加载失败');
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const items = useMemo(() => (found ? found : [...live, ...older]), [found, live, older]);
+  const search = usePages<FlashItem>(
+    query,
+    async (_, signal) => ({ items: (await api.searchFlash(query, signal)).items ?? [], next: null }),
+    query !== '',
+  );
+  // 首屏由实时推送给出，这里只管更早的部分
+  const older = usePages<FlashItem>(
+    'live',
+    async (cursor, signal) => {
+      const page = await api.flash(cursor, signal);
+      return { items: page.items ?? [], next: nextCursor(page, cursor) };
+    },
+    false,
+  );
+  const { busy, error } = query ? search : older;
+  const items = useMemo(
+    () => uniqueBy(query ? search.items : [...live, ...older.items], flashKey),
+    [query, search.items, live, older.items],
+  );
 
   const submit = (v: string) => {
     setKw(v);
@@ -116,12 +87,12 @@ export function FlashFeed({ live, fresh, now }: Props) {
         ))}
       </div>
 
-      {err && <div className="err">{err}</div>}
+      {error && <div className="err">{error}</div>}
 
       <div className="panel-body" ref={bodyRef}>
-        {found && (
+        {query && !busy && !error && (
           <div style={{ padding: '7px 13px', fontSize: 11, color: 'var(--fg-mute)', fontFamily: 'var(--mono)' }}>
-            「{query}」命中 {found.length} 条{found.length >= 150 ? '（上限 150）' : ''}
+            「{query}」命中 {items.length} 条{items.length >= 150 ? '（上限 150）' : ''}
           </div>
         )}
 
@@ -133,20 +104,23 @@ export function FlashFeed({ live, fresh, now }: Props) {
           </div>
         )}
 
-        {!busy && !items.length && <div className="empty">{query ? '没有匹配的快讯' : '等待快讯推送…'}</div>}
+        {!busy && !error && !items.length && (
+          <div className="empty">{query ? '没有匹配的快讯' : '等待快讯推送…'}</div>
+        )}
 
         {items.map((it) => {
-          const k = keyOf(it);
+          const k = flashKey(it);
+          const url = safeUrl(it.url);
           return (
-            <article key={k} className={`flash-item${!found && fresh.has(k) ? ' fresh' : ''}`}>
+            <article key={k} className={`flash-item${!query && fresh.has(k) ? ' fresh' : ''}`}>
               <div className="flash-time">
                 {bjHM(it.time)}
-                <div style={{ fontSize: 9, opacity: 0.65 }}>{ago(new Date(it.time).getTime(), now)}</div>
+                <div style={{ fontSize: 9, opacity: 0.65 }}>{ago(parseTime(it.time), now)}</div>
               </div>
               <div>
-                <div className="flash-text">{highlight(it.content, found ? query : '')}</div>
-                {it.url && (
-                  <a className="flash-link" href={it.url} target="_blank" rel="noreferrer noopener">
+                <div className="flash-text">{highlight(it.content, query)}</div>
+                {url && (
+                  <a className="flash-link" href={url} target="_blank" rel="noreferrer noopener">
                     原文 ↗
                   </a>
                 )}
@@ -155,11 +129,15 @@ export function FlashFeed({ live, fresh, now }: Props) {
           );
         })}
 
-        {!found && items.length > 0 && (
-          <button className="more" onClick={loadMore} disabled={busy}>
-            {busy ? '加载中…' : '加载更早快讯'}
-          </button>
-        )}
+        {!query &&
+          items.length > 0 &&
+          (older.next === null ? (
+            <div className="empty">没有更早的内容了</div>
+          ) : (
+            <button className="more" onClick={() => older.load(older.next ?? timeCursor(live))} disabled={busy}>
+              {busy ? '加载中…' : '加载更早快讯'}
+            </button>
+          ))}
       </div>
     </section>
   );

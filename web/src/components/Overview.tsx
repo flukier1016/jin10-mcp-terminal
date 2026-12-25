@@ -5,6 +5,8 @@ import { ago, fmtInterval, fmtPct, fmtPrice, sign } from '../lib/format';
 
 interface Props {
   meta: UniverseMeta | null;
+  /** 实时推送里的覆盖度；旧版服务端没有，那就用 meta 里的。 */
+  coverage?: Coverage;
   quotes: Map<string, QuoteTick>;
   now: number;
   onPick: (code: string) => void;
@@ -27,21 +29,22 @@ interface Group {
   key: string;
   label: string;
   cells: Cell[];
-  avg: number;
+  /** 一个品种都还没覆盖到时为 null，和真的平盘（0）分开。 */
+  avg: number | null;
   up: number;
   down: number;
   covered: number;
 }
 
+/** 平盘和待更新的格子。颜色取自主题变量，写死的半透明白在日间模式下看不见。 */
+const NEUTRAL = { bg: 'color-mix(in srgb, var(--fg-mute) 8%, transparent)', border: 'var(--line)', cls: 'flat' };
+
 /** 涨跌幅 → 色阶。用 |pct| 分五档，比线性插值更容易一眼分出强弱。 */
 function heat(pct: number | null): { bg: string; border: string; cls: string } {
-  if (pct === null || !Number.isFinite(pct)) {
-    return { bg: 'rgba(255,255,255,0.03)', border: 'rgba(255,255,255,0.07)', cls: 'flat' };
-  }
+  if (!pct) return NEUTRAL;
   const a = Math.abs(pct);
   const step = a >= 3 ? 1 : a >= 1.5 ? 0.78 : a >= 0.7 ? 0.56 : a >= 0.25 ? 0.36 : 0.18;
-  const dir = pct > 0 ? 'up' : pct < 0 ? 'down' : 'flat';
-  if (dir === 'flat') return { bg: 'rgba(255,255,255,0.035)', border: 'rgba(255,255,255,0.08)', cls: 'flat' };
+  const dir = pct > 0 ? 'up' : 'down';
   return {
     bg: `color-mix(in srgb, var(--${dir}) ${Math.round(step * 26)}%, transparent)`,
     border: `color-mix(in srgb, var(--${dir}) ${Math.round(step * 55)}%, transparent)`,
@@ -50,34 +53,36 @@ function heat(pct: number | null): { bg: string; border: string; cls: string } {
 }
 
 /** 中心发散条：正负从中线向两侧生长。 */
-function DivergingBar({ value, max }: { value: number; max: number }) {
-  const w = max > 0 ? Math.min(50, (Math.abs(value) / max) * 50) : 0;
-  const up = value >= 0;
+function DivergingBar({ value, max }: { value: number | null; max: number }) {
+  const w = value !== null && max > 0 ? Math.min(50, (Math.abs(value) / max) * 50) : 0;
+  const up = value !== null && value >= 0;
   return (
     <div className="dbar">
       <div className="dbar-axis" />
-      <div
-        className={`dbar-fill ${up ? 'up' : 'down'}`}
-        style={up ? { left: '50%', width: `${w}%` } : { right: '50%', width: `${w}%` }}
-      />
+      {value !== null && (
+        <div
+          className={`dbar-fill ${up ? 'up' : 'down'}`}
+          style={up ? { left: '50%', width: `${w}%` } : { right: '50%', width: `${w}%` }}
+        />
+      )}
     </div>
   );
 }
 
-export function Overview({ meta, quotes, now, onPick }: Props) {
+export function Overview({ meta, coverage, quotes, now, onPick }: Props) {
   const [groupBy, setGroupBy] = useState<GroupBy>('region');
-  const [cov, setCov] = useState<Coverage | null>(null);
+  const [switched, setSwitched] = useState<Coverage | null>(null);
   const [switching, setSwitching] = useState(false);
 
-  useEffect(() => {
-    if (meta?.coverage) setCov(meta.coverage);
-  }, [meta]);
+  // 刚切换完先用接口的答复，下一次推送一到就以推送为准
+  useEffect(() => setSwitched(null), [coverage]);
+  const cov = switched ?? coverage ?? meta?.coverage;
 
   const flipScope = async () => {
     if (!cov || switching) return;
     setSwitching(true);
     try {
-      setCov(await setScope(cov.scope === 'core' ? 'full' : 'core'));
+      setSwitched(await setScope(cov.scope === 'core' ? 'full' : 'core'));
     } catch {
       /* 保持原状 */
     } finally {
@@ -113,7 +118,7 @@ export function Overview({ meta, quotes, now, onPick }: Props) {
 
     const gs: Group[] = [...byKey.entries()].map(([key, list]) => {
       const known = list.filter((c) => c.pct !== null);
-      const avg = known.length ? known.reduce((s, c) => s + (c.pct ?? 0), 0) / known.length : 0;
+      const avg = known.length ? known.reduce((s, c) => s + (c.pct ?? 0), 0) / known.length : null;
       return {
         key,
         label: labels[key] ?? key,
@@ -124,7 +129,7 @@ export function Overview({ meta, quotes, now, onPick }: Props) {
         covered: known.length,
       };
     });
-    gs.sort((a, b) => b.avg - a.avg);
+    gs.sort((a, b) => (b.avg ?? -Infinity) - (a.avg ?? -Infinity) || 0);
 
     const known = cells.filter((c) => c.pct !== null);
     const sorted = [...known].sort((a, b) => (b.pct ?? 0) - (a.pct ?? 0));
@@ -144,14 +149,14 @@ export function Overview({ meta, quotes, now, onPick }: Props) {
         down: known.filter((c) => (c.pct ?? 0) < 0).length,
         flat: known.filter((c) => (c.pct ?? 0) === 0).length,
       },
-      maxAbsAvg: Math.max(0.1, ...gs.map((g) => Math.abs(g.avg))),
+      maxAbsAvg: Math.max(0.1, ...gs.map((g) => Math.abs(g.avg ?? 0))),
       coveredAll: known.length,
       totalAll: cells.length,
     };
   }, [meta, quotes, groupBy]);
 
   const breadthTotal = Math.max(1, breadth.up + breadth.down + breadth.flat);
-  const bullPct = (breadth.up / breadthTotal) * 100;
+  const bullPct = coveredAll ? (breadth.up / breadthTotal) * 100 : null;
 
   return (
     <div className="ov">
@@ -173,8 +178,14 @@ export function Overview({ meta, quotes, now, onPick }: Props) {
             <span className="up num">▲ {breadth.up} 涨</span>
             <span className="flat num">— {breadth.flat} 平</span>
             <span className="down num">▼ {breadth.down} 跌</span>
-            <span className="num" style={{ marginLeft: 'auto', color: bullPct >= 50 ? 'var(--up)' : 'var(--down)' }}>
-              多头占比 {bullPct.toFixed(0)}%
+            <span
+              className="num"
+              style={{
+                marginLeft: 'auto',
+                color: bullPct === null ? 'var(--fg-mute)' : bullPct >= 50 ? 'var(--up)' : 'var(--down)',
+              }}
+            >
+              多头占比 {bullPct === null ? '—' : `${bullPct.toFixed(0)}%`}
             </span>
           </div>
         </div>
@@ -188,7 +199,7 @@ export function Overview({ meta, quotes, now, onPick }: Props) {
                 <span className="num up">{fmtPct(c.pct)}</span>
               </button>
             ))}
-            {!movers.top.length && <span className="mover-none">全线下跌</span>}
+            {!movers.top.length && <span className="mover-none">{coveredAll ? '无上涨品种' : '等待行情数据'}</span>}
           </div>
           <div className="mover-col">
             <label>领跌</label>
@@ -198,7 +209,7 @@ export function Overview({ meta, quotes, now, onPick }: Props) {
                 <span className="num down">{fmtPct(c.pct)}</span>
               </button>
             ))}
-            {!movers.bottom.length && <span className="mover-none">全线上涨</span>}
+            {!movers.bottom.length && <span className="mover-none">{coveredAll ? '无下跌品种' : '等待行情数据'}</span>}
           </div>
         </div>
 

@@ -1,5 +1,6 @@
 import { memo } from 'react';
-import type { ConnState, QuotaSnapshot } from '../types';
+import type { ConnState } from '../types';
+import type { QuotaState } from '../lib/useStream';
 import { bjTime, countdown, fmtInterval } from '../lib/format';
 import { ExportMenu } from './ExportMenu';
 
@@ -12,7 +13,7 @@ const TOOL_LABEL: Record<string, string> = {
 
 interface Props {
   conn: ConnState;
-  quota: QuotaSnapshot | null;
+  quota: QuotaState | null;
   now: number;
   scheme: 'cn' | 'western';
   onScheme: () => void;
@@ -98,7 +99,7 @@ function HeaderInner({
                 <span>重置</span>
               </label>
               <b className="num" style={{ fontSize: 11, color: 'var(--fg-dim)' }}>
-                {countdown(quota.resetInMs)}
+                {countdown(quota.resetAt - now)}
               </b>
             </div>
           )}

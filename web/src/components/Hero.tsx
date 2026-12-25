@@ -28,7 +28,7 @@ function HeroInner({ code, tick, now }: Props) {
       </div>
 
       <div className={`hero-chg ${s}`}>
-        <span>{q ? fmtDelta(q.ups_price) : '—'}</span>
+        <span>{q ? fmtDelta(q.ups_price, q.close) : '—'}</span>
         <span>{q ? fmtPct(q.ups_percent) : '—'}</span>
       </div>
 

@@ -1,6 +1,9 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ApiError, research, type WisburgDetail, type WisburgItem, type WisburgPage } from '../lib/api';
+import { uniqueBy } from '../lib/feed';
 import { bjFull } from '../lib/format';
+import { safeUrl } from '../lib/links';
+import { usePages } from '../lib/usePages';
 
 type Source =
   | { kind: 'feed'; label: string }
@@ -47,48 +50,13 @@ export function Research({ onOpen }: Props) {
   const [idx, setIdx] = useState(0);
   const [kw, setKw] = useState('');
   const [query, setQuery] = useState('');
-  const [page, setPage] = useState<WisburgPage | null>(null);
-  const [items, setItems] = useState<WisburgItem[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
 
   const source = SOURCES[idx]!;
-
-  useEffect(() => {
-    const ac = new AbortController();
-    setBusy(true);
-    setErr(null);
-    setItems([]);
-    setPage(null);
-    fetchPage(source, query ? { query } : {}, ac.signal)
-      .then((p) => {
-        setPage(p);
-        setItems(p.items ?? []);
-      })
-      .catch((e) => {
-        if (ac.signal.aborted) return;
-        setErr(e instanceof ApiError ? e.message : '加载失败');
-      })
-      .finally(() => !ac.signal.aborted && setBusy(false));
-    return () => ac.abort();
-  }, [idx, query, source]);
-
-  const more = useCallback(async () => {
-    if (!page?.next_cursor) return;
-    setBusy(true);
-    try {
-      const next = await fetchPage(source, { after: page.next_cursor, ...(query ? { query } : {}) });
-      setPage(next);
-      setItems((prev) => {
-        const seen = new Set(prev.map((i) => i.id));
-        return [...prev, ...(next.items ?? []).filter((i) => !seen.has(i.id))];
-      });
-    } catch (e) {
-      setErr(e instanceof ApiError ? e.message : '加载失败');
-    } finally {
-      setBusy(false);
-    }
-  }, [page, source, query]);
+  const { items: loaded, busy, error, next, load } = usePages<WisburgItem>(`${idx}|${query}`, async (after, signal) => {
+    const page = await fetchPage(source, { after, query }, signal);
+    return { items: page.items ?? [], next: page.has_more ? page.next_cursor : null };
+  });
+  const items = uniqueBy(loaded, (it) => it.id);
 
   const open = (it: WisburgItem) => {
     if (source.kind === 'images') return;
@@ -165,7 +133,7 @@ export function Research({ onOpen }: Props) {
         </div>
       </section>
 
-      {err && <div className="err">{err}</div>}
+      {error && <div className="err">{error}</div>}
 
       {source.kind === 'images' ? (
         <div className="img-grid">
@@ -195,7 +163,9 @@ export function Research({ onOpen }: Props) {
             </div>
           )}
 
-          {!busy && !items.length && <div className="empty">{query ? `「${query}」没有结果` : '暂无内容'}</div>}
+          {!busy && !error && !items.length && (
+            <div className="empty">{query ? `「${query}」没有结果` : '暂无内容'}</div>
+          )}
 
           {items.map((it) => (
             <article
@@ -223,8 +193,8 @@ export function Research({ onOpen }: Props) {
         </div>
       )}
 
-      {page?.has_more && items.length > 0 && (
-        <button className="more" onClick={more} disabled={busy}>
+      {next && items.length > 0 && (
+        <button className="more" onClick={() => load(next)} disabled={busy}>
           {busy ? '加载中…' : '加载更多'}
         </button>
       )}
@@ -261,6 +231,8 @@ export function ResearchModal({
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
+  const url = safeUrl(data?.url);
+
   return (
     <div className="overlay" onClick={onClose}>
       <div
@@ -275,8 +247,8 @@ export function ResearchModal({
             智堡 · {target.kind === 'article' ? '文章' : '研报'}
           </span>
           <div className="spacer" />
-          {data?.url && (
-            <a className="chip" href={data.url} target="_blank" rel="noreferrer noopener">
+          {url && (
+            <a className="chip" href={url} target="_blank" rel="noreferrer noopener">
               原文 ↗
             </a>
           )}
@@ -301,7 +273,7 @@ export function ResearchModal({
                 <span>{data.time ? bjFull(data.time) : ''}</span>
                 <span>ID {data.id}</span>
               </div>
-              <Markdown text={data.content} />
+              <Markdown text={data.content ?? ''} />
             </>
           )}
         </div>

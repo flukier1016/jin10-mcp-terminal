@@ -1,0 +1,111 @@
+import { render, screen } from '@testing-library/react';
+import { StrictMode, type ComponentProps } from 'react';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { Chart } from '../src/components/Chart';
+import { charts } from './fakeCharts';
+import { NOW, bars } from './support';
+
+vi.mock('lightweight-charts', () => import('./fakeCharts'));
+
+type Props = ComponentProps<typeof Chart>;
+
+const base: Props = { code: 'XAUUSD', bars: [], scheme: 'cn', theme: 'dark', loading: false };
+const chart = () => charts.at(-1)!;
+
+describe('K 线图', () => {
+  beforeEach(() => {
+    charts.length = 0;
+  });
+
+  it('换到没有数据的品种时清空旧蜡烛，新品种的实时价也不会画到旧蜡烛上', () => {
+    const view = render(<Chart {...base} bars={bars('4020', '4026.47')} livePrice={4026.47} />);
+    expect(chart().candle.data).toHaveLength(2);
+
+    view.rerender(<Chart {...base} code="EURUSD" bars={[]} livePrice={1.1399} />);
+    expect(chart().candle.data).toEqual([]);
+    expect(chart().volume.data).toEqual([]);
+    expect(screen.getByText('暂无 K 线数据')).toBeTruthy();
+
+    view.rerender(<Chart {...base} code="EURUSD" bars={[]} livePrice={1.1401} />);
+    expect(chart().candle.data).toEqual([]);
+  });
+
+  it('只在换品种后的第一份数据到来时铺满，后续推送保留用户的缩放', () => {
+    const view = render(<Chart {...base} bars={bars('1', '2')} />);
+    expect(chart().fits).toBe(1);
+
+    view.rerender(<Chart {...base} bars={bars('1', '2', '3')} />);
+    view.rerender(<Chart {...base} bars={bars('2', '3', '4')} />);
+    expect(chart().fits).toBe(1);
+
+    view.rerender(<Chart {...base} code="EURUSD" bars={bars('1.13', '1.14')} />);
+    expect(chart().fits).toBe(2);
+  });
+
+  it('切换主题或涨跌配色不会重置缩放，也不会丢掉已经画上去的实时价', () => {
+    const data = bars('10', '20');
+    const view = render(<Chart {...base} bars={data} />);
+    view.rerender(<Chart {...base} bars={data} livePrice={22} />);
+    const volumeColor = chart().volume.data[0]!.color;
+
+    view.rerender(<Chart {...base} bars={data} livePrice={22} theme="light" scheme="western" />);
+    expect(chart().fits).toBe(1);
+    expect(chart().candle.data.at(-1)!.close).toBe(22);
+    expect(chart().volume.data[0]!.color).not.toBe(volumeColor);
+  });
+
+  it.each([
+    ['EURUSD', ['1.13990', '1.14010'], 5],
+    ['USDJPY', ['163.569', '163.6'], 3],
+    ['XAUUSD', ['4026.47', '4027'], 2],
+    ['DJI', ['45112', '45120'], 2],
+  ])('%s 的坐标轴精度跟着报价走', (code, closes, precision) => {
+    render(<Chart {...base} code={code} bars={bars(...closes)} />);
+    expect(chart().candle.options.priceFormat).toEqual({
+      type: 'price',
+      precision,
+      minMove: Number(`1e-${precision}`),
+    });
+  });
+
+  it('实时价推动最后一根蜡烛，并撑开它的高低点', () => {
+    const data = bars('100', '101');
+    const view = render(<Chart {...base} bars={data} />);
+    view.rerender(<Chart {...base} bars={data} livePrice={103} />);
+    expect(chart().candle.data.at(-1)).toMatchObject({ open: 101, high: 103, low: 101, close: 103 });
+
+    view.rerender(<Chart {...base} bars={data} livePrice={99} />);
+    expect(chart().candle.data).toHaveLength(2);
+    expect(chart().candle.data.at(-1)).toMatchObject({ low: 99, close: 99 });
+  });
+
+  it('换上新的 K 线后，最后一根仍停在更新的实时价上', () => {
+    const view = render(<Chart {...base} bars={bars('100', '101')} livePrice={103} />);
+    view.rerender(<Chart {...base} bars={bars('100', '102')} livePrice={103} />);
+    expect(chart().candle.data.at(-1)!.close).toBe(103);
+  });
+
+  it('严格模式下图表会建两次，留下来的那张同样要铺满', () => {
+    render(
+      <StrictMode>
+        <Chart {...base} bars={bars('1', '2')} />
+      </StrictMode>,
+    );
+    expect(charts).toHaveLength(2);
+    expect(chart().fits).toBe(1);
+  });
+
+  it('时间轴整体平移八小时，直接显示北京时间', () => {
+    render(<Chart {...base} bars={bars('1')} />);
+    const shown = new Date(chart().candle.data[0]!.time * 1000).toISOString();
+    expect(new Date(NOW).toISOString()).toBe('2026-07-23T04:00:00.000Z');
+    expect(shown).toBe('2026-07-23T12:00:00.000Z');
+  });
+
+  it('加载中和没有数据给出不同提示，卸载时销毁图表', () => {
+    const view = render(<Chart {...base} loading />);
+    expect(screen.getByText('加载 K 线…')).toBeTruthy();
+    view.unmount();
+    expect(chart().removed).toBe(true);
+  });
+});

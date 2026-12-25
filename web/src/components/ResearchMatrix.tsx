@@ -7,7 +7,9 @@ import {
   type MatrixGrid,
   type MatrixStats,
 } from '../lib/api';
+import { uniqueBy } from '../lib/feed';
 import { bjFull } from '../lib/format';
+import { usePages } from '../lib/usePages';
 
 const CATEGORY_LABEL: Record<string, string> = {
   ib: '投行研报',
@@ -23,20 +25,38 @@ const CATEGORY_LABEL: Record<string, string> = {
 
 const STANCE_ORDER = ['偏多', '偏空', '分歧', '中性'];
 
+/** 筛选条件，字段名和检索接口的参数名一致；空串表示不限。 */
+const NO_FILTERS = { q: '', category: '', topic: '', stance: '', company: '', horizon: '', region: '' };
+type Filters = typeof NO_FILTERS;
+
+const FILTER_LABEL: Record<keyof Filters, string> = {
+  q: '关键词',
+  category: '类别',
+  topic: '主题',
+  stance: '观点',
+  company: '公司',
+  horizon: '期限',
+  region: '地区',
+};
+
+/** 卡片上可以点的标签，点了就按对应字段筛选。 */
+const TAG_FILTERS = ['topic', 'company', 'stance', 'horizon', 'region'] as const;
+
 export function ResearchMatrix() {
   const [stats, setStats] = useState<MatrixStats | null>(null);
   const [facets, setFacets] = useState<MatrixFacet[]>([]);
   const [grid, setGrid] = useState<MatrixGrid | null>(null);
-  const [items, setItems] = useState<MatrixDocument[]>([]);
-  const [total, setTotal] = useState(0);
   const [kw, setKw] = useState('');
-  const [query, setQuery] = useState('');
-  const [topic, setTopic] = useState('');
-  const [stance, setStance] = useState('');
-  const [category, setCategory] = useState('');
+  const [filters, setFilters] = useState(NO_FILTERS);
   const [detailKey, setDetailKey] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+
+  const { topic, stance, category } = filters;
+  const setFilter = (name: keyof Filters, value: string) => {
+    if (name === 'q') setKw(value);
+    setFilters((current) => ({ ...current, [name]: value }));
+  };
+  const active = (Object.keys(filters) as Array<keyof Filters>).filter((name) => filters[name]);
 
   useEffect(() => {
     const ac = new AbortController();
@@ -52,31 +72,20 @@ export function ResearchMatrix() {
     return () => ac.abort();
   }, []);
 
-  useEffect(() => {
-    const ac = new AbortController();
-    setBusy(true);
-    setErr(null);
-    matrix
-      .search(
-        {
-          ...(query ? { q: query } : {}),
-          ...(topic ? { topic } : {}),
-          ...(stance ? { stance } : {}),
-          ...(category ? { category } : {}),
-          limit: 30,
-        },
-        ac.signal,
-      )
-      .then((result) => {
-        setItems(result.items);
-        setTotal(result.total);
-      })
-      .catch((error) => {
-        if (!ac.signal.aborted) setErr(error instanceof ApiError ? error.message : '矩阵检索失败');
-      })
-      .finally(() => !ac.signal.aborted && setBusy(false));
-    return () => ac.abort();
-  }, [query, topic, stance, category]);
+  const {
+    items: loaded,
+    total,
+    busy,
+    error,
+    next,
+    load,
+  } = usePages<MatrixDocument>(JSON.stringify(filters), async (cursor, signal) => {
+    const offset = Number(cursor ?? 0);
+    const page = await matrix.search({ ...filters, limit: 30, offset: offset || undefined }, signal);
+    const end = offset + page.items.length;
+    return { ...page, next: page.items.length && end < page.total ? String(end) : null };
+  });
+  const items = uniqueBy(loaded, (item) => item.docKey);
 
   const topics = useMemo(
     () => facets.filter((facet) => facet.dimension === 'topic').slice(0, 14),
@@ -89,26 +98,6 @@ export function ResearchMatrix() {
     return STANCE_ORDER.filter((value) => found.has(value));
   }, [grid]);
   const maxCell = Math.max(1, ...(grid?.cells.map((cell) => cell.count) ?? [1]));
-
-  const loadMore = async () => {
-    setBusy(true);
-    try {
-      const result = await matrix.search({
-        ...(query ? { q: query } : {}),
-        ...(topic ? { topic } : {}),
-        ...(stance ? { stance } : {}),
-        ...(category ? { category } : {}),
-        limit: 30,
-        offset: items.length,
-      });
-      setItems((current) => [...current, ...result.items.filter((item) => !current.some((x) => x.docKey === item.docKey))]);
-      setTotal(result.total);
-    } catch (error) {
-      setErr(error instanceof ApiError ? error.message : '加载更多失败');
-    } finally {
-      setBusy(false);
-    }
-  };
 
   return (
     <div className="matrix-page">
@@ -127,6 +116,7 @@ export function ResearchMatrix() {
       </section>
 
       {err && <div className="err">{err}</div>}
+      {error && <div className="err">{error}</div>}
 
       <div className="matrix-layout">
         <section className="panel matrix-grid-panel">
@@ -152,10 +142,10 @@ export function ResearchMatrix() {
                         key={`${row}:${column}`}
                         className={`matrix-cell${topic === row && stance === column ? ' on' : ''}`}
                         style={{ '--matrix-alpha': `${8 + intensity * 72}%` } as CSSProperties}
+                        disabled={!count}
                         onClick={() => {
                           const same = topic === row && stance === column;
-                          setTopic(same ? '' : row);
-                          setStance(same ? '' : column);
+                          setFilters((current) => ({ ...current, topic: same ? '' : row, stance: same ? '' : column }));
                         }}
                         aria-label={`${row}，${column}，${count} 篇`}
                       >
@@ -199,7 +189,7 @@ export function ResearchMatrix() {
           className="search matrix-search"
           onSubmit={(event) => {
             event.preventDefault();
-            setQuery(kw.trim());
+            setFilter('q', kw.trim());
           }}
         >
           <span aria-hidden="true">⌕</span>
@@ -214,10 +204,7 @@ export function ResearchMatrix() {
               type="button"
               className="close"
               aria-label="清空矩阵搜索"
-              onClick={() => {
-                setKw('');
-                setQuery('');
-              }}
+              onClick={() => setFilter('q', '')}
             >
               ×
             </button>
@@ -227,7 +214,7 @@ export function ResearchMatrix() {
           </button>
         </form>
         <div className="matrix-chips" aria-label="矩阵筛选">
-          <button type="button" className={!category ? 'on' : ''} onClick={() => setCategory('')}>
+          <button type="button" className={!category ? 'on' : ''} onClick={() => setFilter('category', '')}>
             全部 {number(stats?.documents)}
           </button>
           {categories.slice(0, 8).map((item) => (
@@ -235,7 +222,7 @@ export function ResearchMatrix() {
               type="button"
               key={item.key}
               className={category === item.key ? 'on' : ''}
-              onClick={() => setCategory(category === item.key ? '' : item.key)}
+              onClick={() => setFilter('category', category === item.key ? '' : item.key)}
             >
               {CATEGORY_LABEL[item.key] ?? item.key} {number(item.count)}
             </button>
@@ -247,25 +234,31 @@ export function ResearchMatrix() {
               type="button"
               key={item.value}
               className={topic === item.value ? 'on' : ''}
-              onClick={() => setTopic(topic === item.value ? '' : item.value)}
+              onClick={() => setFilter('topic', topic === item.value ? '' : item.value)}
             >
               {item.value} {number(item.count)}
             </button>
           ))}
         </div>
+        {active.length > 0 && (
+          <div className="matrix-chips compact" role="group" aria-label="已选条件">
+            {active.map((name) => (
+              <button type="button" key={name} className="on" title="取消这个条件" onClick={() => setFilter(name, '')}>
+                {FILTER_LABEL[name]} · {(name === 'category' && CATEGORY_LABEL[category]) || filters[name]} ×
+              </button>
+            ))}
+          </div>
+        )}
       </section>
 
       <div className="matrix-result-head">
-        <b>{number(total)} 篇命中</b>
-        {(query || topic || stance || category) && (
+        <b>{!items.length && busy ? '检索中…' : !items.length && error ? '检索失败' : `${number(total)} 篇命中`}</b>
+        {active.length > 0 && (
           <button
             type="button"
             onClick={() => {
               setKw('');
-              setQuery('');
-              setTopic('');
-              setStance('');
-              setCategory('');
+              setFilters(NO_FILTERS);
             }}
           >
             清除筛选
@@ -275,7 +268,7 @@ export function ResearchMatrix() {
 
       <div className="matrix-results" aria-busy={busy}>
         {busy && !items.length && [...Array(6)].map((_, index) => <div key={index} className="skel matrix-skeleton" />)}
-        {!busy && !items.length && (
+        {!busy && !error && !items.length && (
           <div className="empty">
             {stats?.documents ? '没有符合当前条件的研究' : '缓存数据库尚未挂载，请检查 MATRIX_DB_PATH / STATE_DIR'}
           </div>
@@ -302,19 +295,14 @@ export function ResearchMatrix() {
             </button>
             <div className="matrix-tags">
               {item.tags
-                .filter((tag) => ['topic', 'company', 'stance', 'horizon', 'region'].includes(tag.dimension))
+                .flatMap((tag) => {
+                  const name = TAG_FILTERS.find((filter) => filter === tag.dimension);
+                  return name ? [{ name, value: tag.value }] : [];
+                })
                 .slice(0, 10)
-                .map((tag) => (
-                  <button
-                    type="button"
-                    key={`${tag.dimension}:${tag.value}`}
-                    onClick={() => {
-                      if (tag.dimension === 'topic') setTopic(tag.value);
-                      else if (tag.dimension === 'stance') setStance(tag.value);
-                      else setQuery(tag.value);
-                    }}
-                  >
-                    {tag.value}
+                .map(({ name, value }) => (
+                  <button type="button" key={`${name}:${value}`} onClick={() => setFilter(name, value)}>
+                    {value}
                   </button>
                 ))}
             </div>
@@ -322,8 +310,8 @@ export function ResearchMatrix() {
         ))}
       </div>
 
-      {items.length < total && (
-        <button type="button" className="more" onClick={loadMore} disabled={busy}>
+      {next && (
+        <button type="button" className="more" onClick={() => load(next)} disabled={busy}>
           {busy ? '加载中…' : `加载更多（${number(items.length)}/${number(total)}）`}
         </button>
       )}
