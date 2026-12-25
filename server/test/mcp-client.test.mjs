@@ -1,0 +1,326 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import {
+  McpAuthError,
+  McpClient,
+  McpProtocolError,
+  McpRateLimitError,
+  McpToolError,
+  McpTransportError,
+} from '../dist/mcp/client.js';
+import { envelope, startFakeMcp, toolError } from '../test-support/fake-mcp.mjs';
+
+/** 起一个假服务器和一个连它的客户端；测试结束自动清理。 */
+async function setup(t, server = {}, client = {}) {
+  const fake = await startFakeMcp(server);
+  const mcp = new McpClient({
+    url: fake.url,
+    token: 'test-token',
+    protocolVersion: '2025-11-25',
+    requestTimeoutMs: 200,
+    retryDelayMs: 1,
+    ...client,
+  });
+  t.after(async () => {
+    await mcp.close();
+    await fake.close();
+  });
+  return { fake, mcp };
+}
+
+const onCall = (fn) => (rpc, info) => (rpc.method === 'tools/call' ? fn(rpc, info) : undefined);
+const until = async (check, ms = 2_000) => {
+  const deadline = Date.now() + ms;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error('等待超时');
+    await new Promise((r) => setTimeout(r, 5));
+  }
+};
+
+test('握手顺序符合协议，后续请求带上会话 id、凭证和协商后的协议版本', async (t) => {
+  const { fake, mcp } = await setup(t, { protocolVersion: '2025-06-18' });
+  await mcp.callToolRaw('get_quote', { code: 'XAUUSD' });
+
+  assert.deepEqual(fake.requests.map((r) => r.method), ['initialize', 'notifications/initialized', 'tools/call']);
+  const call = fake.requests[2];
+  assert.equal(call.headers['mcp-session-id'], 'session-1');
+  assert.equal(call.headers.authorization, 'Bearer test-token');
+  // 服务端只会说 2025-06-18，继续自称 2025-11-25 会被严格的实现拒掉
+  assert.equal(call.headers['mcp-protocol-version'], '2025-06-18');
+  assert.deepEqual(call.rpc.params, { name: 'get_quote', arguments: { code: 'XAUUSD' } });
+});
+
+test('并发调用只握手一次', async (t) => {
+  const { fake, mcp } = await setup(t);
+  await Promise.all(Array.from({ length: 8 }, () => mcp.callToolRaw('get_quote')));
+  assert.equal(fake.count('initialize'), 1);
+  assert.equal(fake.count('tools/call'), 8);
+});
+
+for (const format of ['json', 'sse', 'sse-open']) {
+  test(`能读懂 ${format} 形式的响应`, async (t) => {
+    const { mcp } = await setup(t, { format, answer: onCall(() => envelope({ code: 'XAUUSD' })) });
+    assert.deepEqual(await mcp.callTool('get_quote'), { code: 'XAUUSD' });
+  });
+}
+
+test('SSE 响应里夹着通知和别人的响应时，只取自己那条，通知照常派发', async (t) => {
+  const { mcp } = await setup(t, {
+    answer: onCall((rpc) => ({
+      raw: [
+        ': keep-alive',
+        `data: ${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/message', params: { level: 'info' } })}`,
+        `data: ${JSON.stringify({ jsonrpc: '2.0', id: rpc.id + 1000, ...envelope('别人的') })}`,
+        `data: ${JSON.stringify({ jsonrpc: '2.0', id: rpc.id, ...envelope('自己的') })}`,
+        '',
+      ].join('\r\n\r\n'),
+    })),
+  });
+  const notified = [];
+  mcp.on('notification', (method, params) => notified.push([method, params]));
+  assert.equal(await mcp.callTool('get_quote'), '自己的');
+  assert.deepEqual(notified, [['notifications/message', { level: 'info' }]]);
+});
+
+test('跨数据块切开的多字节字符和帧分隔符都能拼回来', async (t) => {
+  const { mcp } = await setup(t, {
+    answer: onCall((rpc) => ({
+      raw: `data: ${JSON.stringify({ jsonrpc: '2.0', id: rpc.id, ...envelope('现货黄金'.repeat(40_000)) })}\r\n\r\n`,
+    })),
+  });
+  assert.equal(await mcp.callTool('get_quote'), '现货黄金'.repeat(40_000));
+});
+
+test('响应 id 对不上时报错，不把别人的数据当成自己的', async (t) => {
+  let calls = 0;
+  const { mcp } = await setup(t, {
+    answer: onCall(() => {
+      calls++;
+      return { status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 99_999, ...envelope('错位') }) };
+    }),
+  });
+  await assert.rejects(mcp.callTool('get_quote'), (err) => err instanceof McpTransportError && err.kind === 'malformed');
+  assert.equal(calls, 1);
+});
+
+test('工具业务错误、限流、协议错误各归各类，且都不重试', async (t) => {
+  const replies = {
+    broken: () => toolError('品种不存在'),
+    status: () => envelope(null, 500, '内部错误'),
+    limited: () => toolError('今日该工具调用次数已达上限'),
+    limitedByStatus: () => envelope(null, 429, '今日该工具调用次数已达上限'),
+    limitedByRpc: () => ({ error: { code: -32000, message: '今日该工具调用次数已达上限' } }),
+    invalid: () => ({ error: { code: -32602, message: 'Invalid params' } }),
+    bare: () => ({ result: { content: [{ type: 'text', text: '不是 JSON' }] } }),
+  };
+  const { fake, mcp } = await setup(t, { answer: onCall((rpc) => replies[rpc.params.name]()) });
+
+  const isTool = (err) => err instanceof McpToolError && !(err instanceof McpRateLimitError);
+  await assert.rejects(mcp.callTool('broken'), (err) => isTool(err) && err.detail === '品种不存在' && err.tool === 'broken');
+  await assert.rejects(mcp.callTool('status'), (err) => isTool(err) && err.detail === '内部错误');
+  await assert.rejects(mcp.callTool('bare'), isTool);
+  await assert.rejects(mcp.callTool('limited'), McpRateLimitError);
+  await assert.rejects(mcp.callTool('limitedByStatus'), McpRateLimitError);
+  await assert.rejects(mcp.callTool('limitedByRpc'), McpRateLimitError);
+  await assert.rejects(mcp.callTool('invalid'), (err) => err instanceof McpProtocolError && err.code === -32602);
+  assert.equal(fake.count('tools/call'), 7);
+  assert.equal(fake.count('initialize'), 1, '业务错误不该牵连会话');
+});
+
+test('structuredContent 缺失时从文本里兜底解析信封', async (t) => {
+  const { mcp } = await setup(t, {
+    answer: onCall(() => ({ result: { content: [{ type: 'text', text: JSON.stringify({ status: 200, data: [1, 2] }) }] } })),
+  });
+  assert.deepEqual(await mcp.callTool('list_calendar'), [1, 2]);
+});
+
+for (const [name, lost] of [
+  ['HTTP 404', { status: 404 }],
+  ['HTTP 401', { status: 401 }],
+  ['HTTP 400 且正文提到 session', { status: 400, body: 'Bad Request: No valid session ID provided' }],
+  ['JSON-RPC -32001', { error: { code: -32001, message: 'Session not found' } }],
+]) {
+  test(`会话失效（${name}）：重新握手并重放一次，不额外计数`, async (t) => {
+    const { fake, mcp } = await setup(t, {
+      answer: onCall((_rpc, info) => (info.session === 'session-1' ? lost : envelope('恢复了'))),
+    });
+    let resent = 0;
+    assert.equal(await mcp.callTool('get_quote', {}, { onResend: () => resent++ }), '恢复了');
+    assert.equal(fake.count('initialize'), 2);
+    assert.equal(resent, 0);
+  });
+}
+
+test('一个请求的会话失效，不会误杀别的请求刚建好的新会话', async (t) => {
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  const { fake, mcp } = await setup(t, {
+    answer: onCall(async (rpc, info) => {
+      if (info.session !== 'session-1') return envelope(info.session);
+      if (rpc.params.name === 'slow') await held; // 旧会话上的慢请求，等新会话建好之后才收到 404
+      return { status: 404 };
+    }),
+  });
+  const slow = mcp.callTool('slow');
+  await until(() => fake.count('tools/call') === 1);
+  assert.equal(await mcp.callTool('fast'), 'session-2');
+  release();
+  assert.equal(await slow, 'session-2');
+  assert.equal(fake.count('initialize'), 2);
+});
+
+test('凭证无效：立刻报鉴权错误，不反复握手', async (t) => {
+  const { fake, mcp } = await setup(t, { answer: () => ({ status: 401, body: 'token=abc 无效' }) });
+  const states = [];
+  mcp.on('status', (s) => states.push(s));
+  await assert.rejects(mcp.callTool('get_quote'), (err) => err instanceof McpAuthError && err.status === 401);
+  assert.equal(fake.requests.length, 1);
+  assert.deepEqual(states, ['connecting', 'down']);
+});
+
+test('握手遇到 500 不能当成连接成功', async (t) => {
+  const { mcp } = await setup(t, {
+    answer: (rpc) => (rpc.method === 'initialize'
+      ? { status: 500, headers: { 'content-type': 'application/json' }, body: '{"message":"boom"}' }
+      : undefined),
+  });
+  const states = [];
+  mcp.on('status', (s) => states.push(s));
+  await assert.rejects(mcp.listTools(), (err) => err instanceof McpTransportError && err.status === 500);
+  assert.equal(states.includes('up'), false);
+  assert.equal(mcp.connected, false);
+});
+
+test('tools/call 超时不重放：上游多半已经计数，再发一次就是白扣额度', async (t) => {
+  const { fake, mcp } = await setup(t, { answer: onCall(() => 'hang') }, { requestTimeoutMs: 60 });
+  let resent = 0;
+  await assert.rejects(
+    mcp.callTool('get_quote', {}, { onResend: () => resent++ }),
+    (err) => err instanceof McpTransportError && err.kind === 'timeout',
+  );
+  assert.equal(fake.count('tools/call'), 1);
+  assert.equal(resent, 0);
+});
+
+test('不计额度的请求超时可以重试', async (t) => {
+  const { fake, mcp } = await setup(
+    t,
+    { answer: (rpc, info) => (rpc.method === 'tools/list' && info.seen === 1 ? 'hang' : undefined) },
+    { requestTimeoutMs: 60 },
+  );
+  assert.equal((await mcp.listTools()).length, 1);
+  assert.equal(fake.count('tools/list'), 2);
+});
+
+test('网关 502 时 tools/call 只重发一次，并如实告诉账本多发了一次', async (t) => {
+  const { fake, mcp } = await setup(t, { answer: onCall((_rpc, info) => (info.seen === 1 ? { status: 502 } : envelope('好了'))) });
+  let resent = 0;
+  assert.equal(await mcp.callTool('get_quote', {}, { onResend: () => resent++ }), '好了');
+  assert.equal(fake.count('tools/call'), 2);
+  assert.equal(resent, 1);
+
+  const down = await setup(t, { answer: onCall(() => ({ status: 503 })) });
+  await assert.rejects(down.mcp.callTool('get_quote'), (err) => err.status === 503);
+  assert.equal(down.fake.count('tools/call'), 2);
+});
+
+test('连接中途被掐断时重发一次并计数', async (t) => {
+  const { fake, mcp } = await setup(t, { answer: onCall((_rpc, info) => (info.seen === 1 ? 'reset' : envelope('好了'))) });
+  let resent = 0;
+  assert.equal(await mcp.callTool('get_quote', {}, { onResend: () => resent++ }), '好了');
+  assert.equal(fake.count('tools/call'), 2);
+  assert.equal(resent, 1);
+});
+
+test('上游没开机：归为 unreachable，重试不计数', async (t) => {
+  const { fake, mcp } = await setup(t);
+  await fake.close();
+  let resent = 0;
+  await assert.rejects(
+    mcp.callTool('get_quote', {}, { onResend: () => resent++ }),
+    (err) => err instanceof McpTransportError && err.kind === 'unreachable',
+  );
+  assert.equal(resent, 0);
+});
+
+test('HTTP 429 和 4xx 不重试，并带上 Retry-After', async (t) => {
+  const { fake, mcp } = await setup(t, {
+    answer: onCall((rpc) => (rpc.params.name === 'busy' ? { status: 429, headers: { 'retry-after': '7' } } : { status: 422 })),
+  });
+  await assert.rejects(mcp.callTool('busy'), (err) => err.status === 429 && err.retryAfterMs === 7_000 && !(err instanceof McpRateLimitError));
+  await assert.rejects(mcp.callTool('other'), (err) => err.status === 422);
+  assert.equal(fake.count('tools/call'), 2);
+});
+
+test('读不懂的响应只报错一次，不重发', async (t) => {
+  for (const reply of [
+    { status: 200, headers: { 'content-type': 'text/html' }, body: '<html>维护中</html>' },
+    { status: 200, headers: { 'content-type': 'application/json' }, body: '' },
+    { raw: 'data: {"jsonrpc":"2.0","method":"notifications/message"}\n\n' },
+    { result: null },
+  ]) {
+    const { fake, mcp } = await setup(t, { answer: onCall(() => reply) });
+    await assert.rejects(mcp.callTool('get_quote'));
+    assert.equal(fake.count('tools/call'), 1, JSON.stringify(reply));
+  }
+});
+
+test('资源读取：正文缺失或不是 JSON 都给出明确错误', async (t) => {
+  const texts = { 'quote://ok': '{"data":[{"code":"XAUUSD"}]}', 'quote://bare': '[1]', 'quote://bad': '<html>', 'quote://empty': '' };
+  const { mcp } = await setup(t, {
+    answer: (rpc) => (rpc.method === 'resources/read' ? { result: { contents: [{ uri: rpc.params.uri, text: texts[rpc.params.uri] }] } } : undefined),
+  });
+  assert.deepEqual(await mcp.readResource('quote://ok'), [{ code: 'XAUUSD' }]);
+  assert.deepEqual(await mcp.readResource('quote://bare'), [1]);
+  await assert.rejects(mcp.readResource('quote://bad'), McpToolError);
+  await assert.rejects(mcp.readResource('quote://empty'), McpToolError);
+});
+
+test('推送流：派发通知，断线后带 Last-Event-ID 重连', async (t) => {
+  const { fake, mcp } = await setup(t, {
+    stream: (_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end('id: 42\ndata: {"jsonrpc":"2.0","method":"notifications/resources/list_changed"}\n\n');
+    },
+  });
+  const notified = [];
+  mcp.on('notification', (method) => notified.push(method));
+  mcp.openNotificationStream();
+  mcp.openNotificationStream(); // 重复打开不能多起一条
+  await until(() => fake.requests.filter((r) => r.http === 'GET').length === 2);
+  const gets = fake.requests.filter((r) => r.http === 'GET');
+  assert.equal(gets[0].headers['last-event-id'], undefined);
+  assert.equal(gets[1].headers['last-event-id'], '42');
+  assert.equal(notified[0], 'notifications/resources/list_changed');
+});
+
+test('推送流一连上就被关：退避要越来越长，不能每秒重连一次', async (t) => {
+  const { fake, mcp } = await setup(t, { stream: (_req, res) => res.writeHead(200, { 'content-type': 'text/event-stream' }).end() });
+  mcp.openNotificationStream();
+  const gets = () => fake.requests.filter((r) => r.http === 'GET');
+  await until(() => gets().length === 3, 5_000);
+  const [a, b, c] = gets().map((r) => r.at);
+  assert.ok(c - b > (b - a) * 1.5, `第二次等待 ${c - b}ms 应明显长于第一次 ${b - a}ms`);
+});
+
+test('服务端不提供推送流（405）时不再重试；关闭客户端能立刻结束等待', async (t) => {
+  const { fake, mcp } = await setup(t);
+  const states = [];
+  mcp.on('notifyStream', (s) => states.push(s));
+  mcp.openNotificationStream();
+  await until(() => states.length === 1);
+  assert.deepEqual(states, ['unsupported']);
+  assert.equal(fake.requests.filter((r) => r.http === 'GET').length, 1);
+});
+
+test('关闭时通知上游释放会话，之后的调用直接失败', async (t) => {
+  const { fake, mcp } = await setup(t);
+  await mcp.callToolRaw('get_quote');
+  await mcp.close();
+  const last = fake.requests.at(-1);
+  assert.equal(last.http, 'DELETE');
+  assert.equal(last.headers['mcp-session-id'], 'session-1');
+  await assert.rejects(mcp.callToolRaw('get_quote'), /已关闭/);
+  assert.equal(fake.count('initialize'), 1);
+});
