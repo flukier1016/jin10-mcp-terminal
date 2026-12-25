@@ -124,6 +124,9 @@ const LEASE_MS = 90_000;
 const DETAIL_REST_MS = 7 * 86_400_000;
 const DETAIL_DUE = `detail_status != 'complete' AND (detail_attempts < 3 OR updated_at < ?)`;
 
+/** 只读部署抄数据库时，源头一直在变的话最多重抄这么多次。 */
+const COPY_TRIES = 10;
+
 /** 没有正文权限时，摘要最多给这么多字：有的来源把整篇正文放在摘要里。 */
 const SUMMARY_SHOWN = 1_200;
 
@@ -172,6 +175,36 @@ function removeOrphanCopies(): void {
   }
 }
 
+/**
+ * 抄一份数据库。静态快照通常不含 WAL，有的话一并抄过去，在副本上完成恢复。
+ *
+ * 源头可能正有别的进程在写。两个文件是先后抄的，中间赶上日志归并，拼起来就是坏库，所以抄完变了就重抄。
+ */
+function copyDatabase(file: string, target: string): void {
+  const parts = ['', '-wal'];
+  const stamp = () =>
+    parts.map((part) => {
+      const stat = fs.statSync(file + part, { throwIfNoEntry: false, bigint: true });
+      return stat ? `${stat.ino} ${stat.size} ${stat.mtimeNs}` : '';
+    });
+  for (let i = 0; i < COPY_TRIES; i++) {
+    const before = stamp();
+    parts.forEach((part, n) => {
+      fs.rmSync(target + part, { force: true });
+      if (!before[n]) return;
+      try {
+        fs.copyFileSync(file + part, target + part);
+        fs.chmodSync(target + part, 0o600);
+      } catch (error) {
+        // 同步刚好跑完，日志并进主文件就没了；下面会发现变了，重抄
+        if ((error as { code?: string }).code !== 'ENOENT') throw error;
+      }
+    });
+    if (stamp().join() === before.join()) return;
+  }
+  throw new Error('数据库一直有别的进程在写，抄不出完整的一份；请等同步跑完再启动');
+}
+
 function isRunning(pid: number): boolean {
   try {
     process.kill(pid, 0);
@@ -206,13 +239,7 @@ export class ResearchMatrix {
       copies.add(runtimeDir);
       databaseFile = path.join(runtimeDir, 'matrix.sqlite');
       try {
-        fs.copyFileSync(file, databaseFile);
-        fs.chmodSync(databaseFile, 0o600);
-        // 静态快照通常不含 WAL；若运维侧一并提供，则复制后在临时目录完成恢复。
-        if (fs.existsSync(`${file}-wal`)) {
-          fs.copyFileSync(`${file}-wal`, `${databaseFile}-wal`);
-          fs.chmodSync(`${databaseFile}-wal`, 0o600);
-        }
+        copyDatabase(file, databaseFile);
       } catch (error) {
         fs.rmSync(runtimeDir, { recursive: true, force: true });
         throw error;

@@ -232,6 +232,39 @@ test('只读部署拷贝数据库时，还没并进主文件的最新内容也�
   assert.equal(copy.stats().documents, 1);
 });
 
+test('只读部署抄库的时候正好有同步在写：抄到一半变了就重抄；一直在变就说清楚，不拿拼起来的坏库凑合', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'matrix-live-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'matrix.sqlite');
+  const writer = new ResearchMatrix(file);
+  t.after(() => writer.close());
+  let id = 0;
+  const write = (count) => { for (let i = 0; i < count; i++) writer.upsertWisburgItem('report:ib', { id: String(++id), title: `第${id}篇`, summary: '黄金与美元实际利率。'.repeat(40), time: '' }); };
+  write(60);
+  const copyFile = fs.copyFileSync.bind(fs);
+  let interruptions = 1;
+  t.mock.method(fs, 'copyFileSync', (from, to) => {
+    copyFile(from, to);
+    // 主文件抄完、日志还没抄，同步那边正好把日志并进主文件，又接着往下写
+    if (from === file && interruptions-- > 0) { write(60); writer.db.pragma('wal_checkpoint(TRUNCATE)'); write(5); }
+  });
+  const copy = new ResearchMatrix(file, { readOnly: true });
+  assert.equal(copy.db.pragma('quick_check', { simple: true }), 'ok');
+  assert.equal(copy.stats().documents, 125);
+  copy.close();
+
+  const before = leftovers().length;
+  interruptions = Infinity;
+  assert.throws(() => new ResearchMatrix(file, { readOnly: true }), /一直有别的进程在写/);
+  assert.equal(leftovers().length, before);
+
+  // 同步刚好跑完：主文件抄好了，正要抄日志，日志已经并掉删了
+  fs.copyFileSync.mock.mockImplementation((from, to) => { copyFile(from, to); if (from === file && writer.db.open) { write(3); writer.close(); } });
+  const last = new ResearchMatrix(file, { readOnly: true });
+  assert.equal(last.stats().documents, id);
+  last.close();
+});
+
 test('上次被强行结束时留下的临时副本，下次启动清掉；别的进程正在用的、不是我们建的都不碰', (t) => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'matrix-orphan-')), 'matrix.sqlite');
   new ResearchMatrix(file).close();
