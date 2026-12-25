@@ -256,5 +256,9 @@ test('今日日历按北京时间的今天取，按时间排序，可以按星�
   const titles = ({ data }) => [data.calendar.released, data.calendar.upcoming].map((list) => list.map((e) => e.title));
   assert.deepEqual(titles(report(t, { calendar })), [['早'], ['跨区', '晚']]);
   t.mock.timers.reset();
-  assert.deepEqual(titles(report(t, { calendar }, { minStar: 2 })), [[], ['跨区', '晚']]);
+  for (const minStar of [2, 3]) {
+    assert.deepEqual(titles(report(t, { calendar }, { minStar })), [[], ['跨区', '晚']], `${minStar} 星以上，正好 3 星的也要`);
+    t.mock.timers.reset();
+  }
+  assert.deepEqual(titles(report(t, { calendar }, { minStar: 4 })), [[], []]);
 });

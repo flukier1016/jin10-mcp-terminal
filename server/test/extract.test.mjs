@@ -67,6 +67,31 @@ test('结论那一节是空的，就去找别的，不拿紧跟着的“风险�
   assert.match(extractConclusion('', `风险因素正在消退，${view.repeat(3)}`), /^风险因素正在消退/);
 });
 
+test('太短的小节和摘要不当结论；没有小节时，小标题和“事实依据”不来占段落的位置', () => {
+  const view = '产能利用率回升，库存去化接近尾声，下半年利润有望修复。';
+  const pad = `\n\n## 附录\n${'数据表格说明。'.repeat(30)}`;
+  const [short, enough] = ['维持增持评级，目标价不变。', '维持增持评级，目标价上调至十二元整。'];
+  assert.deepEqual([short.length, enough.length], [13, 18]);
+  assert.equal(extractConclusion('', `## 结论\n${short}\n\n## 核心观点\n${view}${pad}`), view);
+  assert.equal(extractConclusion('', `## 结论\n${enough}\n\n## 核心观点\n${view}${pad}`), enough);
+  assert.doesNotMatch(extractConclusion(short, `${view.repeat(3)}${pad}`), /维持增持/);
+  assert.equal(extractConclusion(enough, `${view}\n\n${'数据表格说明。'.repeat(10)}`), enough);
+
+  const plain = (i) => `第${i}部分只是交代背景，介绍样本的来源、口径和处理办法，没有任何判断。`;
+  const best = '我们上调全年盈利预测 12%，需求强劲，毛利率改善 3 个百分点，订单增长 20%，维持买入评级，目标价上调 15%。';
+  for (const body of [
+    ['一、行情', plain(1), '二、数据', plain(2), '三、方法', plain(3), '四、观点', best],
+    [plain(1), `事实依据\n${best.repeat(2)}`, best, plain(2), plain(3)],
+  ]) assert.ok(extractConclusion('', body.join('\n\n')).startsWith(best.slice(0, 20)), body[0]);
+  assert.doesNotMatch(extractConclusion('', [plain(1), `事实依据\n${best}`, plain(2), plain(3)].join('\n\n')), /上调全年/);
+});
+
+test('标签看正文前一万两千字，再往后的不看', () => {
+  const topics = (count) => analyzeResearch('某公司点评', '', `${'产能利用率平稳。'.repeat(count)}黄金`).tags.filter((t) => t.dimension === 'topic').map((t) => t.value);
+  assert.deepEqual(topics(1_490), ['黄金']);
+  assert.deepEqual(topics(1_500), []);
+});
+
 test('脚本和样式里的代码、看不见的控制字符，都不留在文字里，也不影响标签', () => {
   assert.equal(cleanResearchText('<style>.a > b{color:red}</style>维持<script>var usd="美元"; if (a<b) track()</script>超配<SCRIPT type="x">\nmore()\n</SCRIPT >评级'), '维持 超配 评级');
   assert.equal(cleanResearchText('没闭合的<script>只去掉标签，正文还在'), '没闭合的 只去掉标签，正文还在');
@@ -81,7 +106,8 @@ test('观点：带否定的不判反，原来的评级不算，英文评级也�
     ['偏空', '我们不看好黄金', '形势不容乐观', '不建议买入', '评级由买入下调至中性', '从看多转向看空', 'Downgrade to Underweight', 'Downgraded from Overweight to Neutral', 'SELL rating maintained', 'We are not bullish on gold'],
     ['偏多', '看空转看多', '评级由“增持”上调至“买入”', '前景并不悲观', '要不要买入黄金', '需求不断改善', '未来增长可期', '不改上行趋势', '看多转债', 'Upgrade to Overweight', '给予Buy评级', 'maintain our buy rating', 'Outperform：strong pipeline'],
     ['中性', '并未下调评级', '没有上调评级', '利率不会继续上行', '盈利难以改善', '尚未看到改善', '买入返售金融资产下降', 'Best Buy：业绩点评', 'Buy-side survey', 'Global sell-off deepens', 'Investors buy more bonds', 'Obesity and overweight drugs：market review'],
-    ['分歧', '上调目标价但下调盈利预测'],
+    ['分歧', '上调目标价但下调盈利预测', '目标价上调、盈利改善，但需求疲弱'],
+    ['偏多', '目标价上调、盈利改善、出口强劲，只是需求疲弱'],
   ]) for (const title of titles) assert.equal(stance(title), expected, title);
 });
 
@@ -115,8 +141,8 @@ test('正文里有上万个空行、空格或没闭合的括号时，抽取不�
     }
   }
   // 打标签的词后面跟着一大片空白或数字，判断也不能越来越慢
-  for (const word of ['美元', '人民币', '美', '美国', '国内', '央行', '日经', '未来']) {
-    for (const junk of [' ', '1', '一', '年']) {
+  for (const word of ['美元', '人民币', '美', '美国', '国内', '央行', '日经', '未来', '中美', '日本']) {
+    for (const junk of [' ', '1', '一', '年', '美', '日']) {
       const started = performance.now();
       analyzeResearch('标题', `${word}${junk.repeat(40_000)}${word}`);
       const spent = performance.now() - started;
