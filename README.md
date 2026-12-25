@@ -76,7 +76,7 @@ Clicks that need data nobody is polling, such as older K-lines, do cost extra ca
 
 The original design assumes 1,500 calls per tool per day with a 10% reserve: `86,400 / 1,350 ≈ 64 seconds` between calls per tool. These are configuration assumptions, not a guarantee of provider entitlements or freshness. Check your own quota and service terms. Coverage and refresh rates compete for the same budget; the UI exposes those trade-offs.
 
-The MCP client uses Streamable HTTP, supports JSON and SSE responses, and handles session renewal. A tool call that times out is not replayed, because the provider has probably counted it already. When the provider is down, the server backs off (15 seconds to 5 minutes), keeps the last snapshot on screen and reports the outage in the UI. The server provides `/api/health`, `/api/stream`, `/api/quota`, market endpoints and local matrix endpoints; see the [API reference](README.zh-CN.md) for the complete list.
+The MCP client uses Streamable HTTP, supports JSON and SSE responses, and handles session renewal. A tool call that times out is not replayed, because the provider has probably counted it already. When the provider is down, the server backs off (15 seconds to 5 minutes), keeps the last snapshot on screen and reports the outage in the UI. When a daily allowance runs out, the UI names the affected data and the server probes once an hour until it returns, at the latest at midnight Beijing time. The server provides `/api/health`, `/api/stream`, `/api/quota`, market endpoints and local matrix endpoints; see the [API reference](README.zh-CN.md) for the complete list.
 
 ## Stack and development
 
