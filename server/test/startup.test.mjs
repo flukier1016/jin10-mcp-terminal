@@ -58,6 +58,24 @@ test('端口被占用：立刻退出并说明原因，不会留在后台白花�
   assert.equal(upstream.requests.length, 0);
 });
 
+test('配置缺了或写错了：启动就退出，并说清楚是哪一项', async (t) => {
+  const refused = async (env) => {
+    const server = run(t, 'index.js', [], { PORT: '1', STATE_DIR: temp(t), ...env });
+    return [await server.exit, server.output];
+  };
+  const cases = [
+    [{ JIN10_TOKEN: '' }, /缺少 JIN10_TOKEN/],
+    [{ JIN10_MCP_URL: 'mcp.jin10.com' }, /JIN10_MCP_URL/],
+    [{ WISBURG_LIVE_ENABLED: 'true' }, /WISBURG_TOKEN/],
+    [{ CORS_ORIGIN: 'example.com' }, /CORS_ORIGIN/],
+  ];
+  const results = await Promise.all(cases.map(([env]) => refused(env)));
+  for (const [i, [code, output]] of results.entries()) {
+    assert.equal(code, 1, output);
+    assert.match(output, cases[i][1]);
+  }
+});
+
 test('上游连不上、研究矩阵文件损坏：页面和接口照样能用，收到停止信号后干净退出', async (t) => {
   const dir = temp(t);
   const broken = path.join(dir, 'matrix.sqlite');
