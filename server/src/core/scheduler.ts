@@ -5,18 +5,10 @@ import type { StreamBus } from './bus.js';
 import { McpAuthError, McpRateLimitError, McpToolError, McpTransportError } from '../mcp/client.js';
 import { toPublicError } from './errors.js';
 import { flashKey, mergeLatest, pageBefore } from './feed.js';
-import { reopenedSince, withBars } from './price.js';
+import { reopenedSince, withBars, type QuoteSnapshot } from './price.js';
 import { parseTime } from './time.js';
 import { CORE_CODES, INSTRUMENT_BY_CODE, weightOf, type Scope } from './universe.js';
 import type { CalendarEvent, FlashItem, KlineBar, NewsItem, Quote, QuoteCode } from '../types.js';
-
-export interface QuoteSnapshot {
-  quote: Quote;
-  /** 价格最近一次核对的时间，get_quote 和分钟线都算。 */
-  at: number;
-  /** 最近一次 get_quote 的时间。今开只有它会给，隔夜不更新的话涨跌幅会一直按昨天的今开算。 */
-  seededAt: number;
-}
 
 export interface KlineSnapshot {
   name: string;
@@ -79,6 +71,8 @@ const MAX_KLINE_SNAPSHOTS = 60;
 /** 轮询覆盖不到的品种，手动查询的结果最多复用这么久。 */
 const UNCOVERED_FRESH_MS = MINUTE;
 const CODES_REFRESH_MS = 6 * 60 * MINUTE;
+/** 刚开盘、上游的完整报价还没跟上时，隔这么久再要一次。 */
+const RESEED_MS = 3 * MINUTE;
 
 /**
  * 额度感知的轮询调度器。
@@ -136,8 +130,8 @@ export class Scheduler {
   private idleSince: number | null = null;
   /** 今开早于这一刻的品种按冷启动处理，尽快重取一遍。 */
   private coldBefore = 0;
-  /** 每个品种最近一次停盘后重新开盘：开盘那根分钟线的时间，以及发现它的时刻。 */
-  private readonly reopened = new Map<string, { bar: number; at: number }>();
+  /** 今开还是上一场的品种，以及从什么时候起该重取。 */
+  private readonly reseedAt = new Map<string, number>();
 
   /**
    * 覆盖范围。core = 只轮询核心 9 品种（每个约 5 分钟刷新一次，24/7），
@@ -332,15 +326,11 @@ export class Scheduler {
     return [...set];
   }
 
-  /** 还没取过完整报价，或者手上的今开是停下轮询之前、上一场交易的。 */
-  private cold(code: string): boolean {
-    const seededAt = this.quotes.get(code)?.seededAt ?? 0;
-    return seededAt === 0 || seededAt < Math.max(this.coldBefore, this.reopened.get(code)?.at ?? 0);
-  }
-
-  /** 值得插队去取的：手上没有能用的报价，上游也还没拒绝过它。 */
+  /** 值得插队去取完整报价的：还没取过，或者手上的今开是停下轮询之前、上一场交易的；上游拒绝过的不算。 */
   private unseeded(code: string): boolean {
-    return this.cold(code) && !this.benched.has(`quote:${code}`);
+    const snap = this.quotes.get(code);
+    const cold = !snap || snap.seededAt < this.coldBefore || (this.reseedAt.get(code) ?? Infinity) <= Date.now();
+    return cold && !this.benched.has(`quote:${code}`);
   }
 
   /** 这一轮能取的品种。被拒过的歇够了也只偶尔轮到，除非已经没有别的可取。 */
@@ -414,9 +404,14 @@ export class Scheduler {
   private fetchQuote(code: string, options?: FetchOptions): Promise<QuoteSnapshot> {
     return this.fetchOnce(`quote:${code}`, async () => {
       const quote = await this.jin10.getQuote(code, options);
+      const bars = this.klines.get(code)?.bars ?? [];
       const at = Date.now();
+      const snap = { quote, at, seededAt: at };
+      // 刚开盘时上游给的可能还是上一场的报价，隔几分钟再要一次
+      if (reopenedSince(snap, bars) === null) this.reseedAt.delete(code);
+      else this.reseedAt.set(code, at + RESEED_MS);
       // 完整报价常比分钟线慢几分钟，直接换上去价格会往回跳
-      this.publishQuote(code, withBars(quote, this.klines.get(code)?.bars ?? [], at), at);
+      this.publishQuote(code, withBars(snap, bars), at);
       return this.quotes.get(code)!;
     });
   }
@@ -573,15 +568,13 @@ export class Scheduler {
   /**
    * 用分钟线刷新已有报价。没有更新的线时价格不动，只记下刚核对过。
    *
-   * 停盘后重新开盘，手上的今开就是上一场的，涨跌会整个算错：先留空，并马上补一份完整报价。
-   * 同一次开盘只补一次，上游的报价自己没跟上时不能反复去要。
+   * 停盘后重新开盘，手上的今开就是上一场的，马上补一份完整报价；拿到之前涨跌先留空。
    */
   private refreshPriceFromBars(code: string, bars: KlineBar[]): void {
     const snap = this.quotes.get(code);
     if (!snap) return;
-    const bar = reopenedSince(snap.quote, bars);
-    if (bar !== null && this.reopened.get(code)?.bar !== bar) this.reopened.set(code, { bar, at: Date.now() });
-    this.publishQuote(code, withBars(snap.quote, bars, snap.at, !this.cold(code)));
+    if (reopenedSince(snap, bars) !== null) this.reseedAt.set(code, Date.now());
+    this.publishQuote(code, withBars(snap, bars));
     if (this.unseeded(code)) this.kick('quote');
   }
 

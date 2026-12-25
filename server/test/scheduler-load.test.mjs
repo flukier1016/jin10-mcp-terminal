@@ -246,6 +246,23 @@ test('新交易日开盘时报价通道正好取不到：涨跌留空，不拿�
   assert.deepEqual([quote.close, quote.ups_price, quote.ups_percent], ['103.00', '', '']);
 });
 
+test('开盘头几分钟上游的完整报价还停在昨天：涨跌留空，隔几分钟再要一次，不反复去催', async (t) => {
+  const openAt = beijing(6);
+  const caughtUp = newDay(beijing(5), openAt);
+  const s = await sim(t, {
+    start: beijing(4),
+    reply: (tool, args) => (tool === 'get_quote' && Date.now() < openAt + 6 * MIN
+      ? { ...caughtUp(tool, args), time: new Date(Math.min(Date.now(), beijing(5))).toISOString(), open: '100.00', high: '103.00', low: '100.00', ups_price: '3.00', ups_percent: '3.00' }
+      : caughtUp(tool, args)),
+  });
+  const page = s.connect(['XAUUSD'], 'XAUUSD');
+  await s.advance(2 * HOUR + 20 * MIN, 5_000);
+  const shown = page.of('quote').filter((e) => e.at >= openAt + 2 * MIN).map((e) => e.quote.ups_percent);
+  assert.deepEqual([...new Set(shown)], ['', '0.00']);
+  const asked = s.calls.filter((c) => c.tool === 'get_quote' && c.code === 'XAUUSD' && c.at >= openAt && c.at < openAt + 12 * MIN);
+  assert.ok(asked.length >= 2 && asked.length <= 5, `实际 ${asked.length} 次`);
+});
+
 test('完整报价比分钟线慢几分钟时，推给页面的时间不往回跳', async (t) => {
   const s = await sim(t, {
     start: beijing(9),

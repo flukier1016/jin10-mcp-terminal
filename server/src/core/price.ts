@@ -1,8 +1,18 @@
 import { parseTime } from './time.js';
 import type { KlineBar, Quote } from '../types.js';
 
+export interface QuoteSnapshot {
+  quote: Quote;
+  /** 价格最近一次核对的时间，get_quote 和分钟线都算。 */
+  at: number;
+  /** 最近一次 get_quote 的时间。今开只有它会给，隔夜不更新的话涨跌幅会一直按昨天的今开算。 */
+  seededAt: number;
+}
+
 /** 停盘超过这么久再开，今开多半已经换了。午休也会超过，顶多多取一次完整报价。 */
 const SESSION_GAP_MS = 45 * 60_000;
+/** 刚开盘这段时间里，上游的完整报价自己也可能还没跟上；过了就信它。 */
+const SETTLE_MS = 10 * 60_000;
 
 /**
  * 涨跌是跟哪个价格比出来的。
@@ -18,8 +28,13 @@ export function changeBase(quote: Quote): number | null {
   return open && Number.isFinite(open) ? open : null;
 }
 
-/** 报价之后停过盘又重新开了的话，返回开盘那根分钟线的时间（秒）；没停过返回 null。 */
-export function reopenedSince(quote: Quote, bars: KlineBar[]): number | null {
+/**
+ * 手上的完整报价是上一场的吗？是的话返回新一场开盘那根分钟线的时间（秒），否则返回 null。
+ *
+ * 看两件事：报价自带的时间之后停过盘又开了；而且它是开盘前，或刚开盘那几分钟取的。
+ * 第二条防的是自带的时间不可靠，否则开盘很久之后取到的报价也会被一直当成旧的。
+ */
+export function reopenedSince({ quote, seededAt }: QuoteSnapshot, bars: KlineBar[]): number | null {
   let last = parseTime(quote.time);
   let reopened: number | null = null;
   for (const { time } of bars) {
@@ -28,7 +43,7 @@ export function reopenedSince(quote: Quote, bars: KlineBar[]): number | null {
     if (at - last >= SESSION_GAP_MS) reopened = time;
     last = at;
   }
-  return reopened;
+  return reopened !== null && seededAt < reopened * 1000 + SETTLE_MS ? reopened : null;
 }
 
 /**
@@ -37,23 +52,27 @@ export function reopenedSince(quote: Quote, bars: KlineBar[]): number | null {
  *
  * 分钟线还没有报价新时原样返回，价格不能倒退。
  *
- * @param takenAt 取到这份报价的时刻，报价自带的时间读不懂时用它比新旧。
- * @param baseKnown 基准已经过期（刚过了一次停盘）就传 false，涨跌留空等下一份完整报价。
+ * 报价是上一场的，今开就不能再用：今开和涨跌留空，最高最低只算新一场的，等下一份完整报价来补齐。
  */
-export function withBars(quote: Quote, bars: KlineBar[], takenAt: number, baseKnown = true): Quote {
-  const quotedAt = parseTime(quote.time) || takenAt;
+export function withBars(snap: QuoteSnapshot, bars: KlineBar[]): Quote {
+  const { quote, at } = snap;
+  // 报价不可能来自取到它之后；自带的时间读不懂或跑到了未来，就按取到的时刻算
+  const quotedAt = Math.min(parseTime(quote.time) || at, at);
   const newer = bars.filter((b) => (b.time + 60) * 1000 > quotedAt);
   const last = newer.at(-1);
   if (!last) return quote;
 
-  const base = baseKnown ? changeBase(quote) : null;
+  const reopened = reopenedSince(snap, bars);
+  const start = reopened === null ? quote : { ...quote, open: '', high: '', low: '', ups_price: '' };
+  const session = reopened === null ? newer : newer.filter((b) => b.time >= reopened);
+  const base = changeBase(start);
   const diff = Number(last.close) - (base ?? 0);
   const digits = Math.max(...[quote.open, quote.close, quote.high, quote.low, last.close].map(decimalsOf));
   return {
-    ...quote,
+    ...start,
     close: last.close,
-    high: newer.reduce((high, b) => pick(high, b.high, Math.max), quote.high),
-    low: newer.reduce((low, b) => pick(low, b.low, Math.min), quote.low),
+    high: session.reduce((high, b) => pick(high, b.high, Math.max), start.high),
+    low: session.reduce((low, b) => pick(low, b.low, Math.min), start.low),
     ups_price: base === null ? '' : diff.toFixed(digits),
     ups_percent: base === null ? '' : ((diff / base) * 100).toFixed(2),
     time: new Date(Math.max(last.time * 1000, quotedAt)).toISOString(),
