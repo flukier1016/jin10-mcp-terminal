@@ -26,6 +26,8 @@ export function msUntilBeijingMidnight(now = Date.now()): number {
 export class QuotaLedger {
   private day = beijingDayKey();
   private counts = new Map<string, number>();
+  /** 上一次读写账本文件时各工具的次数，用来看出别的进程又记了多少。 */
+  private synced: Record<string, number> = {};
   /**
    * 启动时找不到账本的话，按一天已经过去的比例当作用掉了，只用来定节奏。
    *
@@ -61,6 +63,7 @@ export class QuotaLedger {
     if (today !== this.day) {
       this.day = today;
       this.counts.clear();
+      this.synced = {};
       this.presumedShare = 0;
       this.blocked.clear();
       this.persist();
@@ -177,15 +180,10 @@ export class QuotaLedger {
     if (!this.stateFile) return false;
     try {
       fs.mkdirSync(path.dirname(this.stateFile), { recursive: true });
-      if (!fs.existsSync(this.stateFile)) return false;
-      const raw = JSON.parse(fs.readFileSync(this.stateFile, 'utf8')) as Partial<LedgerState>;
-      if (raw.version !== 1 || typeof raw.day !== 'string') return false;
-      if (raw.day !== this.day) return true;
-      restoreCounts(this.counts, raw.counts);
-      if (Number.isFinite(raw.presumedShare)) this.presumedShare = Math.min(1, Math.max(0, raw.presumedShare!));
-      for (const tool of raw.blocked ?? []) {
-        // 旧版本只记了名字，没有恢复时间，按一小时后再探处理
-        if (typeof tool === 'string' && tool) this.blocked.set(tool, raw.blockedUntil?.[tool] ?? Date.now() + HOUR_MS);
+      const saved = this.absorb();
+      if (!saved) return false;
+      if (saved.day === this.day && Number.isFinite(saved.presumedShare)) {
+        this.presumedShare = Math.min(1, Math.max(0, saved.presumedShare!));
       }
       this.persistenceError = null;
       return true;
@@ -195,8 +193,37 @@ export class QuotaLedger {
     }
   }
 
+  /**
+   * 把账本文件里别的进程记的部分并进来。命令行同步和服务端共用智堡的账，重新部署时新旧两个进程也会短暂并存，
+   * 各写各的会把对方刚记的次数和封停状态盖掉。返回文件内容，没有可用的账本时返回 null。
+   */
+  private absorb(): Partial<LedgerState> | null {
+    if (!this.stateFile || !fs.existsSync(this.stateFile)) return null;
+    const saved = JSON.parse(fs.readFileSync(this.stateFile, 'utf8')) as Partial<LedgerState>;
+    if (saved.version !== 1 || typeof saved.day !== 'string') return null;
+    if (saved.day !== this.day) return saved;
+    for (const [tool, count] of Object.entries(saved.counts ?? {})) {
+      if (!Number.isFinite(count) || count < 0) continue;
+      const byOthers = Math.trunc(count) - (this.synced[tool] ?? 0);
+      this.counts.set(tool, Math.max(0, (this.counts.get(tool) ?? 0) + byOthers));
+      this.synced[tool] = Math.trunc(count);
+    }
+    for (const tool of saved.blocked ?? []) {
+      if (typeof tool !== 'string' || !tool) continue;
+      // 旧版本只记了名字，没有恢复时间，按一小时后再探处理
+      const until = saved.blockedUntil?.[tool] ?? Date.now() + HOUR_MS;
+      this.blocked.set(tool, Math.max(until, this.blocked.get(tool) ?? 0));
+    }
+    return saved;
+  }
+
   private persist(): void {
     if (!this.stateFile) return;
+    try {
+      this.absorb();
+    } catch {
+      // 读不出来就不并，下面照常写一份新的
+    }
     const temp = `${this.stateFile}.${process.pid}.tmp`;
     const state: LedgerState = {
       version: 1,
@@ -210,6 +237,7 @@ export class QuotaLedger {
       fs.mkdirSync(path.dirname(this.stateFile), { recursive: true });
       fs.writeFileSync(temp, `${JSON.stringify(state)}\n`, { encoding: 'utf8', mode: 0o600 });
       fs.renameSync(temp, this.stateFile);
+      this.synced = state.counts;
       this.persistenceError = null;
     } catch {
       this.persistenceError = '额度状态写入失败，重启后计数可能丢失';
@@ -219,12 +247,6 @@ export class QuotaLedger {
         // 临时文件可能尚未创建
       }
     }
-  }
-}
-
-function restoreCounts(target: Map<string, number>, saved: Record<string, number> | undefined): void {
-  for (const [tool, count] of Object.entries(saved ?? {})) {
-    if (Number.isFinite(count) && Number(count) >= 0) target.set(tool, Math.trunc(Number(count)));
   }
 }
 

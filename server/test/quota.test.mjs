@@ -222,3 +222,26 @@ test('写不进磁盘时照常计数，并把问题报出来', (t) => {
   assert.equal(ledger.persistenceStatus.ok, false);
   assert.match(ledger.persistenceStatus.error, /写入失败/);
 });
+
+test('两个进程记同一本账：次数加在一起，封停和退回也互相看得见，谁都不盖掉谁', (t) => {
+  at(t, beijing(10));
+  const file = tempFile(t);
+  const open = () => new QuotaLedger(1500, 0.1, 24, file);
+  const cli = open();
+  spend(cli, 'list-feed', 3);
+  const server = open();
+  assert.equal(server.used('list-feed'), 3);
+  spend(cli, 'list-feed', 800);
+  cli.markExhausted('get-report-detail');
+  server.record('list-feed');
+  assert.equal(server.used('list-feed'), 804);
+  assert.equal(server.isBlocked('get-report-detail'), true);
+  cli.refund('list-feed');
+  assert.equal(cli.used('list-feed'), 803);
+  assert.equal(open().used('list-feed'), 803);
+
+  t.mock.timers.setTime(beijing(24, 1));
+  server.record('list-feed');
+  cli.record('list-feed');
+  assert.equal(open().used('list-feed'), 2, '零点之后各记各的第一笔，也要加得起来');
+});
