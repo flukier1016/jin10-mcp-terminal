@@ -1,5 +1,6 @@
 import '../test-support/env.mjs';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -164,7 +165,7 @@ test('没变化的旧文档原样跳过：不重写索引，也不改更新时�
   assert.deepEqual(matrix.getDocument('report:ib:1', false), before);
 });
 
-const leftovers = () => fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith('jin10-matrix-'));
+const leftovers = () => fs.readdirSync(os.tmpdir()).filter((name) => name.startsWith(`jin10-matrix-${process.pid}-`));
 
 test('只读模式打开损坏或传错的文件：说清楚原因，而且不在临时目录留下副本', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'matrix-bad-'));
@@ -206,6 +207,22 @@ test('只读模式正常关闭后，临时副本一并删掉；拷贝来的“�
   assert.equal(matrix.stats().lastRun.status, 'interrupted');
   matrix.close();
   assert.equal(leftovers().length, before);
+});
+
+test('上次被强行结束时留下的临时副本，下次启动清掉；别的进程正在用的、不是我们建的都不碰', (t) => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'matrix-orphan-')), 'matrix.sqlite');
+  new ResearchMatrix(file).close();
+  const mine = new ResearchMatrix(file, { readOnly: true });
+  const { pid: gone } = spawnSync(process.execPath, ['-e', '']);
+  const leave = (name) => { const dir = path.join(os.tmpdir(), name); fs.mkdirSync(dir); fs.writeFileSync(path.join(dir, 'matrix.sqlite'), 'x'); return dir; };
+  const orphans = [leave(`jin10-matrix-${gone}-aaaaaa`), leave(`jin10-matrix-${process.pid}-bbbbbb`)];
+  const others = [leave(`jin10-matrix-${process.ppid}-cccccc`), leave(`jin10-matrix-backup-${gone}`), leave(`jin10-matrix-${gone}-aaaaaa-old`)];
+  t.after(() => { mine.close(); for (const dir of [path.dirname(file), ...orphans, ...others]) fs.rmSync(dir, { recursive: true, force: true }); });
+
+  new ResearchMatrix(file, { readOnly: true }).close();
+  assert.deepEqual(orphans.filter((dir) => fs.existsSync(dir)), []);
+  assert.deepEqual(others.filter((dir) => !fs.existsSync(dir)), []);
+  assert.ok(fs.existsSync(mine.runtimeDir), '本进程还开着的那份也不能删');
 });
 
 test('搜索按发布时间从新到旧；按公司筛选；没有日期的排最后', (t) => {

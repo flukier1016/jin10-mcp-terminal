@@ -152,6 +152,33 @@ const CREATE_INDEXES = `
     ON matrix_tags(dimension, value, doc_key);
 `;
 
+/** 本进程正在用的临时副本。 */
+const copies = new Set<string>();
+
+/** 只读部署被强行结束时来不及删临时副本，一份几百 MB，反复重启会把磁盘占满；启动时顺手清掉主人已经不在的。 */
+function removeOrphanCopies(): void {
+  for (const name of fs.readdirSync(os.tmpdir())) {
+    const pid = Number(/^jin10-matrix-(\d+)-\w{6}$/.exec(name)?.[1]);
+    const dir = path.join(os.tmpdir(), name);
+    // 容器里每次启动都是同一个进程号，所以号码和自己一样、又不是自己建的，也是上一次留下的
+    if (!pid || (pid === process.pid ? copies.has(dir) : isRunning(pid))) continue;
+    try {
+      fs.rmSync(dir, { recursive: true, force: true });
+    } catch {
+      // 别的用户留下的，删不动就算了
+    }
+  }
+}
+
+function isRunning(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as { code?: string }).code !== 'ESRCH';
+  }
+}
+
 /** 可迁移的智堡研究 SQLite 矩阵。数据库文件只落在 STATE_DIR，不进入 Git。 */
 export class ResearchMatrix {
   private readonly db: Database.Database;
@@ -172,7 +199,9 @@ export class ResearchMatrix {
       if (!fs.existsSync(file) || !fs.statSync(file).isFile()) {
         throw new Error(`只读 Matrix 数据库不存在: ${file}`);
       }
-      runtimeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'jin10-matrix-'));
+      removeOrphanCopies();
+      runtimeDir = fs.mkdtempSync(path.join(os.tmpdir(), `jin10-matrix-${process.pid}-`));
+      copies.add(runtimeDir);
       databaseFile = path.join(runtimeDir, 'matrix.sqlite');
       try {
         fs.copyFileSync(file, databaseFile);
