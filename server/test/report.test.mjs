@@ -101,13 +101,13 @@ test('品种名和标题里的语法字符：两种格式都转义，表格不�
   const name = 'A|B\\|C <i>"黄金"</i>&lt;b&gt;';
   const { html, md } = report(t, {
     quotes: [quote('XAUUSD', '1.00', { name }), quote('USOIL', '-1.00', { name })],
-    news: [{ id: '1', title: '1. [标题]*重点*<svg/onload=alert(1)>', introduction: '# 不是标题', time: '2026-12-25T14:00:00+08:00', url: 'https://x.example/a' }],
+    news: [{ id: '1', title: '1. [标题]*重点*<x-card onclick=alert(1)>', introduction: '# 不是标题', time: '2026-12-25T14:00:00+08:00', url: 'https://x.example/a' }],
   });
   const escaped = 'A\\|B\\\\\\|C "黄金"&lt;b>';
   assert.ok(md.includes(`| 涨 | ${escaped} | 101 | **+1.00%** |`) && md.includes(`| 跌 | ${escaped} | 101 | **-1.00%** |`), md);
   assert.ok(md.includes(`| ${escaped} | \`XAUUSD\` | 101 | 100 | 102 | 99 | 1 | +1.00% | 0秒前 |`));
-  assert.ok(md.includes('- **[1\\. \\[标题\\]\\*重点\\*&lt;svg/onload=alert(1)>](https://x.example/a)**　`14:00`\n  \\# 不是标题'));
-  assert.doesNotMatch(html, /<i>|<svg/);
+  assert.ok(md.includes('- **[1\\. \\[标题\\]\\*重点\\*&lt;x-card onclick=alert(1)>](https://x.example/a)**　`14:00`\n  \\# 不是标题'));
+  assert.doesNotMatch(html, /<i>|<x-card/);
   assert.match(html, /<td>A\|B\\\|C &lt;i&gt;&quot;黄金&quot;/);
 });
 

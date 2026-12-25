@@ -202,5 +202,6 @@ function truncate(value: string, max: number): string {
   const stop = [/[。！？；\n]|[.!?;](?=\s)/g, /[，、,]/g]
     .map((marks) => [...head.matchAll(marks)].at(-1)?.index ?? 0)
     .find((at) => at >= max / 3);
-  return `${head.slice(0, (stop ?? max) + 1).trim()}…`;
+  const kept = head.slice(0, (stop ?? max) + 1).trim();
+  return kept && `${kept}…`;
 }

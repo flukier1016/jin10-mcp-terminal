@@ -1,13 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { extractCompanies } from '../dist/core/topics.js';
 import { analyzeResearch, cleanResearchText, extractConclusion } from '../dist/matrix/extract.js';
 
 test('大于小于号中间的原文不会被当成标签删掉，真正的标签和注释照删', () => {
-  for (const text of ['收益率<3.5%，减仓；若>4.5%，加仓', '若CPI<3%则降息，若CPI>5%则加息', '利率<Fed目标>预期', '若a<b且b>c则不变', '苹果<AAPL>涨2%']) {
+  for (const text of ['收益率<3.5%，减仓；若>4.5%，加仓', '若CPI<3%则降息，若CPI>5%则加息', '利率<Fed目标>预期', '若a<b且b>c则不变', 'if a <b and b> c', '苹果<AAPL>涨2%']) {
     assert.equal(cleanResearchText(text), text);
   }
   assert.equal(cleanResearchText('<p class="lead">上调</p><!-- 编辑：略 -->至<b>买入</b><br/>评级<img src=x onerror=alert(1)>'), '上调 至 买入 评级');
+  // 不带值的属性、名字后面直接跟斜杠，也是真标签
+  assert.equal(cleanResearchText('<table border=0><tr><td nowrap>维持</td></tr></table><script async src="x"></script><svg/onload=alert(1)>增持'), '维持 增持');
   assert.equal(extractConclusion('', `## 结论\n若10年期收益率<3.5%，我们减仓；若>4.5%，我们加仓并上调久期。\n\n## 背景\n${'背景介绍。'.repeat(20)}`), '若10年期收益率<3.5%，我们减仓；若>4.5%，我们加仓并上调久期。');
 });
 
@@ -25,6 +28,8 @@ test('短文没有小节标题时，公开的结论最多给一半，并且停�
     const conclusion = extractConclusion('', body);
     assert.ok(conclusion && conclusion.length <= body.length / 2 + 1, `${conclusion.length}/${body.length}`);
   }
+
+  assert.equal(extractConclusion('', '略'), '', '短到截完什么都不剩，就留空，不写一个孤零零的省略号');
 
   const summary = '这是列表里本来就公开的摘要，足够长，可以直接当结论使用。';
   assert.equal(extractConclusion(summary, '正文很短。'), summary);
@@ -54,4 +59,7 @@ test('正文里有上万个空行、空格或没闭合的括号时，抽取不�
       assert.ok(spent < 800, `${word}后面跟着${JSON.stringify(junk)}，用了 ${spent.toFixed(0)} 毫秒`);
     }
   }
+  const started = performance.now();
+  extractCompanies('2026年第二季度业绩 '.repeat(20_000));
+  assert.ok(performance.now() - started < 800, '标题再长，认公司也不能越来越慢');
 });

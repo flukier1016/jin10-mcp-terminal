@@ -259,8 +259,6 @@ const GENERIC_TAIL =
 const GENERIC_ENGLISH =
   /\b(?:outlook|week|weekly|monthly|daily|morning|update|preview|review|recap|wrap|briefs?|briefing|notes?|views?|insights?|charts?|monitor|earnings|macro|markets?|fx|rates|credit|debt|bonds?|equity|equities|inflation|econom\w*|trends?|stocks|sectors?|demand)\b/i;
 
-const EARNINGS_CALL = /(?:业绩|财报|季度|财年).*电话会/;
-
 /** 标普500、沪深300成分股、S&P 500 */
 const INDEX_NAME = /^(?:标普|沪深|日经|中证|上证|纳斯达克|罗素|科创|S&P|Nasdaq|Russell)\s?\d/;
 
@@ -309,7 +307,7 @@ function cleanCandidate(raw: string, title: string): string | null {
   // 英文公司名常超过 14 个字符（Constellation Energy），可“US Regional Banks：下调评级”也一样长。
   // 业绩电话会和目标价一定是说某一家公司，只有这时才放宽
   const english = /^[\p{Script=Latin}\d\s.,&'’!/+-]+$/u.test(s);
-  const call = EARNINGS_CALL.test(title);
+  const call = title.includes('电话会') && /业绩|财报|季度|财年/.test(title);
   if (s.length < 2 || s.length > (english && (call || title.includes('目标价')) ? 48 : 14)) return null;
   if (english && GENERIC_ENGLISH.test(s) && !call) return null;
   if (NOT_COMPANY.has(s) || INDEX_NAME.test(s)) return null;
