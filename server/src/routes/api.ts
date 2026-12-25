@@ -67,19 +67,8 @@ export function createApiRouter(jin10: Jin10Service, scheduler: Scheduler): Rout
         .filter(Boolean);
       const wanted = codes.length ? codes : config.watchlist;
 
-      const out = [];
-      for (const code of wanted) {
-        const cached = scheduler.quotes.get(code);
-        if (cached) {
-          out.push({ ...cached.quote, _at: cached.at, _cached: true });
-          continue;
-        }
-        const quote = await jin10.getQuote(code);
-        const at = Date.now();
-        scheduler.quotes.set(code, { quote, at });
-        out.push({ ...quote, _at: at, _cached: false });
-      }
-      res.json(ok(out));
+      const snaps = await Promise.all(wanted.map((code) => scheduler.quote(code)));
+      res.json(ok(snaps.map(({ quote, at }) => ({ ...quote, _at: at }))));
     } catch (err) {
       next(err);
     }
@@ -90,8 +79,13 @@ export function createApiRouter(jin10: Jin10Service, scheduler: Scheduler): Rout
       const code = req.params.code.toUpperCase();
       const count = Math.min(100, Math.max(1, Number(req.query.count) || 100));
       const time = req.query.time ? Number(req.query.time) : undefined;
-      const key = `kline:${code}:${count}:${time ?? 'now'}`;
-      const data = await cache.wrap(key, TTL.kline, () => jin10.getKline(code, { count, time }));
+      if (time === undefined) {
+        const { name, bars, at } = await scheduler.kline(code);
+        return res.json(ok({ code, name, klines: bars.slice(-count), _at: at }));
+      }
+      const data = await cache.wrap(`kline:${code}:${count}:${time}`, TTL.kline, () =>
+        jin10.getKline(code, { count, time }, { onDemand: true }),
+      );
       res.json(ok(data));
     } catch (err) {
       next(err);
@@ -105,7 +99,7 @@ export function createApiRouter(jin10: Jin10Service, scheduler: Scheduler): Rout
       if (!cursor && scheduler.flashes.length) {
         return res.json(ok({ items: scheduler.flashes.slice(0, 30), next_cursor: null, has_more: true, _live: true }));
       }
-      const data = await cache.wrap(`flash:${cursor ?? 'head'}`, TTL.flashPage, () => jin10.listFlash(cursor));
+      const data = await cache.wrap(`flash:${cursor ?? 'head'}`, TTL.flashPage, () => jin10.listFlash(cursor, { onDemand: true }));
       res.json(ok(data));
     } catch (err) {
       next(err);
@@ -129,7 +123,7 @@ export function createApiRouter(jin10: Jin10Service, scheduler: Scheduler): Rout
       if (!cursor && scheduler.news.length) {
         return res.json(ok({ items: scheduler.news.slice(0, 20), next_cursor: null, has_more: true, _live: true }));
       }
-      const data = await cache.wrap(`news:${cursor ?? 'head'}`, TTL.newsPage, () => jin10.listNews(cursor));
+      const data = await cache.wrap(`news:${cursor ?? 'head'}`, TTL.newsPage, () => jin10.listNews(cursor, { onDemand: true }));
       res.json(ok(data));
     } catch (err) {
       next(err);
@@ -163,7 +157,7 @@ export function createApiRouter(jin10: Jin10Service, scheduler: Scheduler): Rout
   router.get('/calendar', async (_req, res, next) => {
     try {
       if (scheduler.calendar.length) return res.json(ok(scheduler.calendar));
-      const data = await cache.wrap('calendar', 5 * 60_000, () => jin10.listCalendar());
+      const data = await cache.wrap('calendar', 5 * 60_000, () => jin10.listCalendar({ onDemand: true }));
       res.json(ok(data));
     } catch (err) {
       next(err);

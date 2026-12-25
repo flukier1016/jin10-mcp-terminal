@@ -1,3 +1,5 @@
+import type { Coverage } from './core/scheduler.js';
+
 /** 金十数据 MCP 返回的领域模型 —— 全部以 result.structuredContent.data 为准。 */
 
 export interface Quote {
@@ -74,13 +76,21 @@ export interface Paged<T> {
 
 /** 服务端推给前端的 SSE 事件。 */
 export type StreamEvent =
-  | { type: 'hello'; serverTime: number; quota: QuotaSnapshot; codes: QuoteCode[] }
+  | {
+      type: 'hello';
+      serverTime: number;
+      /** 改订阅时用的凭据：POST /api/stream/:streamId/subscribe */
+      streamId: string;
+      quota: QuotaSnapshot;
+      coverage: Coverage;
+      codes: QuoteCode[];
+    }
   | { type: 'quote'; quote: Quote; at: number }
   | { type: 'kline'; code: string; name: string; bars: KlineBar[]; at: number }
   | { type: 'flash'; items: FlashItem[]; at: number }
   | { type: 'news'; items: NewsItem[]; at: number }
   | { type: 'calendar'; events: CalendarEvent[]; at: number }
-  | { type: 'quota'; quota: QuotaSnapshot }
+  | { type: 'quota'; quota: QuotaSnapshot; coverage: Coverage }
   | { type: 'status'; mcp: 'up' | 'down' | 'connecting'; detail?: string }
   | { type: 'ping'; at: number };
 

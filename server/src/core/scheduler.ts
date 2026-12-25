@@ -1,10 +1,71 @@
 import { config } from '../config.js';
-import type { Jin10Service } from '../mcp/jin10.js';
+import type { FetchOptions, Jin10Service } from '../mcp/jin10.js';
 import type { QuotaLedger } from './quota.js';
 import type { StreamBus } from './bus.js';
-import { McpRateLimitError } from '../mcp/client.js';
-import { CORE_CODES, weightOf, type Scope } from './universe.js';
+import { McpAuthError, McpRateLimitError, McpToolError, McpTransportError } from '../mcp/client.js';
+import { toPublicError } from './errors.js';
+import { flashKey, mergeLatest } from './feed.js';
+import { parseTime } from './time.js';
+import { CORE_CODES, INSTRUMENT_BY_CODE, weightOf, type Scope } from './universe.js';
 import type { CalendarEvent, FlashItem, KlineBar, NewsItem, Quote, QuoteCode } from '../types.js';
+
+export interface QuoteSnapshot {
+  quote: Quote;
+  /** 价格最近一次核对的时间，get_quote 和分钟线都算。 */
+  at: number;
+  /** 最近一次 get_quote 的时间。今开只有它会给，隔夜不更新的话涨跌幅会一直按昨天的今开算。 */
+  seededAt: number;
+}
+
+export interface KlineSnapshot {
+  name: string;
+  bars: KlineBar[];
+  at: number;
+}
+
+type PollKey = keyof typeof config.poll;
+type LoopKey = PollKey | 'codes';
+
+interface Loop {
+  /** 跑一轮，返回多少毫秒后再来。 */
+  tick: () => Promise<number>;
+  /** 出错时最长等这么久再试。 */
+  maxDelay: number;
+  timer: NodeJS.Timeout | null;
+  running: boolean;
+  /** 在途时又被催了一次：跑完马上再来一轮，而不是另起一条。 */
+  again: boolean;
+  failures: number;
+}
+
+const TOOL_OF = {
+  quote: 'get_quote',
+  kline: 'get_kline',
+  flash: 'list_flash',
+  news: 'list_news',
+  calendar: 'list_calendar',
+} as const;
+
+const MINUTE = 60_000;
+
+/** 冷启动冲刺的调用间隔。 */
+const COLD_START_MS = 800;
+/** 失败后第一次重试的等待，之后翻倍，直到该通道的最长间隔。 */
+const RETRY_MIN_MS = 15_000;
+/** 单个品种取不到时先歇这么久，之后翻倍。 */
+const BENCH_MIN_MS = MINUTE;
+const BENCH_MAX_MS = 60 * MINUTE;
+/** 同一通道连续这么多个品种都被上游拒绝，就当成通道本身有问题，整体退避。 */
+const BAD_CODE_STREAK = 3;
+/** 访客打开图表时，这么新的 K 线直接复用。 */
+const KLINE_FRESH_MS = 30_000;
+/** 正在被人看的图表每分钟补一次就够（一分钟才多一根线）；留 5 秒余量给定时器抖动。 */
+const CHART_REFRESH_MS = MINUTE;
+const CHART_DUE_MS = CHART_REFRESH_MS - 5_000;
+const MAX_KLINE_SNAPSHOTS = 60;
+/** 轮询覆盖不到的品种，手动查询的结果最多复用这么久。 */
+const UNCOVERED_FRESH_MS = MINUTE;
+const CODES_REFRESH_MS = 6 * 60 * MINUTE;
 
 /**
  * 额度感知的轮询调度器。
@@ -17,15 +78,21 @@ import type { CalendarEvent, FlashItem, KlineBar, NewsItem, Quote, QuoteCode } f
  *     等效把行情刷新吞吐翻倍到 2700 次/天。
  *  3. 选品种用"加权最陈旧优先"，而不是固定环形轮转：新加入的品种立刻被补齐，
  *     宏观锚（黄金/原油/美元/美股/中国）靠权重拿到更高的刷新频率。
+ *     报价通道看“多久没取过完整报价”，保证每个品种的今开都会定期更新；
+ *     K 线通道看“价格多久没核对过”，自然落在两次完整报价的中间。
+ *  4. 每条通道任何时刻只有一条执行链；访客进出只会让它提前跑，不会叠加出第二条。
+ *  5. 单个品种取不到只罚它自己歇着，连接故障才让整条通道退避。
  */
 export class Scheduler {
-  private timers = new Map<string, NodeJS.Timeout>();
+  private readonly loops = new Map<LoopKey, Loop>();
+  private readonly intervals: NodeJS.Timeout[] = [];
+  private offBus: (() => void) | null = null;
   private stopped = false;
 
   /** 行情最新快照，新连接进来可立即回填而不必额外调用。 */
-  readonly quotes = new Map<string, { quote: Quote; at: number }>();
+  readonly quotes = new Map<string, QuoteSnapshot>();
   /** 聚焦品种的 K 线快照。 */
-  readonly klines = new Map<string, { name: string; bars: KlineBar[]; at: number }>();
+  readonly klines = new Map<string, KlineSnapshot>();
   /** 快讯滚动缓冲（按 url/id 去重）。 */
   readonly flashes: FlashItem[] = [];
   private flashSeen = new Set<string>();
@@ -34,12 +101,23 @@ export class Scheduler {
   calendar: CalendarEvent[] = [];
   codes: QuoteCode[] = [];
 
+  /** 正在取的数据，同一份只算一次真实调用。 */
+  private readonly inflight = new Map<string, Promise<unknown>>();
+  /** 最近取不到的品种：先放一放，避免一个坏代码堵住整条通道。 */
+  private readonly benched = new Map<string, { failures: number; until: number; err: unknown }>();
+  private readonly badStreak = { quote: 0, kline: 0 };
+  /** 上一次看到的“正在看图表的品种”，用来认出谁是新打开的。 */
+  private charts: string[] = [];
+
   private lastError: string | null = null;
+  private outages = 0;
+  private upstreamState: { mcp: 'up' | 'down' | 'connecting'; detail?: string } = { mcp: 'connecting' };
+  private lastQuota = { signature: '', at: 0 };
   private startedAt = Date.now();
 
   /**
    * 覆盖范围。core = 只轮询核心 9 品种（每个约 5 分钟刷新一次，24/7），
-   * full = 覆盖全部 33 个品种（核心约 7 分钟，长尾更慢）。
+   * full = 覆盖全部 33 个品种（核心约 10 分钟，长尾更慢）。
    */
   scope: Scope = 'full';
 
@@ -47,39 +125,38 @@ export class Scheduler {
     private readonly jin10: Jin10Service,
     private readonly ledger: QuotaLedger,
     private readonly bus: StreamBus,
+    private readonly log: (msg: string) => void = () => undefined,
   ) {}
 
-  async start(): Promise<void> {
-    // 品种列表走 resources/read，不计入工具额度，启动时拉一次即可。
-    try {
-      this.codes = await this.jin10.quoteCodes();
-    } catch (err) {
-      this.lastError = errMsg(err);
+  /** 立即返回，不等上游：上游暂时不可用时页面也要能打开，并如实显示状态。 */
+  start(): void {
+    const ticks: Record<LoopKey, () => Promise<number>> = {
+      codes: () => this.tickCodes(),
+      quote: () => this.tickQuote(),
+      kline: () => this.tickKline(),
+      flash: () => this.tickFlash(),
+      news: () => this.tickNews(),
+      calendar: () => this.tickCalendar(),
+    };
+    for (const key of Object.keys(ticks) as LoopKey[]) {
+      const maxDelay = key === 'codes' ? 5 * MINUTE : config.poll[key].max;
+      this.loops.set(key, { tick: ticks[key], maxDelay, timer: null, running: false, again: false, failures: 0 });
+      this.schedule(key, 0);
     }
 
-    this.loop('quote', () => this.tickQuote());
-    this.loop('kline', () => this.tickKline());
-    this.loop('flash', () => this.tickFlash());
-    this.loop('news', () => this.tickNews());
-    this.loop('calendar', () => this.tickCalendar());
-
-    const quotaTimer = setInterval(() => this.bus.broadcast({ type: 'quota', quota: this.quotaSnapshot() }), 5_000);
-    this.timers.set('quota', quotaTimer);
-
-    // 心跳，防止中间层掐断闲置的 SSE 连接
-    const ping = setInterval(() => this.bus.broadcast({ type: 'ping', at: Date.now() }), 25_000);
-    this.timers.set('ping', ping);
-
-    this.bus.onChange(() => {
-      this.kick('quote');
-      this.kick('kline');
-    });
+    this.intervals.push(
+      setInterval(() => this.broadcastQuota(), 5_000),
+      // 心跳，防止中间层掐断闲置的 SSE 连接
+      setInterval(() => this.bus.broadcast({ type: 'ping', at: Date.now() }), 25_000),
+    );
+    this.offBus = this.bus.onChange(() => this.onAudienceChange());
   }
 
   stop(): void {
     this.stopped = true;
-    for (const t of this.timers.values()) clearTimeout(t as unknown as NodeJS.Timeout);
-    this.timers.clear();
+    this.offBus?.();
+    for (const loop of this.loops.values()) if (loop.timer) clearTimeout(loop.timer);
+    for (const t of this.intervals) clearInterval(t);
   }
 
   get status() {
@@ -88,55 +165,107 @@ export class Scheduler {
       clients: this.bus.size,
       uptimeMs: Date.now() - this.startedAt,
       quotaPersistence: this.ledger.persistenceStatus,
+      upstream: this.upstreamState,
     };
   }
 
   // ── 循环骨架 ───────────────────────────────────────────────────
 
-  private loop(key: PollKey, fn: () => Promise<number>): void {
-    const run = async () => {
-      if (this.stopped) return;
-      let delay: number = config.poll[key].max;
-      try {
-        delay = await fn();
-      } catch (err) {
-        this.lastError = errMsg(err);
-        delay = err instanceof McpRateLimitError ? config.poll[key].max : Math.max(delay, 15_000);
-      }
-      if (this.stopped) return;
-      this.timers.set(key, setTimeout(run, delay));
-    };
-    this.timers.set(key, setTimeout(run, 0));
+  private schedule(key: LoopKey, delay: number): void {
+    const loop = this.loops.get(key)!;
+    if (loop.timer) clearTimeout(loop.timer);
+    loop.timer = setTimeout(() => void this.run(key, loop), delay);
   }
 
-  /** 立刻重排某个循环（订阅变化时用），不重复叠加定时器。 */
-  private kick(key: PollKey): void {
-    const t = this.timers.get(key);
-    if (t) clearTimeout(t);
-    const fns: Record<PollKey, () => Promise<number>> = {
-      quote: () => this.tickQuote(),
-      kline: () => this.tickKline(),
-      flash: () => this.tickFlash(),
-      news: () => this.tickNews(),
-      calendar: () => this.tickCalendar(),
-    };
-    const run = async () => {
-      if (this.stopped) return;
-      let delay: number = config.poll[key].max;
-      try {
-        delay = await fns[key]();
-      } catch (err) {
-        this.lastError = errMsg(err);
-        delay = 15_000;
-      }
-      if (!this.stopped) this.timers.set(key, setTimeout(run, delay));
-    };
-    this.timers.set(key, setTimeout(run, 60));
+  private async run(key: LoopKey, loop: Loop): Promise<void> {
+    loop.timer = null;
+    loop.running = true;
+    let delay: number;
+    try {
+      delay = await loop.tick();
+      loop.failures = 0;
+    } catch (err) {
+      loop.failures++;
+      delay = this.backoff(key, loop, err);
+    }
+    loop.running = false;
+    if (this.stopped) return;
+    const again = loop.again && loop.failures === 0;
+    loop.again = false;
+    this.schedule(key, again ? 0 : delay);
+  }
+
+  /** 让某条通道提前跑一轮。正在跑就记下来跑完再说；正在故障退避就不催，免得把上游越催越慢。 */
+  private kick(key: LoopKey): void {
+    const loop = this.loops.get(key);
+    if (!loop || loop.failures > 0) return;
+    if (loop.running) loop.again = true;
+    else this.schedule(key, 0);
+  }
+
+  private backoff(key: LoopKey, loop: Loop, err: unknown): number {
+    this.noteFailure(key, err);
+    // 额度用完不是故障：等账本放行即可，没有必要越等越久
+    if (err instanceof McpRateLimitError) return loop.maxDelay;
+    const wait = Math.min(loop.maxDelay, RETRY_MIN_MS * 2 ** (loop.failures - 1));
+    const asked = err instanceof McpTransportError ? (err.retryAfterMs ?? 0) : 0;
+    return Math.max(wait, Math.min(asked, 60 * MINUTE));
   }
 
   /** 24/7 模式下永不待机；否则无客户端时零消耗。 */
   private idle(): boolean {
     return this.bus.size === 0 && !config.quota.pollWhenIdle;
+  }
+
+  private pace(key: PollKey): number {
+    return this.ledger.suggestIntervalMs(TOOL_OF[key], config.poll[key].min, config.poll[key].max);
+  }
+
+  /**
+   * 有人来、有人走、有人换品种。
+   *
+   * 平时进出不动用额度，只有两种情况例外：出现了从没取过报价的品种，或者有人新打开了一张图表。
+   */
+  private onAudienceChange(): void {
+    if (this.stopped) return;
+    const before = this.charts;
+    this.charts = [...this.bus.focusedCodes()].filter((c) => this.pollable(c));
+    if (this.idle()) return;
+    if (this.available('quote', this.targetCodes()).some((c) => !this.quotes.has(c))) this.kick('quote');
+    for (const code of this.charts) {
+      if (!before.includes(code)) void this.kline(code).catch(() => undefined);
+    }
+  }
+
+  // ── 上游状态 ───────────────────────────────────────────────────
+
+  private noteSuccess(): void {
+    this.lastError = null;
+    this.outages = 0;
+    this.setUpstream({ mcp: 'up' });
+  }
+
+  private noteFailure(what: string, err: unknown): void {
+    this.lastError = toPublicError(err).message;
+    this.log(`${what} 取数失败: ${err instanceof Error ? err.message : String(err)}`);
+    if (!(err instanceof McpTransportError)) return;
+    // 偶尔一次失败很常见，连续两次才告诉用户上游断了；凭证不对则没有必要再等
+    if (++this.outages >= 2 || err instanceof McpAuthError) {
+      this.setUpstream({ mcp: 'down', detail: this.lastError });
+    }
+  }
+
+  private setUpstream(next: { mcp: 'up' | 'down' | 'connecting'; detail?: string }): void {
+    if (next.mcp === this.upstreamState.mcp && next.detail === this.upstreamState.detail) return;
+    this.upstreamState = next;
+    this.bus.broadcast({ type: 'status', ...next });
+  }
+
+  // ── 品种选择 ───────────────────────────────────────────────────
+
+  /** 品种列表拿到之后，只认列表里有的；访客随手编的代码不值得花一次调用去问。 */
+  pollable(code: string): boolean {
+    return INSTRUMENT_BY_CODE.has(code) || !this.codes.length || this.codes.some((c) => c.code === code);
   }
 
   /**
@@ -146,40 +275,135 @@ export class Scheduler {
    * 换来每个 5 分钟一次的稳定刷新。
    */
   private targetCodes(): string[] {
-    if (this.scope === 'core') {
-      const set = new Set<string>(CORE_CODES);
-      for (const c of this.bus.focusedCodes()) set.add(c);
-      return [...set];
-    }
+    if (this.scope === 'core') return [...new Set([...CORE_CODES, ...this.charts])];
     const base = config.quota.alwaysOnUniverse ? config.universe : [];
-    const set = new Set<string>([...base, ...this.bus.subscribedCodes()]);
+    const set = new Set<string>([...base, ...this.bus.subscribedCodes().filter((c) => this.pollable(c))]);
     if (!set.size) for (const c of config.watchlist) set.add(c);
     return [...set];
   }
 
-  /**
-   * 加权最陈旧优先：得分 = 已过去的时间 × 权重，取最高分。
-   * 从未取过的品种得分为无穷大，因此总是先补齐冷启动。
-   */
-  private pickStalest(codes: string[], focused: Set<string>): string | null {
+  /** 去掉正在歇着的品种。 */
+  private available(kind: 'quote' | 'kline', codes: string[]): string[] {
+    const now = Date.now();
+    return codes.filter((c) => (this.benched.get(`${kind}:${c}`)?.until ?? 0) <= now);
+  }
+
+  /** 加权最陈旧优先：得分 = 已过去的时间 × 权重，取最高分。 */
+  private pickStalest(codes: string[], since: 'at' | 'seededAt'): string | null {
     const now = Date.now();
     let best: string | null = null;
     let bestScore = -1;
     for (const code of codes) {
-      const snap = this.quotes.get(code);
-      const age = snap ? now - snap.at : Number.POSITIVE_INFINITY;
-      const w = weightOf(code) * (focused.has(code) ? config.quota.focusBoost : 1);
-      const score = age === Number.POSITIVE_INFINITY ? Number.POSITIVE_INFINITY : age * w;
+      const score = (now - (this.quotes.get(code)?.[since] ?? 0)) * this.weight(code);
       if (score > bestScore) {
         bestScore = score;
         best = code;
       }
-      if (score === Number.POSITIVE_INFINITY) break; // 冷启动优先，无需继续比较
     }
     return best;
   }
 
+  /**
+   * 正在被人看的品种平时不用加权：图表通道已经每分钟在刷新它，再加权只是重复花额度。
+   * 只有 K 线额度用完、或者偏偏它的 K 线取不到时，才让报价通道多照看它。
+   */
+  private weight(code: string): number {
+    const unserved =
+      this.charts.includes(code) && !(this.ledger.canSpend('get_kline') && this.available('kline', [code]).length);
+    return weightOf(code) * (unserved ? config.quota.focusBoost : 1);
+  }
+
+  // ── 取数：轮询和访客请求共用 ────────────────────────────────────
+
+  /**
+   * 合并在途的同一份请求；失败的品种记下来歇一会儿，成功就清掉记录。
+   * 额度用完不怪品种，不记。
+   */
+  private fetchOnce<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    const pending = this.inflight.get(key);
+    if (pending) return pending as Promise<T>;
+    const p = fn()
+      .then((value) => {
+        this.benched.delete(key);
+        this.noteSuccess();
+        return value;
+      })
+      .catch((err: unknown) => {
+        if (!(err instanceof McpRateLimitError)) {
+          const failures = (this.benched.get(key)?.failures ?? 0) + 1;
+          const rest = Math.min(BENCH_MAX_MS, BENCH_MIN_MS * 2 ** (failures - 1));
+          this.benched.set(key, { failures, until: Date.now() + rest, err });
+        }
+        throw err;
+      })
+      .finally(() => this.inflight.delete(key));
+    this.inflight.set(key, p);
+    return p;
+  }
+
+  private fetchQuote(code: string, options?: FetchOptions): Promise<QuoteSnapshot> {
+    return this.fetchOnce(`quote:${code}`, async () => {
+      this.publishQuote(code, await this.jin10.getQuote(code, options), Date.now());
+      return this.quotes.get(code)!;
+    });
+  }
+
+  private fetchKline(code: string, options?: FetchOptions): Promise<KlineSnapshot> {
+    return this.fetchOnce(`kline:${code}`, async () => {
+      const series = await this.jin10.getKline(code, { count: 100 }, options);
+      const snap: KlineSnapshot = { name: series.name, bars: series.klines, at: Date.now() };
+      this.klines.delete(code); // 重新写入排到最后，超量时淘汰的是最久没人看的
+      this.klines.set(code, snap);
+      for (const old of this.klines.keys()) {
+        if (this.klines.size <= MAX_KLINE_SNAPSHOTS) break;
+        this.klines.delete(old);
+      }
+      this.bus.broadcast({ type: 'kline', code, ...snap });
+      this.refreshPriceFromBar(code, snap.bars.at(-1));
+      return snap;
+    });
+  }
+
+  /** 访客要看某个品种的报价：有轮询维护的快照就直接给，没有才动用一次额度。 */
+  async quote(code: string): Promise<QuoteSnapshot> {
+    const snap = this.quotes.get(code);
+    if (snap && (Date.now() - snap.at < UNCOVERED_FRESH_MS || this.targetCodes().includes(code))) return snap;
+    return this.onDemand('quote', code, snap, () => this.fetchQuote(code, { onDemand: true }));
+  }
+
+  /** 访客要看某个品种的分钟线：和轮询共用同一份快照，够新就不再取。 */
+  async kline(code: string): Promise<KlineSnapshot> {
+    const snap = this.klines.get(code);
+    if (snap && Date.now() - snap.at < KLINE_FRESH_MS) return snap;
+    return this.onDemand('kline', code, snap, () => this.fetchKline(code, { onDemand: true }));
+  }
+
+  /** 取不到时，有旧快照就先给旧的（自带时间，页面看得出有多旧）；上游刚说过没有这个品种，就不再问第二遍。 */
+  private async onDemand<T>(kind: 'quote' | 'kline', code: string, stale: T | undefined, fetch: () => Promise<T>): Promise<T> {
+    try {
+      const rest = this.benched.get(`${kind}:${code}`);
+      if (rest && rest.until > Date.now() && isCodeProblem(rest.err)) throw rest.err;
+      return await fetch();
+    } catch (err) {
+      if (stale !== undefined) return stale;
+      throw err;
+    }
+  }
+
   // ── 各任务 ────────────────────────────────────────────────────
+
+  /** 品种列表走 resources/read，不计入工具额度；没拿到就一直退避重试，拿到后隔几小时再看一眼。 */
+  private async tickCodes(): Promise<number> {
+    const codes = await this.jin10.quoteCodes();
+    this.noteSuccess();
+    if (codes.length) this.codes = codes;
+    return codes.length ? CODES_REFRESH_MS : 5 * MINUTE;
+  }
+
+  /** 上游通知品种列表变了。 */
+  refreshCodes(): void {
+    this.kick('codes');
+  }
 
   /**
    * 行情主通道：完整快照（今开/最高/最低/成交量/涨跌幅）。
@@ -189,56 +413,51 @@ export class Scheduler {
    */
   private async tickQuote(): Promise<number> {
     if (this.idle()) return 3_000;
-    const delay = this.ledger.suggestIntervalMs('get_quote', config.poll.quote.min, config.poll.quote.max);
     if (!this.ledger.canSpend('get_quote')) return config.poll.quote.max;
 
-    const codes = this.targetCodes();
-    const cold = codes.find((c) => !this.quotes.has(c));
-    const code = cold ?? this.pickStalest(codes, this.bus.focusedCodes());
+    const codes = this.available('quote', this.targetCodes());
+    const code = codes.find((c) => !this.quotes.has(c)) ?? this.pickStalest(codes, 'seededAt');
     if (!code) return 5_000;
-
-    const quote = await this.jin10.getQuote(code);
-    this.publishQuote(code, quote);
-    this.lastError = null;
+    await this.tolerate('quote', code, this.fetchQuote(code));
 
     // 还有没播种的品种就继续冲刺
-    return codes.some((c) => !this.quotes.has(c)) ? COLD_START_MS : delay;
+    const cold = this.available('quote', codes).some((c) => !this.quotes.has(c));
+    return cold ? COLD_START_MS : this.pace('quote');
   }
 
   /**
    * K 线通道，一线两用：
-   *  - 有人正在看某个品种 → 拉 100 根分钟线喂图表（顺带刷新该品种价格）
-   *  - 没人聚焦 → 拿它当第二条行情通道，只取最近 2 根线刷新最陈旧品种的价格
+   *  - 有人正在看某个品种 → 每分钟给图表补一次（顺带刷新该品种价格）
+   *  - 没人看图表，或图表刚补过 → 拿它当第二条行情通道，刷新最陈旧的品种
+   *
+   * 取 2 根还是 100 根都只算一次调用，所以一律取 100 根存成快照，谁点开这个品种都能立刻有图。
    */
   private async tickKline(): Promise<number> {
     if (this.idle()) return 5_000;
-    const delay = this.ledger.suggestIntervalMs('get_kline', config.poll.kline.min, config.poll.kline.max);
     if (!this.ledger.canSpend('get_kline')) return config.poll.kline.max;
 
-    const focused = [...this.bus.focusedCodes()];
-    const chartCode = focused[0];
+    // 几个人在看不同的品种时轮流来，先补最旧的那张
+    const age = (c: string) => Date.now() - (this.klines.get(c)?.at ?? 0);
+    const due = this.available('kline', this.charts).filter((c) => age(c) >= CHART_DUE_MS);
+    const chart = due.sort((a, b) => age(b) - age(a))[0];
 
-    if (chartCode) {
-      const series = await this.jin10.getKline(chartCode, { count: 100 });
-      const at = Date.now();
-      this.klines.set(chartCode, { name: series.name, bars: series.klines, at });
-      if (this.klines.size > 12) this.klines.delete([...this.klines.keys()][0]!);
-      this.bus.broadcast({ type: 'kline', code: chartCode, name: series.name, bars: series.klines, at });
-      this.refreshPriceFromBar(chartCode, series.klines.at(-1));
-      this.lastError = null;
-      return delay;
+    // 没有 get_quote 播种过的品种拿不到今开，先不考虑
+    const seeded = this.available('kline', this.targetCodes()).filter((c) => this.quotes.has(c));
+    const code = chart ?? this.pickStalest(seeded, 'at');
+    if (!code) return 5_000;
+    await this.tolerate('kline', code, this.fetchKline(code));
+    return this.pace('kline');
+  }
+
+  /** 只是个别品种有问题就吞掉，通道按原节奏往下走；连接故障、或接连几个品种都被拒，照常抛出去退避。 */
+  private async tolerate(kind: 'quote' | 'kline', code: string, work: Promise<unknown>): Promise<void> {
+    try {
+      await work;
+      this.badStreak[kind] = 0;
+    } catch (err) {
+      if (!isCodeProblem(err) || ++this.badStreak[kind] >= BAD_CODE_STREAK) throw err;
+      this.noteFailure(code, err);
     }
-
-    // 无人聚焦：把这条额度用来加速总览刷新
-    const code = this.pickStalest(this.targetCodes(), new Set());
-    if (!code) return 10_000;
-    // 没有 get_quote 播种过的品种拿不到今开，先让 get_quote 处理
-    if (!this.quotes.has(code)) return Math.max(delay, config.poll.kline.min);
-
-    const series = await this.jin10.getKline(code, { count: 2 });
-    this.refreshPriceFromBar(code, series.klines.at(-1));
-    this.lastError = null;
-    return delay;
   }
 
   /**
@@ -248,31 +467,34 @@ export class Scheduler {
    * 最高/最低取运行时的滚动极值；成交量是分钟量而非累计量，因此保留原值不动。
    */
   private refreshPriceFromBar(code: string, bar: KlineBar | undefined): void {
-    if (!bar) return;
-    const prev = this.quotes.get(code);
-    if (!prev) return;
+    const prev = this.quotes.get(code)?.quote;
+    if (!bar || !prev) return;
 
-    const close = Number(bar.close);
-    const open = Number(prev.quote.open);
-    if (!Number.isFinite(close) || !Number.isFinite(open) || open === 0) return;
+    const open = Number(prev.open);
+    const quotedAt = parseTime(prev.time);
+    // 休市或分钟线还没更新时，这根线比已有报价还旧：价格不能倒退，只记下刚核对过
+    if (!open || !Number.isFinite(open) || quotedAt >= (bar.time + 60) * 1000) {
+      this.publishQuote(code, prev);
+      return;
+    }
 
-    const diff = close - open;
-    const next: Quote = {
-      ...prev.quote,
+    const diff = Number(bar.close) - open;
+    const digits = Math.max(...[prev.open, prev.close, prev.high, prev.low, bar.close].map(decimalsOf));
+    this.publishQuote(code, {
+      ...prev,
       close: bar.close,
-      high: String(Math.max(Number(prev.quote.high), Number(bar.high))),
-      low: String(Math.min(Number(prev.quote.low), Number(bar.low))),
-      ups_price: diff.toFixed(decimalsOf(prev.quote.close)),
+      high: pickPrice(prev.high, bar.high, Math.max),
+      low: pickPrice(prev.low, bar.low, Math.min),
+      ups_price: diff.toFixed(digits),
       ups_percent: ((diff / open) * 100).toFixed(2),
-      time: new Date(bar.time * 1000).toISOString(),
-    };
-    this.publishQuote(code, next);
+      time: new Date(Math.max(bar.time * 1000, quotedAt || 0)).toISOString(),
+    });
   }
 
-  private publishQuote(code: string, quote: Quote): void {
+  private publishQuote(code: string, quote: Quote, seededAt?: number): void {
     const at = Date.now();
     const prev = this.quotes.get(code);
-    this.quotes.set(code, { quote, at });
+    this.quotes.set(code, { quote, at, seededAt: seededAt ?? prev?.seededAt ?? 0 });
     // 价格没动就不占下行带宽；但超过 30 秒仍推一次，让前端知道链路是活的
     if (!prev || prev.quote.close !== quote.close || at - prev.at > 30_000) {
       this.bus.broadcast({ type: 'quote', quote, at });
@@ -281,59 +503,61 @@ export class Scheduler {
 
   private async tickFlash(): Promise<number> {
     if (this.idle()) return 3_000;
-    const delay = this.ledger.suggestIntervalMs('list_flash', config.poll.flash.min, config.poll.flash.max);
     if (!this.ledger.canSpend('list_flash')) return config.poll.flash.max;
-
-    const page = await this.jin10.listFlash();
-    const fresh = (page.items ?? []).filter((i) => !this.flashSeen.has(flashKey(i)));
+    const { items } = await this.jin10.listFlash();
+    this.noteSuccess();
+    const fresh = takeFresh(items, this.flashSeen, flashKey, 2_500);
     if (fresh.length) {
-      for (const i of fresh) this.flashSeen.add(flashKey(i));
-      this.flashes.unshift(...fresh);
-      this.flashes.splice(500);
-      trim(this.flashSeen, 2500);
+      mergeLatest(this.flashes, fresh, 500);
       this.bus.broadcast({ type: 'flash', items: fresh, at: Date.now() });
     }
-    this.lastError = null;
-    return delay;
+    return this.pace('flash');
   }
 
   private async tickNews(): Promise<number> {
     if (this.idle()) return 5_000;
-    const delay = this.ledger.suggestIntervalMs('list_news', config.poll.news.min, config.poll.news.max);
     if (!this.ledger.canSpend('list_news')) return config.poll.news.max;
-
-    const page = await this.jin10.listNews();
-    const fresh = (page.items ?? []).filter((i) => !this.newsSeen.has(i.id));
+    const { items } = await this.jin10.listNews();
+    this.noteSuccess();
+    const fresh = takeFresh(items, this.newsSeen, (n) => n.id, 1_000);
     if (fresh.length) {
-      for (const i of fresh) this.newsSeen.add(i.id);
-      this.news.unshift(...fresh);
-      this.news.splice(200);
-      trim(this.newsSeen, 1000);
+      mergeLatest(this.news, fresh, 200);
       this.bus.broadcast({ type: 'news', items: fresh, at: Date.now() });
     }
-    this.lastError = null;
-    return delay;
+    return this.pace('news');
   }
 
   private async tickCalendar(): Promise<number> {
     if (this.idle()) return 10_000;
-    const delay = this.ledger.suggestIntervalMs('list_calendar', config.poll.calendar.min, config.poll.calendar.max);
     if (!this.ledger.canSpend('list_calendar')) return config.poll.calendar.max;
-
-    this.calendar = (await this.jin10.listCalendar()) ?? [];
+    this.calendar = await this.jin10.listCalendar();
+    this.noteSuccess();
     this.bus.broadcast({ type: 'calendar', events: this.calendar, at: Date.now() });
-    this.lastError = null;
-    return delay;
+    return this.pace('calendar');
+  }
+
+  // ── 额度与覆盖度 ───────────────────────────────────────────────
+
+  /** 用量变了才推，没变也至少每分钟推一次；倒计时由前端自己走。 */
+  private broadcastQuota(): void {
+    if (!this.bus.size) return;
+    const quota = this.quotaSnapshot();
+    const coverage = this.coverage();
+    const signature = JSON.stringify([
+      quota.day,
+      quota.tools.map((t) => [t.used, t.remaining]),
+      coverage.scope,
+      coverage.codes,
+      coverage.charts,
+    ]);
+    if (signature === this.lastQuota.signature && Date.now() - this.lastQuota.at < MINUTE) return;
+    this.lastQuota = { signature, at: Date.now() };
+    this.bus.broadcast({ type: 'quota', quota, coverage });
   }
 
   quotaSnapshot() {
-    const p = config.poll;
     return this.ledger.snapshot([
-      { tool: 'get_quote', intervalMs: this.ledger.suggestIntervalMs('get_quote', p.quote.min, p.quote.max) },
-      { tool: 'get_kline', intervalMs: this.ledger.suggestIntervalMs('get_kline', p.kline.min, p.kline.max) },
-      { tool: 'list_flash', intervalMs: this.ledger.suggestIntervalMs('list_flash', p.flash.min, p.flash.max) },
-      { tool: 'list_news', intervalMs: this.ledger.suggestIntervalMs('list_news', p.news.min, p.news.max) },
-      { tool: 'list_calendar', intervalMs: this.ledger.suggestIntervalMs('list_calendar', p.calendar.min, p.calendar.max) },
+      ...(Object.keys(TOOL_OF) as PollKey[]).map((key) => ({ tool: TOOL_OF[key], intervalMs: this.pace(key) })),
       { tool: 'search_flash', intervalMs: 0 },
       { tool: 'search_news', intervalMs: 0 },
       { tool: 'get_news', intervalMs: 0 },
@@ -347,20 +571,22 @@ export class Scheduler {
    */
   coverage() {
     const codes = this.targetCodes();
-    const quoteMs = this.ledger.suggestIntervalMs('get_quote', config.poll.quote.min, config.poll.quote.max);
-    const klineMs = this.ledger.suggestIntervalMs('get_kline', config.poll.kline.min, config.poll.kline.max);
-    // 两条通道并行，合成调用速率取倒数之和
-    const callsPerMs = 1 / quoteMs + 1 / klineMs;
-    const totalWeight = codes.reduce((s, c) => s + weightOf(c), 0);
-    const unit = totalWeight > 0 ? totalWeight / callsPerMs : 0;
-
-    const coreWeights = codes.filter((c) => CORE_CODES.includes(c)).map(weightOf);
-    const maxW = Math.max(1, ...coreWeights);
+    const quoteMs = this.pace('quote');
+    const klineMs = this.pace('kline');
+    // 两条通道并行，合成调用速率取倒数之和；K 线通道要先扣掉补图表用掉的部分
+    const rate = (key: 'quote' | 'kline', ms: number) => (this.ledger.canSpend(TOOL_OF[key]) ? 1 / ms : 0);
+    const callsPerMs =
+      rate('quote', quoteMs) + Math.max(0, rate('kline', klineMs) - this.charts.length / CHART_REFRESH_MS);
+    // 额度用完时要等到零点才会再刷新，最多就显示一天
+    const unit = Math.min(24 * 60 * MINUTE, codes.reduce((sum, c) => sum + this.weight(c), 0) / callsPerMs);
+    const maxW = Math.max(1, ...codes.filter((c) => CORE_CODES.includes(c)).map(weightOf));
 
     return {
       scope: this.scope,
       codes: codes.length,
       coreCodes: CORE_CODES.length,
+      /** 正在被人盯着看图表的品种数，大于 0 时总览会相应变慢 */
+      charts: this.charts.length,
       /** 权重最高（核心锚）品种的刷新周期 */
       coreCycleMs: Math.round(unit / maxW),
       /** 权重为 1 的长尾品种的刷新周期 */
@@ -368,35 +594,39 @@ export class Scheduler {
       quoteIntervalMs: quoteMs,
       klineIntervalMs: klineMs,
       /** 两条通道合计每天可用的调用次数 */
-      dailyCalls: Math.round(86_400_000 * callsPerMs),
+      dailyCalls: Math.round(86_400_000 * (1 / quoteMs + 1 / klineMs)),
     };
   }
 }
 
-type PollKey = keyof typeof config.poll;
+export type Coverage = ReturnType<Scheduler['coverage']>;
 
-/** 冷启动冲刺的调用间隔。 */
-const COLD_START_MS = 800;
-
-/** 快讯去重键：线上不返回 id，退化用 url；url 也缺失时用时间+正文。 */
-function flashKey(i: FlashItem): string {
-  return i.id ?? i.url ?? `${i.time}|${i.content.slice(0, 40)}`;
-}
+/** 上游明确说这个品种不行（不存在、已下架、没有报价），和连接、额度都无关。 */
+const isCodeProblem = (err: unknown): boolean => err instanceof McpToolError && !(err instanceof McpRateLimitError);
 
 /** 价格字符串的小数位，用来让重算出的涨跌额与原始精度一致。 */
 function decimalsOf(price: string): number {
   const dot = price.indexOf('.');
-  return dot === -1 ? 2 : Math.min(6, price.length - dot - 1);
+  return dot === -1 ? 0 : Math.min(6, price.length - dot - 1);
 }
 
-function trim(set: Set<string>, max: number): void {
-  if (set.size <= max) return;
-  const drop = set.size - max;
-  let n = 0;
-  for (const v of set) {
-    set.delete(v);
-    if (++n >= drop) break;
+/** 在两个价格字符串里取高或取低，保留原来的写法；其中一个不是数字就用另一个。 */
+function pickPrice(a: string, b: string, choose: (x: number, y: number) => number): string {
+  if (!a || !Number.isFinite(Number(a))) return b;
+  return choose(Number(a), Number(b)) === Number(a) ? a : b;
+}
+
+/** 挑出没见过的条目并记住它们；记录条数封顶，先忘掉最早的。 */
+function takeFresh<T>(items: T[], seen: Set<string>, keyOf: (item: T) => string, max: number): T[] {
+  const fresh = items.filter((item) => {
+    const key = keyOf(item);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+  for (const key of seen) {
+    if (seen.size <= max) break;
+    seen.delete(key);
   }
+  return fresh;
 }
-
-const errMsg = (e: unknown) => (e instanceof Error ? e.message : String(e));

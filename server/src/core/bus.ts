@@ -1,14 +1,25 @@
+import { randomUUID } from 'node:crypto';
 import type { Response } from 'express';
 import type { StreamEvent } from '../types.js';
 
 interface Subscriber {
-  id: number;
+  id: string;
   res: Response;
   codes: Set<string>;
   /** 当前前台聚焦的品种，享受更高轮询权重。 */
   focus: string | null;
-  since: number;
 }
+
+/** 同时在线的上限。再多就拒绝，避免有人开一堆空连接把内存占满。 */
+export const MAX_CLIENTS = 500;
+
+/**
+ * 单个连接最多允许积压的字节数。
+ *
+ * 合上盖子的笔记本、断了网的手机不会主动断开，继续往里写只会全堆在内存里；
+ * 超过这个量就当它已经不在了，浏览器醒来后会自动重连并拿到完整快照。
+ */
+const MAX_BACKLOG_BYTES = 1024 * 1024;
 
 /**
  * SSE 扇出中心。
@@ -17,12 +28,15 @@ interface Subscriber {
  * 金十额度，这是本项目能在 1500 次/天限制下做到"实时"的前提。
  */
 export class StreamBus {
-  private subs = new Map<number, Subscriber>();
-  private seq = 0;
+  private subs = new Map<string, Subscriber>();
   private listeners = new Set<() => void>();
 
   get size(): number {
     return this.subs.size;
+  }
+
+  get full(): boolean {
+    return this.subs.size >= MAX_CLIENTS;
   }
 
   /** 所有在线客户端订阅的品种并集。 */
@@ -39,6 +53,7 @@ export class StreamBus {
     return set;
   }
 
+  /** 有人来、有人走、有人改订阅时触发。 */
   onChange(fn: () => void): () => void {
     this.listeners.add(fn);
     return () => this.listeners.delete(fn);
@@ -48,58 +63,57 @@ export class StreamBus {
     for (const fn of this.listeners) fn();
   }
 
-  add(res: Response, codes: string[], focus: string | null): number {
-    const id = ++this.seq;
-    this.subs.set(id, { id, res, codes: new Set(codes), focus, since: Date.now() });
+  /** 返回的 id 是随机串：它是改订阅的唯一凭据，猜得到的话谁都能改别人的。 */
+  add(res: Response, codes: string[], focus: string | null): string {
+    const id = randomUUID();
+    this.subs.set(id, { id, res, codes: new Set(codes), focus });
     this.notify();
     return id;
   }
 
-  update(id: number, codes: string[], focus: string | null): void {
+  /** 连接已经不在时返回 false。 */
+  update(id: string, codes: string[], focus: string | null): boolean {
     const sub = this.subs.get(id);
-    if (!sub) return;
+    if (!sub) return false;
     sub.codes = new Set(codes);
     sub.focus = focus;
     this.notify();
+    return true;
   }
 
-  remove(id: number): void {
+  remove(id: string): void {
     if (this.subs.delete(id)) this.notify();
   }
 
   /** 广播给所有订阅者；行情事件只发给真正订阅了该品种的连接。 */
   broadcast(event: StreamEvent): void {
-    const payload = `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;
-    for (const sub of this.subs.values()) {
+    const payload = frameOf(event);
+    for (const sub of [...this.subs.values()]) {
       if (event.type === 'quote' && !sub.codes.has(event.quote.code)) continue;
       // K 线只推给正在看这个品种的连接
       if (event.type === 'kline' && sub.focus !== event.code) continue;
-      try {
-        sub.res.write(payload);
-      } catch {
-        this.subs.delete(sub.id);
-      }
+      this.write(sub, payload);
     }
   }
 
-  sendTo(id: number, event: StreamEvent): void {
+  sendTo(id: string, event: StreamEvent): void {
     const sub = this.subs.get(id);
-    if (!sub) return;
-    try {
-      sub.res.write(`event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`);
-    } catch {
-      this.subs.delete(id);
-    }
+    if (sub) this.write(sub, frameOf(event));
   }
 
   closeAll(): void {
-    for (const sub of this.subs.values()) {
-      try {
-        sub.res.end();
-      } catch {
-        /* ignore */
-      }
-    }
+    for (const sub of this.subs.values()) sub.res.end();
     this.subs.clear();
   }
+
+  private write(sub: Subscriber, payload: string): void {
+    if (sub.res.writableLength > MAX_BACKLOG_BYTES || sub.res.destroyed) {
+      sub.res.destroy();
+      this.remove(sub.id);
+      return;
+    }
+    sub.res.write(payload);
+  }
 }
+
+const frameOf = (event: StreamEvent): string => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`;

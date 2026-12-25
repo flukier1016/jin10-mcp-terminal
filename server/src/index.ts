@@ -59,23 +59,18 @@ async function main(): Promise<void> {
     config.quota.reserveRatio,
     config.quota.sustainHours,
     path.join(config.stateDir, config.demoMode ? 'demo-quota.json' : 'jin10-quota.json'),
+    config.quota.onDemandRatio,
   );
   const jin10 = new Jin10Service(jin10Client, jin10Ledger);
   const bus = new StreamBus();
-  const scheduler = new Scheduler(jin10, jin10Ledger, bus);
-  await scheduler.start();
+  const scheduler = new Scheduler(jin10, jin10Ledger, bus, log);
+  scheduler.start();
 
   if (jin10Mcp) {
     jin10Mcp.on('notification', (method: string, params: unknown) => {
       log(`金十通知: ${method}`);
       if (method === 'notifications/resources/list_changed') {
-        void jin10
-          .quoteCodes()
-          .then((codes) => {
-            scheduler.codes = codes;
-            bus.broadcast({ type: 'status', mcp: 'up', detail: '品种列表已更新' });
-          })
-          .catch(() => undefined);
+        scheduler.refreshCodes();
       } else if (method === 'notifications/message') {
         log(`金十日志: ${JSON.stringify(params).slice(0, 300)}`);
       }

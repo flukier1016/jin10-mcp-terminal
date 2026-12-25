@@ -1,0 +1,134 @@
+import '../test-support/env.mjs';
+import assert from 'node:assert/strict';
+import net from 'node:net';
+import test from 'node:test';
+import express from 'express';
+
+import { MAX_CLIENTS, StreamBus } from '../dist/core/bus.js';
+import { createStreamRouter } from '../dist/routes/stream.js';
+import { listen, openStream, until } from '../test-support/http.mjs';
+
+const quote = (code, close = '1') => ({ code, name: code, time: '', open: '1', close, high: '1', low: '1', volume: 0, ups_price: '0', ups_percent: '0' });
+
+/** 推送层只读调度器的快照，这里给一份固定的。 */
+async function setup(t) {
+  const bus = new StreamBus();
+  const scheduler = {
+    status: { upstream: { mcp: 'down', detail: '暂时连不上数据源' } },
+    codes: [{ code: 'XAUUSD', name: '现货黄金' }],
+    quotes: new Map([['XAUUSD', { quote: quote('XAUUSD'), at: 11 }], ['USOIL', { quote: quote('USOIL'), at: 12 }]]),
+    klines: new Map([['XAUUSD', { name: '现货黄金', bars: [], at: 13 }]]),
+    flashes: Array.from({ length: 60 }, (_, i) => ({ content: `快讯 ${i}`, time: '', url: '' })),
+    news: [],
+    calendar: [],
+    quotaSnapshot: () => ({ day: '2026-12-25', resetInMs: 1, tools: [] }),
+    coverage: () => ({ codes: 33 }),
+  };
+  const app = express();
+  app.use(express.json());
+  app.use('/api', createStreamRouter(bus, scheduler));
+  const base = await listen(t, app);
+  const open = async (query) => {
+    const page = await openStream(`${base}/api/stream${query}`);
+    t.after(() => page.close());
+    return page;
+  };
+  return { bus, base, open };
+}
+
+test('首屏一次补齐：握手信息、上游状态、订阅品种的报价、图表和快讯', async (t) => {
+  const { open } = await setup(t);
+  const page = await open('?codes=xauusd,EURUSD&focus=xauusd');
+  assert.equal(page.res.headers.get('content-type'), 'text/event-stream; charset=utf-8');
+  await page.until((e) => e.some((x) => x.type === 'flash'));
+  const [hello, status] = page.events;
+  assert.equal(hello.type, 'hello');
+  assert.match(hello.streamId, /^[0-9a-f-]{36}$/);
+  assert.equal(hello.coverage.codes, 33);
+  assert.deepEqual(status, { type: 'status', mcp: 'down', detail: '暂时连不上数据源' }, '上游断着就要如实说');
+  assert.deepEqual(page.of('quote').map((e) => [e.quote.code, e.at]), [['XAUUSD', 11]]);
+  assert.equal(page.of('kline')[0].code, 'XAUUSD');
+  assert.equal(page.of('flash')[0].items.length, 40);
+});
+
+test('没说在看哪张图，就不占用图表通道', async (t) => {
+  const { bus, open } = await setup(t);
+  const page = await open('?codes=XAUUSD');
+  await page.until((e) => e.length > 2);
+  assert.deepEqual([...bus.focusedCodes()], []);
+  assert.equal(page.of('kline').length, 0);
+});
+
+test('行情只发给订阅了的人，K 线只发给正在看的人，其余事件人人都有', async (t) => {
+  const { bus, open } = await setup(t);
+  const gold = await open('?codes=XAUUSD&focus=XAUUSD');
+  const oil = await open('?codes=USOIL&focus=USOIL');
+  await until(() => bus.size === 2);
+  bus.broadcast({ type: 'quote', quote: quote('USOIL', '99'), at: 100 });
+  bus.broadcast({ type: 'kline', code: 'XAUUSD', name: '', bars: [], at: 101 });
+  bus.broadcast({ type: 'ping', at: 102 });
+  await Promise.all([gold, oil].map((p) => p.until((e) => e.some((x) => x.type === 'ping'))));
+  assert.equal(gold.of('quote').some((e) => e.quote.code === 'USOIL'), false);
+  assert.equal(oil.of('quote').at(-1).quote.close, '99');
+  assert.deepEqual([gold.of('kline').at(-1).at, oil.of('kline').length], [101, 0]);
+});
+
+test('关掉页面后立刻退订', async (t) => {
+  const { bus, open } = await setup(t);
+  const page = await open('?codes=XAUUSD&focus=XAUUSD');
+  await until(() => bus.size === 1);
+  await page.close();
+  await until(() => bus.size === 0);
+  assert.equal(bus.focusedCodes().size, 0);
+});
+
+test('凭 streamId 可以不断线改订阅；猜编号改不了别人的', async (t) => {
+  const { bus, base, open } = await setup(t);
+  const page = await open('?codes=XAUUSD');
+  await page.until((e) => e.length > 0);
+  const subscribe = (id, body) => fetch(`${base}/api/stream/${id}/subscribe`, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  });
+
+  assert.equal((await subscribe(page.events[0].streamId, { codes: ['usoil', '<bad>'], focus: 'usoil' })).status, 200);
+  assert.deepEqual(bus.subscribedCodes(), ['USOIL']);
+  assert.deepEqual([...bus.focusedCodes()], ['USOIL']);
+
+  for (const guess of ['1', '0', 'nope']) {
+    const res = await subscribe(guess, { codes: ['XAGUSD'] });
+    assert.equal(res.status, 404);
+    assert.equal((await res.json()).error.kind, 'not_found');
+  }
+  assert.deepEqual(bus.subscribedCodes(), ['USOIL']);
+});
+
+test('不收数据的僵尸连接积压到上限就断开，别人照常收', async (t) => {
+  const { bus, base, open } = await setup(t);
+  const { port } = new URL(base);
+  const stuck = net.connect(Number(port), '127.0.0.1');
+  t.after(() => stuck.destroy());
+  stuck.on('error', () => undefined);
+  stuck.write('GET /api/stream?codes=XAUUSD HTTP/1.1\r\nHost: x\r\n\r\n');
+  stuck.pause();
+  const alive = await open('?codes=XAUUSD');
+  await until(() => bus.size === 2);
+
+  const items = [{ content: '长'.repeat(20_000), time: '', url: '' }];
+  let sent = 0;
+  while (bus.size === 2 && sent < 2_000) {
+    bus.broadcast({ type: 'flash', items, at: ++sent });
+    if (sent % 20 === 0) await new Promise((r) => setImmediate(r));
+  }
+  assert.equal(bus.size, 1, `推了 ${sent} 次仍未断开`);
+  bus.broadcast({ type: 'ping', at: 1 });
+  await alive.until((e) => e.some((x) => x.type === 'ping'));
+});
+
+test('在线人数到上限后礼貌拒绝，并告诉对方多久再试', async (t) => {
+  const { bus, base } = await setup(t);
+  for (let i = 0; i < MAX_CLIENTS; i++) bus.add({ write() {}, writableLength: 0 }, [], null);
+  const res = await fetch(`${base}/api/stream`);
+  assert.equal(res.status, 503);
+  assert.equal(res.headers.get('retry-after'), '30');
+  assert.equal((await res.json()).error.kind, 'busy');
+});
