@@ -115,6 +115,11 @@ export const config = {
     dailyLimit: parseNumber(process.env.DAILY_TOOL_LIMIT, 1500, { min: 1, max: 1_000_000, integer: true }),
     reserveRatio: parseNumber(process.env.QUOTA_RESERVE_RATIO, 0.1, { min: 0, max: 0.95 }),
     /**
+     * 访客临时触发的调用（翻历史 K 线、加载更早的快讯、点开没人看过的品种）最多占可用额度的比例。
+     * 其余留给常驻轮询，保证再怎么点也不会让所有人的行情停到第二天。
+     */
+    onDemandRatio: parseNumber(process.env.QUOTA_ON_DEMAND_RATIO, 0.3, { min: 0, max: 1 }),
+    /**
      * 额度要铺满多少小时。24 = 全天候常驻：
      *   86400s ÷ (1500 × 0.9) = 64s / 次，正好把日额度拉满且不会提前耗尽。
      */
