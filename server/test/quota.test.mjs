@@ -203,8 +203,13 @@ test('找不到账本：按已经过去的时间预记，只影响节奏，不�
   assert.equal(first.used('get_quote'), 0);
   first.record('get_quote');
   assert.ok(new QuotaLedger(1500, 0.1, 24, file).suggestIntervalMs('get_quote', ...LIMITS) >= 64_000);
+  const saved = fs.readFileSync(file);
   t.mock.timers.tick(12 * HOUR);
   assert.equal(first.suggestIntervalMs('get_quote', ...LIMITS), 64_000, '新的一天重新算');
+
+  fs.writeFileSync(file, saved);
+  t.mock.timers.tick(6 * HOUR);
+  assert.ok(new QuotaLedger(1500, 0.1, 24, file).suggestIntervalMs('get_quote', ...LIMITS) < 50_000, '昨天的预记不带到今天');
 });
 
 for (const [name, limit, sustain] of [['SUSTAIN_HOURS=1', 1500, 1], ['SUSTAIN_HOURS=3', 1500, 3], ['每天只有 200 次', 200, 24]]) {
@@ -298,6 +303,7 @@ test('两个进程记同一本账：次数加在一起，封停和退回也互�
 
   t.mock.timers.tick(HOUR);
   server.markAvailable('get-report-detail');
+  assert.equal(open().snapshot([{ tool: 'get-report-detail', intervalMs: 0 }]).tools[0].remaining, 1500, '探通之后马上重启也记得');
   cli.record('list-feed'); // 命令行还留着旧的封停，写回去也不能让服务端重新显示用完
   server.record('list-feed');
   assert.equal(server.snapshot([{ tool: 'get-report-detail', intervalMs: 0 }]).tools[0].remaining, 1500);

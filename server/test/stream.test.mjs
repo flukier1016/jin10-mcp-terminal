@@ -127,6 +127,8 @@ test('不收数据的僵尸连接积压到上限就断开，别人照常收', as
   stuck.on('error', () => undefined);
   stuck.write('GET /api/stream?codes=XAUUSD HTTP/1.1\r\nHost: x\r\n\r\n');
   stuck.pause();
+  await until(() => bus.size === 1);
+  const [{ res: stuckRes }] = bus.subs.values();
   const alive = await open('?codes=XAUUSD');
   await until(() => bus.size === 2);
 
@@ -138,6 +140,7 @@ test('不收数据的僵尸连接积压到上限就断开，别人照常收', as
     await alive.until((e) => e.at(-1)?.at === sent);
   }
   assert.equal(bus.size, 1, `推了 ${sent} 次仍未断开`);
+  assert.ok(stuckRes.destroyed, '连接本身也要关掉，不能只是不再推');
   bus.broadcast({ type: 'ping', at: 1 });
   await alive.until((e) => e.some((x) => x.type === 'ping'));
 });

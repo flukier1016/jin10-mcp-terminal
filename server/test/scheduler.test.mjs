@@ -372,6 +372,19 @@ test('刚启动时先补有人在看的品种，不用等前面三十个都取�
   assert.deepEqual(new Set(page.of('quote').map((e) => e.quote.code)), new Set(mine));
 });
 
+test('不断线切换图表：K 线通道跟着改盯新的品种，不再盯旧的', async (t) => {
+  const s = await sim(t, { start: beijing(9) });
+  const page = s.connect(['XAUUSD'], 'XAUUSD');
+  await s.advance(10 * MIN);
+  const charts = (code, since) => s.calls.filter((c) => c.tool === 'get_kline' && c.code === code && c.at > since).length;
+  assert.ok(charts('XAUUSD', 0) >= 4);
+  s.bus.update(page.id, ['XAUUSD', 'NGAS'], 'NGAS');
+  const mark = Date.now();
+  await s.advance(10 * MIN);
+  assert.ok(charts('NGAS', mark) >= 4, `新图表只取了 ${charts('NGAS', mark)} 次`);
+  assert.ok(charts('XAUUSD', mark) <= 1);
+});
+
 test('没人看就停的模式：短时间内反复进出，不会每次都重取一整轮', async (t) => {
   config.quota.pollWhenIdle = false;
   t.after(() => { config.quota.pollWhenIdle = true; });

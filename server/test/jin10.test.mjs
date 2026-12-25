@@ -4,7 +4,7 @@ import test from 'node:test';
 
 import { QuotaLedger } from '../dist/core/quota.js';
 import { parseTime } from '../dist/core/time.js';
-import { flashKey, mergeLatest } from '../dist/core/feed.js';
+import { flashKey, mergeLatest, pageBefore } from '../dist/core/feed.js';
 import { parseCodes } from '../dist/core/universe.js';
 import { toPublicError } from '../dist/core/errors.js';
 import { Jin10Service } from '../dist/mcp/jin10.js';
@@ -129,6 +129,14 @@ test('缓冲区按时间从新到旧，超量丢最旧的，时间认不出的�
   const buffer = [item('2026-12-25 10:03'), item('2026-12-25 10:01')];
   mergeLatest(buffer, [item('2026-12-25 10:02'), item('待定'), item('2026-12-25T10:04:00+08:00')], 4);
   assert.deepEqual(buffer.map((i) => i.time.slice(-8)), ['00+08:00', '25 10:03', '25 10:02', '25 10:01']);
+});
+
+test('从缓冲区翻页：够一页就停，不多给；边界那一秒的重给一遍', () => {
+  const at = (sec) => Date.UTC(2026, 11, 25, 1, 0, sec);
+  const buffer = [9, 8, 8, 7, 6, 5, 4].map((sec) => ({ sec, time: new Date(at(sec)).toISOString() }));
+  const page = pageBefore(buffer, at(8), 0, 4);
+  assert.deepEqual(page.items.map((i) => i.sec), [8, 8, 7, 6]);
+  assert.equal(page.next, at(6));
 });
 
 test('品种代码：大小写、空格、重复、超量、注入都能处理', () => {
