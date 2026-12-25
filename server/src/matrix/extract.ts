@@ -1,5 +1,5 @@
 import { HTML_TAG } from '../core/html.js';
-import { FOREIGN, TOPICS, TOPIC_BY_KEY, extractCompanies, mentions, topicHits } from '../core/topics.js';
+import { FOREIGN, TOPICS, TOPIC_BY_KEY, extractCompanies, topicHits } from '../core/topics.js';
 
 export interface MatrixTag {
   dimension: 'topic' | 'group' | 'company' | 'stance' | 'horizon' | 'region';
@@ -43,10 +43,43 @@ const OTHER_SECTION = new RegExp(
 const MIN_CONCLUSION = 18;
 const MAX_CONCLUSION = 1_200;
 
-const STANCE_WORDS = {
-  bullish: ['买入', '增持', '超配', '看多', '上调', '利好', '强劲', '改善', '上行', '突破', '增长', '受益', '乐观'],
-  bearish: ['卖出', '减持', '低配', '看空', '下调', '利空', '疲弱', '恶化', '下行', '衰退', '收缩', '承压', '悲观'],
-} as const;
+/** 前面带着这些就是否定：“不看好”“并未下调”“难以改善”“no longer bullish”。“要不要”“会不会”是在问，不算。 */
+const NOT =
+  '(?:(?<![要能会该])不|未|没有?|无[法望需须意]|难[以言有见])(?:[太可能会曾再是有被予宜应该要必容见]|看到|出现|急于|建议|考虑|打算|计划|继续|持续|进一步|大幅|明显|显著){0,3}' +
+  '|\\b(?:not|never|no longer)\\s(?:an?\\s)?';
+
+/** 一种说法拆成两条：正着说的，和前面带否定的。 */
+const saying = (source: string, flags = 'i') => ({
+  said: new RegExp(`(?<!${NOT})(?:${source})`, flags),
+  denied: new RegExp(`(?<=${NOT})(?:${source})`, flags),
+});
+
+/** 评级和看法。“由买入下调至中性”“看空转看多”“from Overweight”里的是原来的评级，不算；“增持转债”是买可转债，算。 */
+const view = (source: string, flags?: string) =>
+  saying(`(?<!(?:[由从自原]|from\\s)[“"「]?)(?:${source})(?!转(?!债))`, flags);
+
+const english = (source: string) => `(?<![A-Za-z-])(?:${source})(?![A-Za-z-])`;
+
+/** views 是看法，否定了就是反过来的看法；moves 是动作和变化，否定了只是没发生，两边都不算。 */
+const STANCE = {
+  bullish: {
+    views: [
+      ...['看多', '看好', '乐观', '买入(?!返售)', '增持', '超配', english('outperform|bullish')].map((s) => view(s)),
+      // 减肥药的研报里到处是 obesity or overweight，说的是体重
+      view(english('(?<!obes\\w{1,3}\\s(?:or|and)\\s)overweight(?!\\s(?:(?:or|and)\\sobes|adults|patients|people|individuals))')),
+      // buy 是常用动词，只认大写开头的，或者后面写着 rating 的；Best Buy 是一家公司
+      view('(?<![A-Za-z-]|Best\\s)(?:Buy|BUY|buy(?=[\\s-]rat))(?![A-Za-z]|[\\s-]?(?:[Ss]ide|[Bb]ack|[Nn]ow))', ''),
+    ],
+    moves: ['上调', '利好', '强劲', '改善', '上行', '突破', '增长', '受益', english('upgrad(?:es?|ed|ing)')].map((s) => saying(s)),
+  },
+  bearish: {
+    views: [
+      ...['看空', '悲观', '卖出(?!回购)', '减持', '低配', english('underweight|underperform|bearish')].map((s) => view(s)),
+      view('(?<![A-Za-z-])(?:Sell|SELL|sell(?=[\\s-]rat))(?![A-Za-z]|[\\s-]?(?:[Ss]ide|[Oo]ff|[Tt]hrough|[Ii]n\\b))', ''),
+    ],
+    moves: ['下调', '利空', '疲弱', '恶化', '下行', '衰退', '收缩', '承压', english('downgrad(?:es?|ed|ing)')].map((s) => saying(s)),
+  },
+};
 
 /** 每个地区自己的叫法，加上能说明地区的主题；“目标价108美元”“当日股价”该不该算，由主题那边统一判断。 */
 const REGIONS: Array<[name: string, words: RegExp, topics: string[]]> = [
@@ -163,16 +196,26 @@ export function cleanResearchText(raw: string): string {
 }
 
 function inferStance(text: string): '偏多' | '偏空' | '中性' | '分歧' {
-  const bullish = countTerms(text, STANCE_WORDS.bullish);
-  const bearish = countTerms(text, STANCE_WORDS.bearish);
+  const { bullish, bearish } = signals(text);
   if (bullish && bearish && Math.abs(bullish - bearish) <= 1) return '分歧';
   if (bullish > bearish) return '偏多';
   if (bearish > bullish) return '偏空';
   return '中性';
 }
 
+/** 多空两边各用了几种说法。 */
+function signals(text: string): { bullish: number; bearish: number } {
+  const count = (list: Array<ReturnType<typeof saying>>, how: 'said' | 'denied') => list.filter((term) => term[how].test(text)).length;
+  const { bullish, bearish } = STANCE;
+  return {
+    bullish: count(bullish.views, 'said') + count(bullish.moves, 'said') + count(bearish.views, 'denied'),
+    bearish: count(bearish.views, 'said') + count(bearish.moves, 'said') + count(bullish.views, 'denied'),
+  };
+}
+
 function inferHorizon(text: string): '短期' | '中期' | '长期' | '未注明' {
-  if (/(未来\s*(?:3|5|10)\s*年|长期|结构性|多年|战略周期)/i.test(text)) return '长期';
+  // “长期借款”“长期国债”说的是期限品种，不是看多久
+  if (/(未来\s*(?:3|5|10)\s*年|长期(?!特别国债|[借贷存]款|负债|[国美]?债|利率|股权|资产)|结构性|多年|战略周期)/i.test(text)) return '长期';
   if (/(未来\s*(?:6|12|18)\s*个?月|中期|明年|全年|年度)/i.test(text)) return '中期';
   if (/(短期|近期|本周|本月|未来\s*(?:1|2|3)\s*个?月|战术)/i.test(text)) return '短期';
   return '未注明';
@@ -180,9 +223,9 @@ function inferHorizon(text: string): '短期' | '中期' | '长期' | '未注明
 
 function conclusionScore(value: string): number {
   const lengthScore = Math.min(value.length, 800);
-  const signalScore = countTerms(value, [...STANCE_WORDS.bullish, ...STANCE_WORDS.bearish]) * 80;
+  const { bullish, bearish } = signals(value);
   const numberScore = Math.min((value.match(/\d+(?:\.\d+)?%?/g) ?? []).length, 8) * 15;
-  return lengthScore + signalScore + numberScore;
+  return lengthScore + (bullish + bearish) * 80 + numberScore;
 }
 
 /** 每一步都只往前走，不跨过下一个同样的开头去找结尾，否则一大片空行或没闭合的括号就会越找越慢。 */
@@ -203,10 +246,6 @@ function cleanText(raw: string): string {
     .replace(/\n[ \t]+/g, '\n')
     .replace(/\n{3,}/g, '\n\n')
     .trim();
-}
-
-function countTerms(text: string, terms: readonly string[]): number {
-  return terms.reduce((sum, term) => sum + (mentions(text, term) ? 1 : 0), 0);
 }
 
 function dedupeTags(tags: MatrixTag[]): MatrixTag[] {

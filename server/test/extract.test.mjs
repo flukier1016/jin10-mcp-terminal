@@ -73,6 +73,23 @@ test('脚本和样式里的代码、看不见的控制字符，都不留在文�
   assert.deepEqual(topics, []);
 });
 
+test('观点：带否定的不判反，原来的评级不算，英文评级也认得', () => {
+  const stance = (title) => analyzeResearch(title).tags.find((t) => t.dimension === 'stance').value;
+  for (const [expected, ...titles] of [
+    ['偏空', '我们不看好黄金', '形势不容乐观', '不建议买入', '评级由买入下调至中性', '从看多转向看空', 'Downgrade to Underweight', 'Downgraded from Overweight to Neutral', 'SELL rating maintained', 'We are not bullish on gold'],
+    ['偏多', '看空转看多', '评级由“增持”上调至“买入”', '前景并不悲观', '要不要买入黄金', '需求不断改善', '未来增长可期', '不改上行趋势', '看多转债', 'Upgrade to Overweight', '给予Buy评级', 'maintain our buy rating', 'Outperform：strong pipeline'],
+    ['中性', '并未下调评级', '没有上调评级', '利率不会继续上行', '盈利难以改善', '尚未看到改善', '买入返售金融资产下降', 'Best Buy：业绩点评', 'Buy-side survey', 'Global sell-off deepens', 'Investors buy more bonds', 'Obesity and overweight drugs：market review'],
+    ['分歧', '上调目标价但下调盈利预测'],
+  ]) for (const title of titles) assert.equal(stance(title), expected, title);
+});
+
+test('期限：“长期借款”“长期国债”是品种，不是看多久', () => {
+  const horizon = (title) => analyzeResearch(title).tags.find((t) => t.dimension === 'horizon').value;
+  assert.equal(horizon('长期借款增加，短期承压'), '短期');
+  assert.equal(horizon('超长期特别国债本周发行'), '短期');
+  assert.equal(horizon('长期看好，短期波动'), '长期');
+});
+
 test('结论截短之后，观点仍按完整的结论判断', () => {
   const { conclusion, tags } = analyzeResearch('某公司点评', '', '### 结论\n季度收入与预期大体一致，费用率平稳。综合考虑，我们给予买入评级。');
   assert.doesNotMatch(conclusion, /买入/);
