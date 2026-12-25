@@ -430,9 +430,13 @@ a {
   place-items: center;
   font-weight: 800;
   font-size: 15px;
-  color: #241a05;
+  color: #1a1203;
   box-shadow: 0 0 22px color-mix(in srgb, var(--gold) 34%, transparent);
   flex-shrink: 0;
+}
+.brand-mark.wisburg {
+  background: linear-gradient(140deg, #6c55e0, #4f72ca);
+  color: #ffffff;
 }
 
 .brand-text b {

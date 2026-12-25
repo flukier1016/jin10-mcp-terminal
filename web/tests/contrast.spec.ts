@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { LOOKS, contrast } from './contrast';
+import { LOOKS, along, contrast } from './contrast';
 
 const PANEL = 'var(--panel)';
 
@@ -31,6 +31,11 @@ const TEXT: [ink: string, ...layers: string[]][] = [
   ['.cal-row.done color', PANEL],
   ['.cal-row.done .cal-val.actual color', PANEL],
   ['.cal-day color', PANEL, '.cal-day background'],
+  // 标志的底是渐变，字占中间一半，两头最多碰到四分之一处
+  ['.brand-mark color', along('.brand-mark', 75)],
+  ['.brand-mark color', along('.brand-mark', 25)],
+  ['.brand-mark.wisburg color', along('.brand-mark.wisburg', 75)],
+  ['.brand-mark.wisburg color', along('.brand-mark.wisburg', 25)],
 ];
 
 /** 边的颜色，后面依次是它外面的每一层。 */

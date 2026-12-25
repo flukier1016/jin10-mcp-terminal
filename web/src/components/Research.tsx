@@ -71,9 +71,7 @@ export function Research({ onOpen }: Props) {
     <div className="res">
       <section className="panel res-head">
         <div className="panel-head" style={{ flexWrap: 'wrap', gap: 10 }}>
-          <div className="brand-mark" style={{ background: 'linear-gradient(140deg,#7B61FF,#5A82E6)', color: '#fff' }}>
-            智
-          </div>
+          <div className="brand-mark wisburg">智</div>
           <div className="brand-text">
             <b>智堡 Wisburg 研究</b>
             <span>WISBURG · MCP</span>

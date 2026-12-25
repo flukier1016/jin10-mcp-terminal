@@ -85,6 +85,12 @@ function luminance(color: Rgba): number {
   return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
 }
 
+/** 渐变底色上某一处的颜色，share 是离起点那一头的占比；可以直接当一层底色用。 */
+export function along(selector: string, share: number): string {
+  const [, from, to] = splitTop(/^linear-gradient\((.+)\)$/.exec(rules.get(selector)!.background!)![1]!);
+  return `color-mix(in srgb, ${from} ${share}%, ${to})`;
+}
+
 /**
  * 某种颜色画在一层层底色上之后，和最上面那层底色的对比度。
  * 颜色可以写成 CSS 值，也可以写“选择器 属性”，从样式表里取。
