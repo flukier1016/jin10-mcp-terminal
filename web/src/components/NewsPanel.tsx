@@ -5,6 +5,7 @@ import { nextCursor, timeCursor, uniqueBy } from '../lib/feed';
 import { bjFull } from '../lib/format';
 import { usePages } from '../lib/usePages';
 import { Failure } from './Failure';
+import { More } from './More';
 
 interface Props {
   live: NewsItem[];
@@ -36,7 +37,8 @@ export function NewsPanel({ live, onOpen, gaps = 0 }: Props) {
     },
     false,
   );
-  const { busy, error, next, stale, load, retry } = query ? search : older;
+  const pages = query ? search : older;
+  const { busy, error, stale, turning, retry } = pages;
   const items = useMemo(
     () => uniqueBy(query ? search.items : [...live, ...older.items], (n) => n.id),
     [query, search.items, live, older.items],
@@ -81,7 +83,7 @@ export function NewsPanel({ live, onOpen, gaps = 0 }: Props) {
         </div>
       </div>
 
-      {error && <Failure text={error} busy={busy} onRetry={retry} />}
+      {error && !turning && <Failure text={error} busy={busy} onRetry={retry} />}
 
       <div className="panel-body" aria-busy={stale}>
         {busy && !items.length && (
@@ -119,14 +121,7 @@ export function NewsPanel({ live, onOpen, gaps = 0 }: Props) {
           </article>
         ))}
 
-        {items.length > 0 &&
-          (next === null ? (
-            <div className="empty">没有更早的内容了</div>
-          ) : (
-            <button className="more" onClick={() => load(next ?? timeCursor(live))} disabled={busy}>
-              {busy ? '加载中…' : '加载更多'}
-            </button>
-          ))}
+        {items.length > 0 && <More pages={pages} from={timeCursor(live)} end="没有更早的内容了" />}
       </div>
     </>
   );

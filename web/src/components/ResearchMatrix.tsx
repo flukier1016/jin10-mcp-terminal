@@ -6,6 +6,7 @@ import { plainText } from '../lib/markdown';
 import { useOne, usePages } from '../lib/usePages';
 import { Failure } from './Failure';
 import { Modal } from './Modal';
+import { More } from './More';
 
 const CATEGORY_LABEL: Record<string, string> = {
   ib: '投行研报',
@@ -94,7 +95,9 @@ export function ResearchMatrix() {
     const end = offset + page.items.length;
     return { ...page, next: page.items.length && end < page.total ? String(end) : null };
   });
-  const { items: loaded, total, busy, error, next, stale } = pages;
+  const { items: loaded, total, busy, stale, turning } = pages;
+  // 翻页没取到的，在按钮旁边说
+  const error = turning ? null : pages.error;
   const items = useMemo(
     () =>
       uniqueBy(loaded, (item) => item.docKey).map((item) => ({
@@ -305,7 +308,7 @@ export function ResearchMatrix() {
       </section>
 
       <div className="matrix-result-head">
-        <b>{busy && !pages.turning ? '检索中…' : !items.length && error ? '检索失败' : `${number(total)} 篇命中`}</b>
+        <b>{busy && !turning ? '检索中…' : !items.length && error ? '检索失败' : `${number(total)} 篇命中`}</b>
         {active.length > 0 && (
           <button
             type="button"
@@ -359,11 +362,7 @@ export function ResearchMatrix() {
         ))}
       </div>
 
-      {next && (
-        <button type="button" className="more" onClick={() => pages.load(next)} disabled={busy}>
-          {busy ? '加载中…' : `加载更多（${number(items.length)}/${number(total)}）`}
-        </button>
-      )}
+      {items.length > 0 && <More pages={pages} label={`加载更多（${number(items.length)}/${number(total)}）`} />}
 
       {detailKey && <MatrixDetailModal docKey={detailKey} onClose={() => setDetailKey(null)} />}
     </div>

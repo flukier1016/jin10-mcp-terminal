@@ -188,6 +188,70 @@ describe.each(LISTS)('$name 再来一次', (place) => {
   });
 });
 
+/** 四条能往下翻的列表：第一屏怎么来，往下翻走哪个接口。 */
+const PAGED: Array<[name: string, page: ReactElement, path: string, answer: (id: string) => unknown, first?: () => Promise<void>]> = [
+  ['快讯', <FlashFeed live={[flash('第 1 条')]} fresh={new Set()} now={NOW} />, '/flash', (id) => ({ items: [flash(`第 ${id} 条`)] })],
+  [
+    '资讯搜索',
+    <NewsPanel live={[]} onOpen={nothing} />,
+    '/news/search',
+    (id) => ({ items: [news(id, `第 ${id} 条`)], next_cursor: 'p2' }),
+    () => enter('搜索深度资讯', '油价'),
+  ],
+  [
+    '研究',
+    <Research onOpen={nothing} />,
+    '/research/feed',
+    (id) => ({ items: [{ id, title: `第 ${id} 条`, time: '' }], next_cursor: 'p2', has_more: true }),
+  ],
+  ['矩阵', <ResearchMatrix />, '/matrix/search', (id) => ({ items: [{ ...doc(`第 ${id} 条`), docKey: id }], total: 9 })],
+];
+
+describe.each(PAGED)('%s翻页没取到', (_name, element, path, answer, first) => {
+  it('就在按钮上面说，不放到早就翻过去的顶上；重试只补这一页', async () => {
+    let reply = () => answer('1');
+    const asked: string[] = [];
+    stubApi((url) => {
+      if (url.pathname.endsWith('/facets')) return [];
+      if (url.pathname !== `/api${path}`) return { cells: [], byCategory: [], sync: [] };
+      asked.push(url.search);
+      return reply();
+    });
+    render(element);
+    await settle();
+    await first?.();
+    asked.length = 0;
+
+    reply = failed;
+    await press(/^加载更/);
+    const line = screen.getByRole('alert');
+    expect(line.textContent).toContain('上游超时');
+    expect(line.nextElementSibling).toBe(screen.getByRole('button', { name: /^加载更/ }));
+    expect(line.compareDocumentPosition(screen.getByText('第 1 条')) & Node.DOCUMENT_POSITION_PRECEDING).toBeTruthy();
+
+    reply = () => answer('2');
+    await press('重试');
+    // 两次问的是同一页
+    expect([asked.length, new Set(asked).size]).toEqual([2, 1]);
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(['第 1 条', '第 2 条'].map((text) => screen.queryAllByText(text).length)).toEqual([1, 1]);
+  });
+});
+
+it('矩阵翻页和概览因为同一个原因没取到，两处各说各的', async () => {
+  let down = false;
+  stubApi((url) => {
+    if (url.pathname.endsWith('/stats')) return failed();
+    if (!url.pathname.endsWith('/search')) return url.pathname.endsWith('/facets') ? [] : { cells: [] };
+    return down ? failed() : { items: [doc('报告甲')], total: 9 };
+  });
+  render(<ResearchMatrix />);
+  await settle();
+  down = true;
+  await press(/^加载更多/);
+  expect(screen.getAllByRole('alert').map((el) => el.textContent)).toEqual(['缓存概况没取到：上游超时重试', '上游超时重试']);
+});
+
 describe('矩阵的概览没取到', () => {
   const show = (broken: (path: string) => unknown) => {
     const asked: string[] = [];

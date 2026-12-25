@@ -8,6 +8,7 @@ import { useOne, usePages } from '../lib/usePages';
 import { Failure } from './Failure';
 import { Markdown } from './Markdown';
 import { Modal } from './Modal';
+import { More } from './More';
 
 type Source =
   | { kind: 'feed'; label: string }
@@ -60,7 +61,7 @@ export function Research({ onOpen }: Props) {
     const page = await fetchPage(source, { after, query }, signal);
     return { items: page.items ?? [], next: page.has_more ? page.next_cursor : null };
   });
-  const { items: loaded, busy, error, next, stale } = pages;
+  const { items: loaded, busy, error, stale, turning, retry } = pages;
   const items = useMemo(
     () => uniqueBy(loaded, (it) => it.id).map((it) => ({ ...it, summary: plainText(it.summary ?? '') })),
     [loaded],
@@ -149,7 +150,7 @@ export function Research({ onOpen }: Props) {
         </div>
       </section>
 
-      {error && <Failure text={error} busy={busy} onRetry={pages.retry} />}
+      {error && !turning && <Failure text={error} busy={busy} onRetry={retry} />}
 
       {source.kind === 'images' ? (
         <div className="img-grid" aria-busy={stale}>
@@ -209,11 +210,7 @@ export function Research({ onOpen }: Props) {
         </div>
       )}
 
-      {next && items.length > 0 && (
-        <button className="more" onClick={() => pages.load(next)} disabled={busy}>
-          {busy ? '加载中…' : '加载更多'}
-        </button>
-      )}
+      {items.length > 0 && <More pages={pages} />}
     </div>
   );
 }
