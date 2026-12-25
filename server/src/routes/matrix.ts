@@ -63,8 +63,8 @@ export function createMatrixRouter(
       horizon: keywordOf(req.query.horizon),
       region: keywordOf(req.query.region),
       limit: intOf(req.query.limit, 30, 1, 100),
-      // 翻得越深越慢（SQLite 要数着跳过前面的行），一万条以后请用筛选缩小范围
-      offset: intOf(req.query.offset, 0, 0, 10_000),
+      // 上限只防离谱的数字。定得比库还小，翻到那里就会一直重复同一页
+      offset: intOf(req.query.offset, 0, 0, 10_000_000),
     });
     res.setHeader('Cache-Control', 'public, max-age=15');
     res.json(ok(data));

@@ -46,8 +46,18 @@ export function toPublicError(err: unknown): PublicError {
   return { status: 500, kind: 'internal', message: '服务端内部错误' };
 }
 
-const INTERNAL_DETAIL =
-  /\w+:\/\/|\b\d{1,3}(?:\.\d{1,3}){3}\b|(?:^|[\s(:"'])\/\w+\/|[A-Z]:\\|\b(?:token|secret|password|bearer|authorization|(?:app|api|access)[_-]?key)\b|[\w-]{32,}/i;
+const INTERNAL_DETAIL = new RegExp(
+  [
+    String.raw`\w+://`, // 网址
+    String.raw`\b\d{1,3}(?:\.\d{1,3}){3}\b`, // IP
+    String.raw`\b[a-z][\w-]*(?:\.[\w-]+)+:\d{2,5}\b`, // 主机名加端口
+    String.raw`(?:^|[\s(:"'])/\w+/|[A-Z]:\\`, // 文件路径
+    String.raw`\b(?:token|secret|password|bearer|authorization|(?:app|api|access)[_-]?key)\b`, // 凭证
+    String.raw`[\w-]{32,}`, // 像密钥的长串
+    String.raw`exception|traceback|\bat \S+ \(|\bE(?:CONN|NOTFOUND|TIMEDOUT)|\bSQL`, // 堆栈和底层报错
+  ].join('|'),
+  'i',
+);
 
 function clip(text: string): string {
   if (INTERNAL_DETAIL.test(text)) return '数据源返回了一个错误，请稍后再试';

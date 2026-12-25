@@ -202,7 +202,8 @@ test('同一秒里开头相同的两条长快讯不能并成一条', () => {
 });
 
 test('上游把地址、路径或密钥写进业务错误时，对外换成通用说法', () => {
-  for (const detail of ['调用 http://10.0.0.8/api 失败', '无法读取 /srv/app/config.json', 'invalid api_key', 'token 已过期', `签名 ${'a1'.repeat(20)} 不对`]) {
+  for (const detail of ['调用 http://10.0.0.8/api 失败', '无法读取 /srv/app/config.json', 'invalid api_key', 'token 已过期', `签名 ${'a1'.repeat(20)} 不对`,
+    'connect ECONNREFUSED', 'cache.internal:6379 没有响应', 'java.lang.NullPointerException', 'SQL syntax error near', 'failed at load (index.js)']) {
     assert.equal(toPublicError(new McpToolError('get_quote', detail)).message, '数据源返回了一个错误，请稍后再试', detail);
   }
   assert.equal(toPublicError(new McpToolError('get_quote', 'XAUUSD 暂无报价（错误码 1003）')).message, 'XAUUSD 暂无报价（错误码 1003）');

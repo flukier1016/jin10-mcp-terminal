@@ -342,6 +342,14 @@ test('研究矩阵：参数写错明说；筛选、分页正常', async (t) => {
   assert.equal((await get('/api/matrix/document/none:1')).status, 404);
 });
 
+test('研究矩阵：翻到一万条以后照样往下给，不重复同一页', async (t) => {
+  const asked = [];
+  const matrix = { search: ({ offset }) => { asked.push(offset); return { total: 60_000, items: [] }; } };
+  const { get } = await site(t, { matrix });
+  for (const offset of [10_000, 10_030, 59_990]) assert.equal((await get(`/api/matrix/search?offset=${offset}`)).status, 200);
+  assert.deepEqual(asked, [10_000, 10_030, 59_990]);
+});
+
 test('研究矩阵：正文、原始字段、内部报错只给管理员，且不会被公共缓存存下来', async (t) => {
   const { adminToken } = config.matrix;
   config.matrix.adminToken = 'let-me-in';
