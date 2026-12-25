@@ -254,19 +254,32 @@ function detailOf(id: string): NewsDetail {
   };
 }
 
+type Release = [time: string, title: string, star: number, previous: string, consensus: string, actual: string];
+
+/** 周一到周日各两条。 */
+const RELEASES: Release[][] = [
+  [['09:30', '中国工业企业利润年率', 2, '3.2', '3.5', '3.7'], ['23:00', '美国新屋销售月率', 2, '0.6', '0.2', '-0.4']],
+  [['17:00', '欧元区消费者信心指数', 2, '-14.7', '-14.2', '-13.9'], ['22:00', '美国消费者信心指数', 3, '96.8', '97.1', '95.4']],
+  [['20:30', '美国耐用品订单月率', 3, '1.8', '0.8', '1.1'], ['22:30', '美国原油库存', 3, '-3.9', '-1.2', '-2.6']],
+  [['07:50', '日本核心机械订单月率', 2, '-2.1', '1.0', '1.9'], ['20:30', '美国初请失业金人数', 3, '21.8', '22.0', '21.5']],
+  [['16:30', '英国零售销售月率', 2, '0.3', '0.1', '0.4'], ['20:30', '美国核心PCE物价指数年率', 4, '2.8', '2.8', '2.7']],
+  [['09:30', '中国制造业PMI', 4, '49.6', '49.8', '50.1'], ['09:30', '中国非制造业PMI', 2, '50.3', '50.4', '50.2']],
+  [['09:30', '中国CPI年率', 4, '0.2', '0.3', '0.4'], ['09:30', '中国PPI年率', 2, '-2.3', '-2.2', '-2.1']],
+];
+
+/** 公布时间是定死的，过了点才有公布值。除了本周，前后各多给一天，什么时候打开都既有公布了的，也有没公布的。 */
 function calendar(): CalendarEvent[] {
-  const offsets = [-150, -35, 45, 110, 230, 410];
-  const titles = ['中国工业企业利润年率', '欧元区消费者信心指数', '美国耐用品订单月率', '美国消费者信心指数', '日本央行会议摘要', '美国原油库存'];
-  return offsets.map((minutes, index) => ({
-    pub_time: bjDateTime(Date.now() + minutes * 60_000),
-    star: [2, 2, 3, 3, 4, 3][index] ?? 2,
-    title: titles[index]!,
-    previous: ['3.2', '-14.7', '1.8', '96.8', null, '-3.9'][index] ?? null,
-    consensus: ['3.5', '-14.2', '0.8', '97.1', null, '-1.2'][index] ?? null,
-    actual: minutes < 0 ? (['3.7', '-13.9'][index] ?? null) : null,
-    revised: null,
-    affect_txt: minutes < 0 ? (index % 2 === 0 ? '利多' : '利空') : '',
-  }));
+  const now = bjDateTime(Date.now());
+  const today = Date.parse(now.slice(0, 10)) / 86_400_000;
+  const weekday = (day: number) => (day + 3) % 7; // 1970-01-01 是周四；周一算 0
+  return Array.from({ length: 9 }, (_, i) => today - weekday(today) - 1 + i).flatMap((day) =>
+    RELEASES[weekday(day)]!.map(([time, title, star, previous, consensus, actual]) => {
+      const pub_time = `${new Date(day * 86_400_000).toISOString().slice(0, 10)} ${time}`;
+      const out = pub_time <= now;
+      const affect_txt = !out ? '' : Number(actual) > Number(consensus) ? '利多' : '利空';
+      return { pub_time, star, title, previous, consensus, actual: out ? actual : null, revised: null, affect_txt };
+    }),
+  );
 }
 
 function bjDateTime(ms: number): string {

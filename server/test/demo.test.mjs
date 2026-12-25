@@ -181,3 +181,27 @@ test('演示行情有涨有跌，波动大小像那么回事：外汇最小，�
   const [fx, equity, metal, energy] = Object.values(swings).map((list) => list.reduce((a, b) => a + b, 0) / list.length);
   assert.ok(0.2 < fx && fx < equity && equity < metal && metal < energy && energy < 5, [fx, equity, metal, energy].join(' '));
 });
+
+test('演示日历：时间定死，到点就公布，不跟着时钟往后挪；一周里什么时候打开都有等着公布的', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: beijing(0) });
+  const jin10 = demo();
+  const key = (e) => `${e.pub_time} ${e.title}`;
+  const known = new Map();
+  let next;
+  for (let hour = 0; hour < 8 * 24; hour += 3) {
+    t.mock.timers.setTime(beijing(0) + hour * 3_600_000);
+    const events = await jin10.listCalendar();
+    if (next) assert.ok(events.some((e) => key(e) === key(next)), `${key(next)} 三小时后不见了`);
+    const [out, waiting] = [events.filter((e) => e.actual), events.filter((e) => !e.actual)];
+    assert.ok(out.length && waiting.length, `${hour} 小时后 ${out.length} / ${waiting.length}`);
+    assert.ok(out.every((e) => parseTime(e.pub_time) <= Date.now()) && waiting.every((e) => parseTime(e.pub_time) > Date.now()));
+    assert.equal(new Set(events.map(key)).size, events.length);
+    next = waiting[0];
+    for (const e of out) {
+      assert.ok(e.affect_txt);
+      assert.deepEqual(e, known.get(key(e)) ?? e, '公布过的不再变');
+      known.set(key(e), e);
+    }
+  }
+  assert.ok(known.size > 15);
+});
