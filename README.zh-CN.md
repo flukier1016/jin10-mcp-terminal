@@ -219,7 +219,7 @@ railway up                                          # 数据到位后再部署
 | `STATE_DIR` | ✅ | 额度账本的目录，最好放在可写的持久卷上。缓存专用部署可填 `/tmp/jin10-state`，重新部署会丢掉当天计数，届时按已过去的时间预记 |
 | `MATRIX_DB_PATH` | ✅ | 填 `/app/data/wisburg-matrix.sqlite` |
 | `MATRIX_READ_ONLY` | ✅ | 缓存专用部署固定为 `true`；卷上源库不写，运行时使用临时只读副本 |
-| `WISBURG_MATRIX_AUTO_SYNC` | ✅ | 缓存专用部署固定为 `false` |
+| `WISBURG_MATRIX_AUTO_SYNC` | ✅ | 缓存专用部署固定为 `false`。设为 `true` 时，每次启动在后台从断点续跑一次，不会每天自动重来 |
 | `MATRIX_PUBLIC_CONTENT` | | 默认 `false`，公网不返回缓存全文 |
 | `MATRIX_ADMIN_TOKEN` | | Bearer Token；不公开全文时用于受控读取 |
 | `HOST` | | 默认 `0.0.0.0` |
@@ -300,6 +300,8 @@ WISBURG_LIVE_ENABLED=true npm run matrix:sync -- \
   --sources=report:company,report:ib,article,report-detail,article-detail \
   --detail-calls=480 --report-details=240 --article-details=240 --concurrency=4
 ```
+
+容器镜像里没有编译工具，上面的命令换成 `docker compose exec terminal node server/dist/matrix/cli.js`，后面接 `--stats`、`--reindex --stats`，或同步参数。
 
 同步随时可以中断，下次从断点接着来；`Ctrl-C` 按一次会收尾后退出，再按一次立即退出。同一个库同时只许一个同步在跑，另一个会提示稍后再试；上一个被强行结束的话，等两分钟就能接手。全部调用都失败或参数写错时，退出码为 1。
 
