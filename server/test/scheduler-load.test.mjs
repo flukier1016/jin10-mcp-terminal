@@ -633,6 +633,32 @@ test('还在排队等现取时页面关了：不再替他取', async (t) => {
   assert.equal(taken.length, spent);
 });
 
+test('排队时移走一个品种，过了它的位置又加回来：排到队尾接着取', async (t) => {
+  const s = await sim(t, { start: beijing(9), reply: wideList });
+  const { admit } = realLimits();
+  await s.advance(5 * MIN);
+  const all = EXTRA.slice(0, 40);
+  const page = s.connect(all, null, '甲', admit('10.0.0.1'));
+  await s.advance(5_000);
+  page.watch(all.filter((c) => c !== 'X25'));
+  await s.advance(25_000);
+  assert.ok(s.scheduler.quotes.has('X27') && !s.scheduler.quotes.has('X39'), '过了它的位置，队还没排完');
+  page.watch(all);
+  await s.advance(MIN);
+  assert.ok(s.scheduler.quotes.has('X25'));
+});
+
+test('访客自己加的品种现取，只动用临时调用的那一份；用完就等轮到，不占大家轮询的次数', async (t) => {
+  const s = await sim(t, { reply: wideList, limit: 500, demandRatio: 0.1 });
+  await s.advance(5 * MIN);
+  const mark = Date.now();
+  s.connect(EXTRA.slice(0, 40), null, '甲');
+  await s.advance(5_000);
+  const asked = s.count('get_quote', mark);
+  assert.ok(asked > 0 && asked < 40, `四十个里现取了 ${asked} 个`);
+  await assert.rejects(s.service.getQuote('X39', { onDemand: true }), /手动查询/);
+});
+
 test('服务端刚重启，品种列表还没读到页面就连上来了：访客自己加的品种一样马上有报价', async (t) => {
   const s = await sim(t, {
     start: beijing(9),
