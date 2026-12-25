@@ -22,7 +22,7 @@ A full-stack terminal that connects to financial data over the Model Context Pro
 - **Topic workspace:** macro themes, related instruments and links to charts.
 - **Research matrix:** local SQLite indexing, search and topic / stance aggregation for authorized Wisburg research.
 - **Exports:** HTML, Markdown and JSON reports generated from in-memory snapshots without additional Jin10 quota calls.
-- **Quota visibility:** per-tool usage, reset countdown and coverage / refresh trade-offs.
+- **Quota visibility:** calls left today and refresh interval for quotes, candles, flashes and news, a reset countdown, and coverage / refresh trade-offs.
 
 <table><tr><td width="50%"><img src="docs/images/overview.jpg" alt="Market overview"></td><td width="50%"><img src="docs/images/topics.jpg" alt="Topic workspace"></td></tr></table>
 
@@ -84,4 +84,4 @@ Node.js, TypeScript, Express, React, Vite, SQLite/FTS5 and lightweight-charts. S
 
 ## License and data rights
 
-Project code is licensed under [MIT](LICENSE). Quotes, news and research remain subject to the rights and terms of Jin10, Wisburg and their respective providers. This project displays and organizes data; it is not investment advice.
+Project code is licensed under [MIT](LICENSE). Candles are drawn with Lightweight Charts by [TradingView](https://www.tradingview.com/) (Apache 2.0). Quotes, news and research remain subject to the rights and terms of Jin10, Wisburg and their respective providers. This project displays and organizes data; it is not investment advice.
