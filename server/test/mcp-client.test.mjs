@@ -412,12 +412,36 @@ test('关闭时通知上游释放会话，之后的调用直接失败', async (t
   assert.equal(fake.count('initialize'), 1);
 });
 
+test('握手到一半就关闭：等会话编号到手再释放，不留在上游；上游一直不答也不会卡住退出', async (t) => {
+  let opening;
+  const { fake, mcp } = await setup(t, {
+    answer: async (rpc) => { if (rpc.method === 'initialize') await new Promise((r) => { opening = r; }); },
+  });
+  const call = assert.rejects(mcp.callToolRaw('get_quote'), /已关闭/);
+  await until(() => opening);
+  const closing = mcp.close();
+  opening();
+  await closing;
+  await call;
+  assert.equal(fake.requests.at(-1).http, 'DELETE');
+  assert.equal(fake.requests.at(-1).headers['mcp-session-id'], 'session-1');
+  assert.equal(fake.count('tools/call'), 0);
+
+  const stuck = await setup(t, { answer: () => 'hang' }, { requestTimeoutMs: 10_000 });
+  stuck.mcp.callToolRaw('get_quote').catch(() => {});
+  await until(() => stuck.fake.count('initialize') === 1);
+  const from = Date.now();
+  await stuck.mcp.close();
+  assert.ok(Date.now() - from < 3_000);
+});
+
 test('initialized 通知被网关吞掉时整个握手重来，不会从此每次调用都失败', async (t) => {
   const { fake, mcp } = await setup(t, {
     answer: (rpc, info) => (rpc.method === 'notifications/initialized' && info.seen === 1 ? { status: 502 } : undefined),
   });
   assert.equal((await mcp.listTools()).length, 1);
   assert.equal(fake.count('initialize'), 2);
+  await until(() => fake.requests.some((r) => r.http === 'DELETE' && r.headers['mcp-session-id'] === 'session-1'));
 });
 
 test('会话失效只看文字里有没有说到会话：各种错误码都能恢复，-32001 表示超时时不重放', async (t) => {

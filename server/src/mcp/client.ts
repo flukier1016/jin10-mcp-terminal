@@ -156,6 +156,9 @@ const MAX_BODY_CHARS = 16 * 1024 * 1024;
 const STREAM_STABLE_MS = 30_000;
 const STREAM_BACKOFF_MAX_MS = 60_000;
 
+/** 关闭时最多等一次没做完的握手这么久。 */
+const CLOSE_WAIT_MS = 2_000;
+
 interface Session {
   /** 服务端可能不下发会话 id，此时为 null，走无状态模式。 */
   id: string | null;
@@ -355,14 +358,19 @@ export class McpClient extends EventEmitter {
     }
   }
 
-  /** 主动关闭会话（优雅退出）。 */
+  /** 主动关闭会话（优雅退出）。正好在握手的话等它几秒，否则刚开的会话会一直挂在上游。 */
   async close(): Promise<void> {
     this.closed = true;
     this.notifyAbort?.abort();
-    const session = this.session;
+    const { session, handshake } = this;
     this.session = null;
     this.handshake = null;
-    if (!session?.id) return;
+    if (session) return this.release(session);
+    if (handshake) await Promise.race([handshake.catch(() => undefined), sleep(CLOSE_WAIT_MS)]);
+  }
+
+  private async release(session: Session): Promise<void> {
+    if (!session.id) return;
     try {
       const res = await fetch(this.opts.url, {
         method: 'DELETE',
@@ -433,13 +441,19 @@ export class McpClient extends EventEmitter {
       protocolVersion: result.protocolVersion || this.opts.protocolVersion,
     };
 
-    // 协议要求：initialize 之后必须发 initialized 通知，之后才能调用其它方法。
-    const ack = await this.post({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }, session);
-    // 网关抖一下丢了这条，上游会一直当握手没做完，之后每次调用都被拒，所以要整个重来
-    if (isGatewayTrouble(ack.status)) throw await httpError(ack, 'initialized 通知');
-    await discard(ack);
-
-    this.assertOpen();
+    try {
+      // 协议要求：initialize 之后必须发 initialized 通知，之后才能调用其它方法。
+      const ack = await this.post({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }, session);
+      // 网关抖一下丢了这条，上游会一直当握手没做完，之后每次调用都被拒，所以要整个重来
+      if (isGatewayTrouble(ack.status)) throw await httpError(ack, 'initialized 通知');
+      await discard(ack);
+      this.assertOpen();
+    } catch (err) {
+      // 这个会话用不上了，还给上游。要退出时等它发出去，要重试时不必等
+      const released = this.release(session);
+      if (this.closed) await released;
+      throw err;
+    }
     this.serverInfo = result.serverInfo ?? null;
     this.serverCapabilities = result.capabilities ?? null;
     this.session = session;
