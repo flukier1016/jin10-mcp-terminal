@@ -85,6 +85,56 @@ describe('总览', () => {
     ]);
   });
 
+  describe('早就停更的旧价', () => {
+    /** 每个品种给涨跌幅和几分钟前更新。 */
+    const aged = (all: Record<string, [pct: string, minutes: number]>): Map<string, QuoteTick> =>
+      new Map(
+        Object.entries(all).map(([code, [ups_percent, minutes]]) => [
+          code,
+          tick(quote(code, '100', { name: '', ups_percent }), { at: NOW - minutes * 60_000 }),
+        ]),
+      );
+    const legend = () => document.querySelector('.breadth-legend')!.textContent;
+
+    it('不进涨跌家数、多头占比、榜单和分组平均，旁边写明有几个没算；格子照样显示', () => {
+      const mixed = aged({ XAUUSD: ['0.4', 1], USOIL: ['-8', 120], DJI: ['-1.2', 1], N225: ['5', 120] });
+      render(<Overview {...base} quotes={mixed} />);
+      expect(legend()).toBe('▲ 1 涨— 0 平▼ 1 跌多头占比 50%');
+      expect(movers()).toEqual({ top: '领涨黄金+0.40%', bottom: '领跌道指-1.20%' });
+      expect(rows()).toEqual([
+        ['全球大宗', '+0.40%'],
+        ['美国', '-1.20%'],
+        ['日本', '—'],
+      ]);
+      expect(screen.getByText('4/4 已覆盖')).toBeTruthy();
+      expect(screen.getByText('2 个超时未计入')).toBeTruthy();
+      expect(screen.getByTitle(/USOIL/).textContent).toContain('▼-8.00%');
+    });
+
+    it('全都超时就说都超时了，不摆出 0 涨 0 跌和 0% 这种假数字', () => {
+      render(<Overview {...base} quotes={aged({ XAUUSD: ['0.4', 120], USOIL: ['-8', 120], DJI: ['-1.2', 120] })} />);
+      expect(legend()).toBe('多头占比 —');
+      expect(movers()).toEqual({ top: '领涨报价都已超时', bottom: '领跌报价都已超时' });
+      expect(rows().map(([, avg]) => avg)).toEqual(['—', '—', '—']);
+      expect(document.querySelector('.agg-list')!.textContent).not.toMatch(/\d/);
+      expect(screen.getByText('3 个超时未计入')).toBeTruthy();
+    });
+
+    it('没有新推送，光是时间走过了门槛也会剔掉；一更新就算回来', () => {
+      const view = render(<Overview {...base} quotes={aged({ XAUUSD: ['0.4', 14], DJI: ['-1.2', 14] })} />);
+      expect(legend()).toContain('多头占比 50%');
+      expect(screen.queryByText(/超时未计入/)).toBeNull();
+      const quotes = aged({ XAUUSD: ['0.4', 14], DJI: ['-1.2', 14] });
+      view.rerender(<Overview {...base} quotes={quotes} now={NOW + 2 * 60_000} />);
+      expect(legend()).toBe('▲ 0 涨— 0 平▼ 1 跌多头占比 0%');
+      expect(screen.getByText('1 个超时未计入')).toBeTruthy();
+
+      view.rerender(<Overview {...base} quotes={aged({ XAUUSD: ['0.6', -2], DJI: ['-1.2', 14] })} now={NOW + 2 * 60_000} />);
+      expect(legend()).toContain('多头占比 50%');
+      expect(screen.queryByText(/超时未计入/)).toBeNull();
+    });
+  });
+
   it('点热力格选中品种，太久没更新的格子有标记', () => {
     const onPick = vi.fn();
     const old = new Map([['DJI', tick(quote('DJI', '45112', { ups_percent: '1' }), { at: NOW - 47 * 60_000 })]]);

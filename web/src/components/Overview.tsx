@@ -26,13 +26,15 @@ interface Cell {
   price: string | null;
   /** 0 表示还没有报价。 */
   at: number;
+  /** 该更新却一直没更新。 */
+  stale: boolean;
 }
 
 interface Group {
   key: string;
   label: string;
   cells: Cell[];
-  /** 一个品种都还没覆盖到时为 null，和真的平盘（0）分开。 */
+  /** 一个能算的品种都没有时为 null，和真的平盘（0）分开。 */
   avg: number | null;
   up: number;
   down: number;
@@ -60,17 +62,9 @@ function heat(pct: number | null): { bg: string; border: string; cls: string } {
   };
 }
 
-interface HeatCellProps {
-  cell: Cell;
-  now: number;
-  /** 该更新却一直没更新。 */
-  stale: boolean;
-  onPick: (code: string) => void;
-}
-
 /** 一格热力：名称、涨跌幅、价格、更新时间各占一行，窄格子里也不会互相压住。 */
-function HeatCell({ cell, now, stale, onPick }: HeatCellProps) {
-  const { label, code, pct, at } = cell;
+function HeatCell({ cell, now, onPick }: { cell: Cell; now: number; onPick: (code: string) => void }) {
+  const { label, code, pct, at, stale } = cell;
   const h = heat(pct);
   const change = pct === null ? '涨跌未知' : pct === 0 ? '平盘' : `${pct > 0 ? '涨' : '跌'} ${Math.abs(pct).toFixed(2)}%`;
   // 读屏念的一整句。不到一分钟的不报秒数，否则每秒都在变，念不完
@@ -167,8 +161,15 @@ export function Overview({ meta, coverage, quotes, now, onPick }: Props) {
     }
   };
 
-  const { groups, movers, breadth, maxAbsAvg, knownAll, coveredAll, totalAll } = useMemo(() => {
+  // 时间每秒在走，几十个格子只在名单变了时才重算，所以拼成一个字符串当依赖
+  const late = (meta?.instruments ?? [])
+    .map((i) => i.code)
+    .filter((code) => now - (quotes.get(code)?.at ?? now) > staleAfter(code, meta, cov))
+    .join();
+
+  const { groups, movers, breadth, maxAbsAvg, counted, lateAll, coveredAll, totalAll } = useMemo(() => {
     const instruments = meta?.instruments ?? [];
+    const lateCodes = new Set(late.split(','));
     const cells: Cell[] = instruments.map((i) => {
       const tick = quotes.get(i.code);
       return {
@@ -179,8 +180,11 @@ export function Overview({ meta, coverage, quotes, now, onPick }: Props) {
         pct: toNumber(tick?.quote.ups_percent),
         price: tick?.quote.close ?? null,
         at: tick?.at ?? 0,
+        stale: lateCodes.has(i.code),
       };
     });
+    /** 能进汇总的。早就停更的不算：两小时前的涨跌掺进来，家数和平均就不是现在的盘面。 */
+    const counts = (c: Cell) => c.pct !== null && !c.stale;
 
     const labels = groupBy === 'region' ? (meta?.regions ?? {}) : (meta?.assets ?? {});
     const byKey = new Map<string, Cell[]>();
@@ -192,7 +196,7 @@ export function Overview({ meta, coverage, quotes, now, onPick }: Props) {
     }
 
     const gs: Group[] = [...byKey.entries()].map(([key, list]) => {
-      const known = list.filter((c) => c.pct !== null);
+      const known = list.filter(counts);
       const avg = known.length ? known.reduce((s, c) => s + (c.pct ?? 0), 0) / known.length : null;
       return {
         key,
@@ -206,7 +210,7 @@ export function Overview({ meta, coverage, quotes, now, onPick }: Props) {
     });
     gs.sort((a, b) => (b.avg ?? -Infinity) - (a.avg ?? -Infinity) || 0);
 
-    const known = cells.filter((c) => c.pct !== null);
+    const known = cells.filter(counts);
     const sorted = [...known].sort((a, b) => (b.pct ?? 0) - (a.pct ?? 0));
 
     return {
@@ -225,14 +229,17 @@ export function Overview({ meta, coverage, quotes, now, onPick }: Props) {
         flat: known.filter((c) => (c.pct ?? 0) === 0).length,
       },
       maxAbsAvg: Math.max(0.1, ...gs.map((g) => Math.abs(g.avg ?? 0))),
-      knownAll: known.length,
+      counted: known.length,
+      lateAll: cells.filter((c) => c.stale).length,
       coveredAll: cells.filter((c) => c.at > 0).length,
       totalAll: cells.length,
     };
-  }, [meta, quotes, groupBy]);
+  }, [meta, quotes, groupBy, late]);
 
-  const breadthTotal = Math.max(1, breadth.up + breadth.down + breadth.flat);
-  const bullPct = knownAll ? (breadth.up / breadthTotal) * 100 : null;
+  const breadthTotal = Math.max(1, counted);
+  const bullPct = counted ? (breadth.up / breadthTotal) * 100 : null;
+  /** 榜单空着时说原因：有报价而这一边没有，还没等到，或者全都超时了。 */
+  const none = (side: string) => (counted ? `无${side}品种` : lateAll ? '报价都已超时' : '等待行情数据');
 
   return (
     <div className="ov">
@@ -244,6 +251,11 @@ export function Overview({ meta, coverage, quotes, now, onPick }: Props) {
             <span className="num" style={{ fontSize: 11, color: 'var(--fg-mute)' }}>
               {coveredAll}/{totalAll} 已覆盖
             </span>
+            {lateAll > 0 && (
+              <span className="num" style={{ fontSize: 11, color: 'var(--gold-ink)' }}>
+                {lateAll} 个超时未计入
+              </span>
+            )}
           </div>
           <div className="breadth-bar">
             <div className="breadth-seg up" style={{ width: `${(breadth.up / breadthTotal) * 100}%` }} />
@@ -251,9 +263,13 @@ export function Overview({ meta, coverage, quotes, now, onPick }: Props) {
             <div className="breadth-seg down" style={{ width: `${(breadth.down / breadthTotal) * 100}%` }} />
           </div>
           <div className="breadth-legend">
-            <span className="up num">▲ {breadth.up} 涨</span>
-            <span className="flat num">— {breadth.flat} 平</span>
-            <span className="down num">▼ {breadth.down} 跌</span>
+            {counted > 0 && (
+              <>
+                <span className="up num">▲ {breadth.up} 涨</span>
+                <span className="flat num">— {breadth.flat} 平</span>
+                <span className="down num">▼ {breadth.down} 跌</span>
+              </>
+            )}
             <span
               className="num"
               style={{
@@ -275,7 +291,7 @@ export function Overview({ meta, coverage, quotes, now, onPick }: Props) {
                 <span className="num up">{fmtPct(c.pct)}</span>
               </button>
             ))}
-            {!movers.top.length && <span className="mover-none">{knownAll ? '无上涨品种' : '等待行情数据'}</span>}
+            {!movers.top.length && <span className="mover-none">{none('上涨')}</span>}
           </div>
           <div className="mover-col">
             <label>领跌</label>
@@ -285,7 +301,7 @@ export function Overview({ meta, coverage, quotes, now, onPick }: Props) {
                 <span className="num down">{fmtPct(c.pct)}</span>
               </button>
             ))}
-            {!movers.bottom.length && <span className="mover-none">{knownAll ? '无下跌品种' : '等待行情数据'}</span>}
+            {!movers.bottom.length && <span className="mover-none">{none('下跌')}</span>}
           </div>
         </div>
 
@@ -351,9 +367,11 @@ export function Overview({ meta, coverage, quotes, now, onPick }: Props) {
               <span className="agg-label">{g.label}</span>
               <DivergingBar value={g.avg} max={maxAbsAvg} />
               <span className={`num agg-val ${sign(g.avg)}`}>{fmtPct(g.avg)}</span>
-              <span className="agg-breadth num" role="img" aria-label={`${g.up} 涨 ${g.down} 跌`}>
-                <i className="up">▲{g.up}</i> <i className="down">▼{g.down}</i>
-              </span>
+              {g.avg !== null && (
+                <span className="agg-breadth num" role="img" aria-label={`${g.up} 涨 ${g.down} 跌`}>
+                  <i className="up">▲{g.up}</i> <i className="down">▼{g.down}</i>
+                </span>
+              )}
             </div>
           ))}
         </div>
@@ -372,13 +390,7 @@ export function Overview({ meta, coverage, quotes, now, onPick }: Props) {
             </div>
             <div className="heat-grid">
               {g.cells.map((c) => (
-                <HeatCell
-                  key={c.code}
-                  cell={c}
-                  now={now}
-                  stale={c.at > 0 && now - c.at > staleAfter(c.code, meta, cov)}
-                  onPick={onPick}
-                />
+                <HeatCell key={c.code} cell={c} now={now} onPick={onPick} />
               ))}
             </div>
           </section>
