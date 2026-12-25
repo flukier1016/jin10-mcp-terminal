@@ -76,6 +76,31 @@ test('连着几个品种都被拒，当成通道故障整体退避，不把额�
   assert.ok(s.count('get_quote') <= 20, `维护期间一小时问了 ${s.count('get_quote')} 次`);
 });
 
+for (const [what, fail] of [
+  ['账号没有权限看股指', (tool) => new McpToolError(tool, '没有权限')],
+  ['上游一查股指就报 500', () => new McpTransportError('http', 'HTTP 500', { status: 500 })],
+]) test(`${what}，十七个全取不到：能取的十六个几分钟内都有价，之后照常刷新`, async (t) => {
+  const equities = new Set(UNIVERSE.filter((i) => i.asset === 'equity').map((i) => i.code));
+  const s = await sim(t, {
+    start: beijing(9),
+    reply: (tool, args) => {
+      if (equities.has(args.code)) throw fail(tool);
+    },
+  });
+  const page = s.connect(UNIVERSE.map((i) => i.code));
+  const rest = UNIVERSE.map((i) => i.code).filter((c) => !equities.has(c));
+  await s.advance(8 * MIN);
+  assert.deepEqual(rest.filter((c) => !s.scheduler.quotes.has(c)), [], '能取的应该早就都有价了');
+
+  let oldest = 0;
+  for (let i = 0; i < 180; i++) {
+    await s.advance(MIN);
+    oldest = Math.max(oldest, ...rest.map((c) => Date.now() - s.scheduler.quotes.get(c).at));
+  }
+  assert.ok(oldest < 55 * MIN, `能取的品种最久 ${Math.round(oldest / MIN)} 分钟没更新`);
+  assert.deepEqual(page.of('status').filter((e) => e.detail), []);
+});
+
 test('上游中断：退避从 15 秒翻倍到 5 分钟封顶，恢复后自动续上，并如实推送状态', async (t) => {
   let down = false;
   const s = await sim(t, { reply: () => { if (down) throw offline(); } });

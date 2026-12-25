@@ -427,8 +427,22 @@ export class Scheduler {
     return code;
   }
 
+  /**
+   * 接连被拒，或刚有几个失败得不明不白，说不准是品种的问题还是通道的问题：先拿取到过、没被罚过的探路。
+   * 它通了，就说明通道是好的，不必为几个坏品种整条退避，别的也不用跟着等；它也不行，才是上游的问题。
+   * 没什么可怀疑的，或者还没有取到过的，返回空。
+   */
+  private probes(kind: 'quote' | 'kline', codes: string[]): string[] {
+    if (this.badStreak[kind] < BAD_CODE_STREAK && !this.suspects[kind].size) return [];
+    const had = (c: string) => (kind === 'quote' ? this.quotes.get(c)?.seededAt : this.klines.has(c));
+    const clean = (c: string) => !this.benched.has(`${kind}:${c}`) && !this.strikes.has(`${kind}:${c}`);
+    return this.available(kind, codes).filter((c) => had(c) && clean(c));
+  }
+
   /** 这一轮能取的品种。一直被拒的歇够了也只偶尔轮到，除非已经没有别的可取。 */
   private candidates(kind: 'quote' | 'kline', codes: string[]): string[] {
+    const probes = this.probes(kind, codes);
+    if (probes.length) return probes;
     const ready = this.available(kind, codes);
     const good = ready.filter((c) => !this.rejected(kind, c));
     const rejected = ready.filter((c) => this.rejected(kind, c));
@@ -696,7 +710,10 @@ export class Scheduler {
     if (!this.ledger.canSpend('get_quote')) return RETRY_MAX_MS;
 
     const codes = this.targetCodes();
-    const missing = () => (this.ledger.canSprint('get_quote') ? this.available('quote', this.overdue(codes))[0] : undefined);
+    const missing = () => {
+      const [late] = this.ledger.canSprint('get_quote') ? this.available('quote', this.overdue(codes)) : [];
+      return late && (this.probes('quote', codes)[0] ?? late);
+    };
     // 补过一次，正常的轮次就往后让一个间隔，不然报价通道会赶到 K 线通道前面，两边挤着刷新同一个品种，长尾就要多等。
     // 最多让两个间隔：一直有要补的，也不能把正常的轮次挤没了
     const wait = () => {
