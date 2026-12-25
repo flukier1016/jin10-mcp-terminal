@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import express from 'express';
 
-import { buildReport, renderHtml, renderMarkdown } from '../dist/core/report.js';
+import { bjFileStamp, buildReport, renderHtml, renderMarkdown } from '../dist/core/report.js';
 import { createReportRouter } from '../dist/routes/report.js';
 import { listen } from '../test-support/http.mjs';
 import { beijing } from '../test-support/sim.mjs';
@@ -54,6 +54,22 @@ test('组内没有涨跌幅时平均值是“—”；有的才参与平均', (t
   assert.equal(energy.avg, -2);
   assert.equal(data.assets[0], energy, '没有数据的组排在后面');
   assert.doesNotMatch(md, /NaN/);
+});
+
+test('组内按涨跌幅从高到低排，组与组按平均排；资讯默认列十条，要几条给几条', (t) => {
+  const pcts = { XAGUSD: '-0.50', XAUUSD: '1.00', XPTUSD: '3.00', UKOIL: '4.00', USOIL: '5.00', EURUSD: '-1.00' };
+  const news = Array.from({ length: 14 }, (_, i) => ({ id: String(i), title: `资讯${i}`, introduction: '', time: '2026-12-25 14:00', url: '' }));
+  const over = { quotes: Object.entries(pcts).map(([code, pct]) => quote(code, pct)), news };
+  const { data } = report(t, over);
+  const order = data.assets.map((g) => g.rows.map((r) => r.code));
+  assert.deepEqual(order, [['USOIL', 'UKOIL'], ['XPTUSD', 'XAUUSD', 'XAGUSD'], ['EURUSD']]);
+  assert.equal(data.news.length, 10);
+  t.mock.timers.reset();
+  assert.equal(report(t, over, { newsLimit: 12 }).data.news.length, 12);
+});
+
+test('文件名里的时间是北京时间', () => {
+  assert.equal(bjFileStamp(Date.UTC(2026, 11, 24, 16, 5)), '20261225-0005');
 });
 
 test('正文里的标签和特殊字符：网页里不会被执行，Markdown 表格不会错位', (t) => {

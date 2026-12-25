@@ -266,6 +266,7 @@ test('状态文件损坏不影响启动，下次写入时重建', (t) => {
     fs.writeFileSync(file, junk);
     const ledger = new QuotaLedger(100, 0.1, 24, file);
     assert.equal(ledger.used('get_quote'), 0, junk);
+    if (!junk.endsWith('}')) assert.ok(ledger.suggestIntervalMs('get_quote', ...LIMITS) >= 900_000, '读不出来就当今天已经用掉一部分，不加速');
     ledger.record('get_quote');
     assert.equal(ledger.persistenceStatus.ok, true, junk);
     assert.equal(new QuotaLedger(100, 0.1, 24, file).used('get_quote'), 1, junk);

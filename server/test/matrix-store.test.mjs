@@ -76,6 +76,21 @@ test('重复同步同一篇：不产生第二条，补到的正文不会被列�
   assert.equal(matrix.stats().documents, 4);
 });
 
+test('详情自带标题就用它的，没带就留着列表里的；图片按地址认，换了标题也不会多出一条', (t) => {
+  const matrix = library(t);
+  const titleAfter = (title) => { matrix.upsertDetail('report:ib:1', { id: '1', title, time: '', content: '正文', fields: {} }); return matrix.getDocument('report:ib:1', true).title; };
+  assert.equal(titleAfter(' '), '美联储：降息预期升温');
+  assert.equal(titleAfter('美联储：降息预期升温（完整版）'), '美联储：降息预期升温（完整版）');
+
+  const image = { id: 'https://img.example/a.png', time: '2026-07-01', image: 'https://img.example/a.png' };
+  matrix.upsertWisburgItem('image', { ...image, title: '收益率曲线' });
+  matrix.upsertWisburgItem('image', { ...image, title: '收益率曲线（更新）' });
+  matrix.upsertWisburgItem('daily', { id: '1', title: '市场日报', time: '2026-07-01' });
+  assert.deepEqual(matrix.search({ kind: 'image' }).items.map((i) => i.title), ['收益率曲线（更新）']);
+  assert.equal(matrix.search({ kind: 'daily' }).total, 1);
+  assert.throws(() => matrix.upsertWisburgItem('podcast', { id: '1', title: 'x', time: '' }), /未知矩阵来源/);
+});
+
 test('空库的统计是 0 而不是 null；交叉统计有条数上限', (t) => {
   const empty = library(t, []);
   assert.deepEqual([empty.stats().documents, empty.stats().complete, empty.stats().characters], [0, 0, 0]);

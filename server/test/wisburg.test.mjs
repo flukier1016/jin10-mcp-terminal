@@ -64,8 +64,10 @@ test('图表：标题、日期、图片、描述各归各位', () => {
     image: 'https://img.example/a.png', summary: '10年期减2年期',
   });
   assert.equal(page.items[1].id, '无图|2026-07-22');
+  assert.deepEqual([page.has_more, page.next_cursor], [true, '2']);
   const next = parseImages('title: 另一页的无图\n  date: 2026-07-21');
   assert.notEqual(next.items[0].id, page.items[1].id, '每页都从头编号的话，后一页会盖掉前一页');
+  assert.equal(next.has_more, false);
 });
 
 test('详情：正文里的 “- Date:” 之类的列表项不会覆盖发布时间，也不会混进字段', () => {

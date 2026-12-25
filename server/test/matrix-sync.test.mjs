@@ -273,6 +273,8 @@ function withDocuments(t, count, getReport) {
   const ctx = setup(t, fake);
   return { ...ctx, details: (options = {}) => ctx.run({ sources: ['report:ib', 'report-detail'], maxReportDetails: 100, ...options }) };
 }
+/** 账本认为今天还能调用几次；被当成“额度用完”过的是 0。 */
+const left = (ledger, tool) => ledger.snapshot([{ tool, intervalMs: 0 }]).tools[0].remaining;
 const detail = (id) => ({ id, title: `第${id}篇`, time: '', content: '## 结论\n维持增持评级，盈利改善。', fields: {} });
 
 test('详情按份数上限分几天补，状态如实写还差多少', async (t) => {
@@ -285,7 +287,7 @@ test('详情按份数上限分几天补，状态如实写还差多少', async (t
 
 test('断线不算文档的错：很快停手，恢复后每一篇都还能补上', async (t) => {
   let down = true;
-  const { details, matrix } = withDocuments(t, 30, async (id) => { if (down) throw offline(); return detail(id); });
+  const { details, matrix, ledger } = withDocuments(t, 30, async (id) => { if (down) throw offline(); return detail(id); });
   for (let day = 0; day < 5; day++) {
     const result = await details();
     assert.ok(result.reportDetailCalls <= 3, `连不上时还打了 ${result.reportDetailCalls} 次`);
@@ -293,6 +295,7 @@ test('断线不算文档的错：很快停手，恢复后每一篇都还能补�
   down = false;
   const recovered = await details();
   assert.equal(recovered.reportDetails, 30);
+  assert.equal(left(ledger, 'get-report-detail'), 1_000, '断线不等于额度用完');
   assert.equal(matrix.countPending('report'), 0);
 });
 
@@ -318,13 +321,26 @@ test('别的都取得到、唯独一篇总超时：试三次后放弃，而且�
 
 test('凭证失效时一次就停；同一篇真的坏了，试三次后不再浪费额度', async (t) => {
   const denied = withDocuments(t, 10, async () => { throw new McpAuthError(401); });
-  assert.equal((await denied.details()).reportDetailCalls, 1);
+  denied.matrix.upsertWisburgItem('article', { id: '9', title: '文章', time: '2026-07-01T00:00:00+08:00' });
+  const first = await denied.details({ sources: ['report:ib', 'report-detail', 'article-detail'], maxArticleDetails: 10 });
+  assert.equal(first.reportDetailCalls + first.articleDetailCalls, 1, '研报那边凭证不对，文章也不用再试');
+  assert.equal(left(denied.ledger, 'get-report-detail'), 1_000, '凭证不对不等于额度用完');
+  const lists = setup(t, { listReports: async () => { throw new McpAuthError(401); } });
+  assert.equal((await lists.run({ sources: ['report:ib', 'report:company'] })).failed, 1);
+  assert.equal(left(lists.ledger, 'list-feed'), 1_000);
 
   const asked = [];
   const broken = withDocuments(t, 3, async (id) => { asked.push(id); if (id === '2') throw new McpToolError('get-report-detail', '文档不存在'); return detail(id); });
   for (let day = 0; day < 6; day++) await broken.details();
   assert.equal(asked.filter((id) => id === '2').length, 3);
   assert.equal(broken.matrix.stats().complete, 2);
+});
+
+test('详情接口整个坏了：连着失败十几篇就停手，不把额度花在挨个试错上，也不当成额度用完', async (t) => {
+  const { details, ledger } = withDocuments(t, 60, async () => { throw new McpToolError('get-report-detail', '内部错误'); });
+  const { reportDetailCalls: calls } = await details();
+  assert.ok(calls >= 12 && calls <= 16, `试了 ${calls} 次`);
+  assert.equal(left(ledger, 'get-report-detail'), 1_000);
 });
 
 test('列表阶段被限流，就不再拿详情去试', async (t) => {

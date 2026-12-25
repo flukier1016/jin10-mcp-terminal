@@ -163,6 +163,7 @@ test('翻看缓冲区里的快讯不花额度，翻到底才问上游，不重�
   let url = '/api/flash';
   for (let i = 0; i < 3; i++) {
     const { data } = await get(url);
+    assert.equal(data.has_more, i < 2);
     seen.push(...data.items.map((f) => f.id).filter((id) => !seen.includes(id)));
     url = `/api/flash?cursor=${data.next_cursor ?? new Date(data.items.at(-1).time).getTime()}`;
     if (i < 2) assert.equal(count('list_flash'), polled, `第 ${i + 1} 页不该花额度`);
@@ -218,6 +219,9 @@ test('智堡按智堡自己的额度限人，不受金十的上限影响；猛�
   assert.ok(lists.slice(0, 20).every((s) => s === 200));
   assert.ok(lists.includes(429));
   assert.ok(asked.length <= 23, `放行了 ${asked.length} 次`);
+  const before = asked.length;
+  assert.equal((await get('/api/report?format=json')).data.research, undefined);
+  assert.equal(asked.length, before, '没要研究内容的报告不去问智堡');
   const report = await get('/api/report?format=json&research=1', me);
   assert.equal(report.status, 200, '附加的研究内容被拦，报告照样能下');
   assert.equal(report.data.research.missing.length, 2);
