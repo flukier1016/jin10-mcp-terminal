@@ -267,10 +267,10 @@ export class ResearchMatrix {
         if (this.isSyncing()) throw new SyncBusyError('有一个同步正在写这个库，等它结束再重建索引');
         this.db.exec(`DROP TABLE matrix_fts; ${CREATE_FTS} UPDATE matrix_documents SET fts_rowid = NULL;`);
         const keys = this.db.prepare('SELECT doc_key FROM matrix_documents ORDER BY rowid').pluck().all() as string[];
-        const read = this.db.prepare('SELECT title, summary, content FROM matrix_documents WHERE doc_key = ?');
+        const read = this.db.prepare('SELECT title, summary, content, category FROM matrix_documents WHERE doc_key = ?');
         for (const key of keys) {
-          const { title, summary, content } = read.get(key) as { title: string; summary: string; content: string };
-          const analysis = analyzeResearch(title, summary, content);
+          const { title, summary, content, category } = read.get(key) as Record<'title' | 'summary' | 'content' | 'category', string>;
+          const analysis = analyzeResearch(title, summary, content, category);
           this.db.prepare('UPDATE matrix_documents SET conclusion = ? WHERE doc_key = ?').run(analysis.conclusion, key);
           this.replaceTags(key, analysis.tags);
           this.refreshFts(key);
@@ -830,7 +830,7 @@ export class ResearchMatrix {
     const current = this.db
       .prepare('SELECT title, summary, content FROM matrix_documents WHERE doc_key = ?')
       .get(input.docKey) as { title: string; summary: string; content: string };
-    const analysis = analyzeResearch(current.title, current.summary, current.content);
+    const analysis = analyzeResearch(current.title, current.summary, current.content, input.category);
     this.db.prepare('UPDATE matrix_documents SET conclusion = ? WHERE doc_key = ?').run(analysis.conclusion, input.docKey);
     this.replaceTags(input.docKey, analysis.tags);
     this.refreshFts(input.docKey);
@@ -838,14 +838,14 @@ export class ResearchMatrix {
 
   private upsertDetailInner(docKey: string, detail: WisburgDetail): void {
     const current = this.db
-      .prepare('SELECT title, summary FROM matrix_documents WHERE doc_key = ?')
-      .get(docKey) as { title: string; summary: string } | undefined;
+      .prepare('SELECT title, summary, category FROM matrix_documents WHERE doc_key = ?')
+      .get(docKey) as { title: string; summary: string; category: string } | undefined;
     if (!current) throw new Error(`矩阵里不存在文档 ${docKey}`);
 
     const title = detail.title.trim() || current.title;
     const publishedAt = sortableTime(detail.time);
     const content = detail.content.trim();
-    const analysis = analyzeResearch(title, current.summary, content);
+    const analysis = analyzeResearch(title, current.summary, content, current.category);
     const now = Date.now();
     this.db
       .prepare(

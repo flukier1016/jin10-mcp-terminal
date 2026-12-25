@@ -281,6 +281,19 @@ test('一篇的正文、标签、索引要么一起写成，要么一个都不�
   assert.deepEqual(matrix.getDocument('report:ib:1', true), before);
 });
 
+test('公司标签按来源判断：同一个标题，企业研究里算公司，投行研报里要看得出确实是公司才算', (t) => {
+  const matrix = library(t, []);
+  const companies = () => matrix.db.prepare("SELECT doc_key, value FROM matrix_tags WHERE dimension = 'company' ORDER BY doc_key").all().map((r) => `${r.doc_key} ${r.value}`);
+  const expected = ['report:company:1 泡泡玛特', 'report:ec:1 泡泡玛特'];
+  for (const source of ['report:ib', 'report:company', 'report:ec', 'feed']) matrix.upsertWisburgItem(source, { id: '1', title: '泡泡玛特：海外门店提速', time: '' });
+  assert.deepEqual(companies(), expected, '列表入库');
+  for (const category of ['ib', 'company', 'ec']) matrix.upsertDetail(`report:${category}:1`, { id: '1', title: '泡泡玛特：海外门店提速', time: '', content: '门店数量继续增加。', fields: {} });
+  assert.deepEqual(companies(), expected, '补上正文');
+  matrix.db.exec('DELETE FROM matrix_tags');
+  matrix.reindex();
+  assert.deepEqual(companies(), expected, '重建');
+});
+
 test('重建索引：重新抽标签，并清掉旧版本留下的重复索引', (t) => {
   const matrix = library(t);
   const rows = () => matrix.db.prepare('SELECT COUNT(*) FROM matrix_fts').pluck().get();

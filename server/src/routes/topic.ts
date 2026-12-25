@@ -210,7 +210,7 @@ async function gather(jin10: Jin10Service, wisburg: WisburgService | null, keywo
       time: i.time,
       ts: stamp(i.time),
       category,
-      companies: extractCompanies(i.title),
+      companies: extractCompanies(i.title, kind === 'company'),
     }));
 
   const args = { first: 15, query: keyword };

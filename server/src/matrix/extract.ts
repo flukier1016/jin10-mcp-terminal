@@ -131,8 +131,8 @@ const PAIRED = new RegExp(
   'g',
 );
 
-/** 从智堡正文中抽取可追溯的结论与结构化维度，不凭空生成观点。 */
-export function analyzeResearch(title: string, summary = '', content = ''): MatrixAnalysis {
+/** 从智堡正文中抽取可追溯的结论与结构化维度，不凭空生成观点。category 是智堡的分类，用来判断标题说的是不是某家公司。 */
+export function analyzeResearch(title: string, summary = '', content = '', category = 'company'): MatrixAnalysis {
   // 标签按完整的结论判断，只有存下来给人看的那一份才截短
   const { text: conclusion, max, body } = findConclusion(summary, content);
   // “ＡＩ”“ＣＰＩ”这样的全角字母先变成半角
@@ -146,7 +146,7 @@ export function analyzeResearch(title: string, summary = '', content = ''): Matr
     tags.push({ dimension: 'group', value: topic.group, score: Math.min(1, 0.5 + hits * 0.15) });
   }
 
-  for (const company of extractCompanies(title)) {
+  for (const company of extractCompanies(title, category === 'company' || category === 'ec')) {
     tags.push({ dimension: 'company', value: company, score: 0.95 });
   }
 
