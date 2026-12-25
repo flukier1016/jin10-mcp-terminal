@@ -138,6 +138,7 @@ test('从缓冲区翻页：够一页就停，不多给；边界那一秒的重�
   const page = pageBefore(buffer, at(8), 0, 4);
   assert.deepEqual(page.items.map((i) => i.sec), [8, 8, 7, 6]);
   assert.equal(page.next, at(6));
+  assert.equal(pageBefore(buffer, at(8), at(8), 4), null, '只剩边界那一秒的，再给一遍就永远翻不下去');
 });
 
 test('品种代码：大小写、空格、重复、超量、注入都能处理', () => {

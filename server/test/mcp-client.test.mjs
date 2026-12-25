@@ -223,6 +223,7 @@ test('网关 502 时 tools/call 只重发一次，并如实告诉账本多发了
   let resent = 0;
   assert.equal(await mcp.callTool('get_quote', {}, { onResend: () => resent++ }), '好了');
   assert.equal(fake.count('tools/call'), 2);
+  assert.equal(fake.count('initialize'), 2, '上游可能重启过，重发前先换新会话');
   assert.equal(resent, 1);
 
   const down = await setup(t, { answer: onCall(() => ({ status: 503 })) });
@@ -250,12 +251,16 @@ test('上游没开机：归为 unreachable，重试不计数', async (t) => {
 });
 
 test('HTTP 429 和 4xx 不重试，并带上 Retry-After', async (t) => {
-  const { fake, mcp } = await setup(t, {
-    answer: onCall((rpc) => (rpc.params.name === 'busy' ? { status: 429, headers: { 'retry-after': '7' } } : { status: 422 })),
-  });
+  const later = (sec) => ({ status: 429, headers: { 'retry-after': new Date(Date.now() + sec * 1000).toUTCString() } });
+  const replies = { busy: { status: 429, headers: { 'retry-after': '7' } }, dated: later(60), past: later(-60), invalid: { status: 400, body: 'bad arguments' }, other: { status: 422 } };
+  const { fake, mcp } = await setup(t, { answer: onCall((rpc) => replies[rpc.params.name]) });
   await assert.rejects(mcp.callTool('busy'), (err) => err.status === 429 && err.retryAfterMs === 7_000 && !(err instanceof McpRateLimitError));
+  await assert.rejects(mcp.callTool('dated'), (err) => err.retryAfterMs > 50_000 && err.retryAfterMs <= 60_000);
+  await assert.rejects(mcp.callTool('past'), (err) => err.status === 429 && err.retryAfterMs === undefined);
+  await assert.rejects(mcp.callTool('invalid'), (err) => err.status === 400);
   await assert.rejects(mcp.callTool('other'), (err) => err.status === 422);
-  assert.equal(fake.count('tools/call'), 2);
+  assert.equal(fake.count('tools/call'), Object.keys(replies).length);
+  assert.equal(fake.count('initialize'), 1);
 });
 
 test('读不懂的响应只报错一次，不重发', async (t) => {

@@ -8,6 +8,7 @@ import { createReportRouter } from '../dist/routes/report.js';
 import { listen } from '../test-support/http.mjs';
 import { beijing } from '../test-support/sim.mjs';
 
+const MIN = 60_000;
 const NOW = beijing(14, 30);
 const quote = (code, pct, extra = {}) => [code, { at: NOW, seededAt: NOW, quote: { code, name: code, time: new Date(NOW).toISOString(), open: '100', close: '101', high: '102', low: '99', volume: 1, ups_price: '1', ups_percent: pct, ...extra } }];
 const event = (over) => ({ pub_time: '2026-12-25 21:30', star: 3, title: '美国GDP', previous: '1', consensus: '2', actual: null, revised: null, affect_txt: '', ...over });
@@ -63,9 +64,22 @@ test('组内按涨跌幅从高到低排，组与组按平均排；资讯默认�
   const { data } = report(t, over);
   const order = data.assets.map((g) => g.rows.map((r) => r.code));
   assert.deepEqual(order, [['USOIL', 'UKOIL'], ['XPTUSD', 'XAUUSD', 'XAGUSD'], ['EURUSD']]);
+  assert.deepEqual(data.assets.map((g) => [g.up, g.down]), [[2, 0], [2, 1], [0, 1]]);
   assert.equal(data.news.length, 10);
   t.mock.timers.reset();
   assert.equal(report(t, over, { newsLimit: 12 }).data.news.length, 12);
+});
+
+test('前值修正过就写修正后的；每个品种写明是多久前的价', (t) => {
+  const old = (code, minutes) => { const [key, snap] = quote(code, '1.00'); return [key, { ...snap, at: NOW - minutes * MIN }]; };
+  const { md, html } = report(t, {
+    quotes: [old('XAUUSD', 0.5), old('XAGUSD', 5), old('USOIL', 130)],
+    calendar: [event({ title: '修正过', actual: '3', previous: '7.1', revised: '7.2' }), event({ title: '没修正', actual: '3', previous: '8.1' }), event({ title: '待公布', previous: '6.1', revised: '6.2' })],
+  });
+  assert.match(md, /修正过 \| 7\.2 \|/);
+  assert.match(md, /没修正 \| 8\.1 \|/);
+  assert.match(md, /待公布 \| 6\.2 \|/);
+  for (const out of [md, html]) for (const age of ['30秒前', '5分钟前', '2小时前']) assert.ok(out.includes(age), age);
 });
 
 test('文件名里的时间是北京时间', () => {

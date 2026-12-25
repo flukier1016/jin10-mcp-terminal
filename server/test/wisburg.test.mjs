@@ -23,11 +23,13 @@ const LIST = `Found 2 institutional reports:
 Next cursor: 2`;
 
 test('列表：摘要里的脚注不会变成凭空多出来的研报', () => {
-  const page = parseList(LIST);
-  assert.deepEqual(page.items.map((i) => i.id), ['97090', '97089']);
-  assert.equal(page.items[0].summary, '央行购金仍是主线。\n[1] 数据来源：世界黄金协会\n[2] 另见上月报告');
-  assert.equal(page.items[1].summary, undefined);
-  assert.deepEqual([page.next_cursor, page.has_more, page.total], ['2', true, 2]);
+  for (const text of [LIST, LIST.replace(/^  (?=\[)/gm, '')]) { // 脚注有没有缩进都一样
+    const page = parseList(text);
+    assert.deepEqual(page.items.map((i) => i.id), ['97090', '97089']);
+    assert.equal(page.items[0].summary, '央行购金仍是主线。\n[1] 数据来源：世界黄金协会\n[2] 另见上月报告');
+    assert.equal(page.items[1].summary, undefined);
+    assert.deepEqual([page.next_cursor, page.has_more, page.total], ['2', true, 2]);
+  }
 });
 
 test('列表：没有 date 行也能认；换行符是 \\r\\n 也能认', () => {
@@ -43,6 +45,8 @@ test('列表：个别条目没写日期也是一篇，不会并进上一篇的�
     assert.deepEqual(page.items.map((i) => [i.id, i.time]), [['97090', '2026-07-23T12:34:56+08:00'], ['97089', ''], ['97088', '']]);
     assert.equal(page.items[1].summary, '库存下降');
   }
+  const shorter = parseList('Found 2:\n\n[10000] 甲\n  date: 2026-07-23\n\n[9999] 乙');
+  assert.deepEqual(shorter.items.map((i) => i.id), ['10000', '9999'], '编号少一位，但总数对得上');
 });
 
 test('翻到底：游标写成 null、none 或干脆不写，都不再继续翻', () => {

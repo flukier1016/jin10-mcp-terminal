@@ -81,6 +81,7 @@ test('首次同步分几次跑完：每次从断点接着翻，不重复请求�
   assert.deepEqual(last.remaining, { lists: [], details: 0 });
   assert.equal(matrix.stats().lastRun.status, 'complete');
   assert.equal(matrix.stats().documents, 20);
+  assert.equal(state().calls, wisburg.asked.length);
 });
 
 test('历史翻完之后，每次只检查有新内容的那几页', async (t) => {
@@ -313,10 +314,19 @@ test('上游慢得全都超时：几轮下来也不放弃任何一篇，恢复�
 
 test('别的都取得到、唯独一篇总超时：试三次后放弃，而且不挡在别人前面', async (t) => {
   const asked = [];
-  const { details, matrix } = withDocuments(t, 6, async (id) => { asked.push(id); if (id === '1') throw timeout(); return detail(id); });
-  for (let day = 0; day < 6; day++) await details({ maxReportDetails: 2 });
-  assert.deepEqual(asked, ['1', '2', '3', '4', '5', '6', '1', '1', '1'].slice(0, asked.length), '失败过的排到最后');
-  assert.equal(matrix.stats().complete, 5);
+  const wisburg = { ...archive(6), getReport: async (id) => { asked.push(id); if (id === '1') throw timeout(); return detail(id); } };
+  const { run, matrix } = setup(t, wisburg);
+  for (let day = 0; day < 8; day++) {
+    await run({ sources: ['report:ib', 'report-detail'], maxReportDetails: 3 });
+    wisburg.publish(1);
+  }
+  assert.equal(asked.filter((id) => id === '1').length, 3);
+  assert.deepEqual([matrix.stats().complete, matrix.countPending('report')], [12, 0]);
+});
+
+test('没点名要详情就不去取', async (t) => {
+  const { run } = setup(t, { ...archive(4), getReport: async () => assert.fail('不该请求详情') });
+  assert.equal((await run({ sources: ['report:ib'], maxReportDetails: 10 })).reportDetailCalls, 0);
 });
 
 test('凭证失效时一次就停；同一篇真的坏了，试三次后不再浪费额度', async (t) => {

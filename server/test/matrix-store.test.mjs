@@ -152,6 +152,14 @@ test('只读模式打开损坏或传错的文件：说清楚原因，而且不�
   assert.equal(leftovers().length, before);
 });
 
+test('数据库所在的目录还没有时自动建好', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jin10-new-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const matrix = new ResearchMatrix(path.join(dir, 'a/b/matrix.sqlite'));
+  assert.equal(matrix.stats().documents, 0);
+  matrix.close();
+});
+
 test('只读模式正常关闭后，临时副本一并删掉；拷贝来的“进行中”不当真', (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'matrix-ro-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -189,11 +197,12 @@ test('一篇的正文、标签、索引要么一起写成，要么一个都不�
 
 test('重建索引：重新抽标签，并清掉旧版本留下的重复索引', (t) => {
   const matrix = library(t);
-  matrix.db.exec("INSERT INTO matrix_fts (doc_key, title) SELECT doc_key, title FROM matrix_documents; DELETE FROM matrix_tags");
+  matrix.db.exec("INSERT INTO matrix_fts (doc_key, title) SELECT doc_key, title FROM matrix_documents; DELETE FROM matrix_tags; UPDATE matrix_documents SET conclusion = '旧规则抽的'");
   assert.equal(matrix.search({ query: '降息预期升温' }).items.length, 2, '先造出重复');
   assert.equal(matrix.reindex(), 4);
   assert.deepEqual(ids(matrix.search({ query: '降息预期升温' })), ['1']);
   assert.deepEqual(ids(matrix.search({ topic: '黄金' })), ['3', '4']);
+  assert.equal(matrix.db.prepare("SELECT COUNT(*) FROM matrix_documents WHERE conclusion = '旧规则抽的'").pluck().get(), 0);
   matrix.upsertWisburgItem('report:ib', { id: '1', title: '改了标题', time: '' });
   assert.equal(matrix.search({ query: '降息预期升温' }).total, 0, '重建之后还能定位到要换掉的那一行');
 });

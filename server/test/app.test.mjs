@@ -58,6 +58,7 @@ async function site(t, { reply = () => undefined, poll = false, research, matrix
     const text = await res.text();
     let body = null;
     try { body = JSON.parse(text); } catch { /* 不是 JSON */ }
+    if (body && url.startsWith('/api/')) assert.equal(body.ok, res.ok, `${url} 的 ok 要和状态码一致`);
     return { status: res.status, headers: res.headers, text, body, data: body?.data, error: body?.error };
   };
   return { base, get, calls, logs, scheduler, ledger, count: (tool) => calls.filter((c) => c.tool === tool).length };
@@ -479,6 +480,16 @@ test('跨域：只放行配置过的网站；声明响应随来源变化，免�
   }
   assert.equal((await visit('https://a.example', 'OPTIONS')).status, 204);
   assert.equal((await visit('https://evil.example', 'OPTIONS')).status, 403);
+});
+
+test('推送流不压缩：压缩会把事件攒住，页面就不实时了；普通接口照常压缩', async (t) => {
+  const { base } = await site(t);
+  const headers = { 'Accept-Encoding': 'gzip' };
+  const stream = await openStream(`${base}/api/stream?codes=XAUUSD`, headers);
+  t.after(() => stream.close());
+  assert.equal(stream.res.headers.get('content-encoding'), null);
+  await stream.until((events) => events.some((e) => e.type === 'hello'));
+  assert.equal((await fetch(`${base}/api/universe`, { headers })).headers.get('content-encoding'), 'gzip');
 });
 
 test('静态文件：带指纹的长期缓存，页面每次核对，旧脚本不存在时不回首页内容', async (t) => {
