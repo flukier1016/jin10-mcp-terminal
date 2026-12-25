@@ -106,7 +106,8 @@ test('冒号前面是主题、地区、行业时不算公司；真公司照常�
 });
 
 test('公司名：字撞在一起的不算，同一系的上市公司各归各', () => {
-  for (const title of ['欧美光伏需求展望', '中美光伏关税落地', '加快手术机器人国产化', '欧美团队扩张', '东京东证指数走强', '航空客运量恢复', '需求略微软化', '晨星三星评级调整', '苹果期货主力合约走弱', 'Meta分析：GLP-1疗效', '特朗普：关税新政', 'IMF：全球增长展望', '美国财政部：发债计划', '国际能源署：需求放缓', '回顾2026年第二季度市场', '黄金需求趋势2026年第二季度报告', '第三方支付：监管落地', '一图看懂：美联储路径', '今日要闻：关税']) {
+  for (const title of ['欧美光伏需求展望', '中美光伏关税落地', '加快手术机器人国产化', '欧美团队扩张', '东京东证指数走强', '航空客运量恢复', '需求略微软化', '晨星三星评级调整', '苹果期货主力合约走弱', 'Meta分析：GLP-1疗效', '特朗普：关税新政', 'IMF：全球增长展望', '美国财政部：发债计划', '国际能源署：需求放缓', '回顾2026年第二季度市场', '黄金需求趋势2026年第二季度报告', '第三方支付：监管落地', '一图看懂：美联储路径', '今日要闻：关税',
+    '美股科技巨头2026年第二季度业绩综述', 'A股上市公司2026年中报综述', '沪深300成分股2026年第二季度财报', '标普500：年末目标点位上调']) {
     assert.deepEqual(extractCompanies(title), [], title);
   }
   for (const [title, name] of [['京东方A：面板价格回升', '京东方'], ['京东方面回应', '京东'], ['阿里健康：业绩点评', '阿里健康'], ['比亚迪电子：业绩点评', '比亚迪电子'], ['空客订单创新高', '空客'], ['微软云加速', '微软']]) {
@@ -120,6 +121,11 @@ test('英文电话会标题：长名字、带连字符的名字都认得全，�
   // 词典里有中文名的归到中文名下，分面里不会一家拆成两行
   assert.deepEqual(extractCompanies('Applied Materials 2026年第二季度业绩电话会'), ['应用材料']);
   assert.deepEqual(extractCompanies('安踏体育-首次覆盖：买入'), ['安踏体育']);
+  assert.deepEqual(extractCompanies('Constellation Energy：上调目标价'), ['Constellation Energy']);
+  // 行业短语和公司名一样长，标题里的“评级”“买入”分不出是哪一种，这时宁可不认
+  for (const title of ['US Regional Banks：下调评级', 'Global Semiconductor Equipment：上调评级', 'Artificial Intelligence：维持超配评级', 'Electric Vehicles：买入时机', 'US Regional Banks 2026年第二季度财报前瞻', 'AI Infrastructure：专家电话会纪要']) {
+    assert.deepEqual(extractCompanies(title), [], title);
+  }
   for (const title of ['Global Markets Outlook 2026年第二季度', 'Gold Demand Trends 2026年第二季度报告', 'Global Economic Outlook 2026年第二季度业绩前瞻', 'Emerging Markets Equities：维持超配', 'Artificial Intelligence：算力需求持续', 'Morning Brief：非农前瞻', 'FX Weekly：美元走弱', 'The Week Ahead：通胀']) {
     assert.deepEqual(extractCompanies(title), [], title);
   }

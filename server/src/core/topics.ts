@@ -243,7 +243,7 @@ const NOT_COMPANY = new Set([
   // 资产与行业
   '外汇', '汇率', '利率', '债券', '信用债', '股票', '大宗商品', '商品', '贵金属', '有色金属', '能源', '电力', '煤炭', '钢铁',
   '化工', '农业', '科技', '人工智能', '新能源', '新能源车', '电动车', '光伏', '储能', '风电', '机器人', '存储', '软件', '硬件',
-  '互联网', '医药', '消费', '银行', '保险', '券商', '地产', '房地产', '汽车', '航运', '航空', '公用事业', 'ESG', 'ETF',
+  '互联网', '医药', '创新药', '消费', '消费电子', '白酒', '家电', '半导体设备', '银行', '保险', '券商', '地产', '房地产', '汽车', '航运', '航空', '公用事业', 'ESG', 'ETF',
   // 数据与事件
   'GDP', 'PPI', 'PMI', 'PCE', '降息', '加息', '财政', '货币政策', '经济', '周报', '月报', '日报', '第三方支付',
   // 机构与人物
@@ -253,14 +253,16 @@ const NOT_COMPANY = new Set([
 ]);
 
 const GENERIC_TAIL =
-  /(行业|市场|板块|指数|策略|综述|前瞻|解读|纪要|报告|展望|月报|周报|日报|晨会|经济|楼市|房地产|股市|债市|出口|进口|通胀|汇率|利率|央行|货币政策|财政|关税|贸易|就业|宏观|价格|产业链?|会议|观察|点评|总结|指南|回顾|趋势|配置|分析|要闻|[看读]懂|收益率|[部署委]|(?<!招商)局|法院|组织|(?:委员|协|联合|监|理事)会)$/;
+  /(行业|市场|板块|指数|策略|综述|前瞻|解读|纪要|报告|展望|月报|周报|日报|晨会|经济|楼市|房地产|股市|债市|出口|进口|通胀|汇率|利率|央行|货币政策|财政|关税|贸易|就业|宏观|价格|产业链?|会议|观察|点评|总结|指南|回顾|趋势|配置|分析|要闻|[看读]懂|收益率|巨头|龙头|厂商|车企|券商|概念股|上市公司|[部署委]|(?<!招商)局|法院|组织|(?:委员|协|联合|监|理事)会)$/;
 
-/** 英文短语里的这些词说明它是专题而不是公司；财报电话会的标题一定以公司名开头，不用看这个。 */
+/** 英文短语里的这些词说明它是专题而不是公司；业绩电话会的标题一定以公司名开头，不用看这个。 */
 const GENERIC_ENGLISH =
   /\b(?:outlook|week|weekly|monthly|daily|morning|update|preview|review|recap|wrap|briefs?|briefing|notes?|views?|insights?|charts?|monitor|earnings|macro|markets?|fx|rates|credit|debt|bonds?|equity|equities|inflation|econom\w*|trends?|stocks|sectors?|demand)\b/i;
 
-/** 英文公司名常超过 14 个字符（Constellation Energy），英文短语也一样长，标题写明是在说公司才放宽。 */
-const ABOUT_COMPANY = /业绩|财报|电话会|目标价|评级|首次覆盖|买入|增持|减持/;
+const EARNINGS_CALL = /(?:业绩|财报|季度|财年).*电话会/;
+
+/** 标普500、沪深300成分股、S&P 500 */
+const INDEX_NAME = /^(?:标普|沪深|日经|中证|上证|纳斯达克|罗素|科创|S&P|Nasdaq|Russell)\s?\d/;
 
 /**
  * 从标题里抽取公司名。
@@ -304,10 +306,13 @@ function cleanCandidate(raw: string, title: string): string | null {
     .replace(/(?:[—–]|(?<![\p{Script=Latin}\d])-|-(?![\p{Script=Latin}\d])).*$/u, '')
     .replace(/^[\s：:，,、.。·|/-]+|[\s：:，,、.。·|/-]+$/g, '')
     .trim();
+  // 英文公司名常超过 14 个字符（Constellation Energy），可“US Regional Banks：下调评级”也一样长。
+  // 业绩电话会和目标价一定是说某一家公司，只有这时才放宽
   const english = /^[\p{Script=Latin}\d\s.,&'’!/+-]+$/u.test(s);
-  if (s.length < 2 || s.length > (english && ABOUT_COMPANY.test(title) ? 48 : 14)) return null;
-  if (english && GENERIC_ENGLISH.test(s) && !/(?:业绩|财报).*电话会/.test(title)) return null;
-  if (NOT_COMPANY.has(s)) return null;
+  const call = EARNINGS_CALL.test(title);
+  if (s.length < 2 || s.length > (english && (call || title.includes('目标价')) ? 48 : 14)) return null;
+  if (english && GENERIC_ENGLISH.test(s) && !call) return null;
+  if (NOT_COMPANY.has(s) || INDEX_NAME.test(s)) return null;
   // 纯行业词/纯数字不算公司
   if (/^[\d\s%.]+$/.test(s)) return null;
   if (GENERIC_TAIL.test(s)) return null;
