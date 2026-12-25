@@ -125,6 +125,18 @@ test('上游中断：退避从 15 秒翻倍到 5 分钟封顶，恢复后自动�
   assert.equal(s.scheduler.status.lastError, null);
 });
 
+test('从开机起每一样都被上游拒绝：几分钟后告诉页面断了，不会一直停在“连接中”；肯给了马上恢复', async (t) => {
+  let refused = true;
+  const s = await sim(t, { reply: (tool) => { if (refused) throw new McpToolError(tool, '服务维护中'); } });
+  const page = s.connect(['XAUUSD']);
+  assert.equal(s.scheduler.status.upstream.mcp, 'connecting');
+  await s.advance(5 * MIN);
+  assert.deepEqual(page.of('status').map((e) => [e.mcp, e.detail]), [['down', '服务维护中']]);
+  refused = false;
+  await s.advance(6 * MIN);
+  assert.deepEqual([page.of('status').at(-1).mcp, page.of('status').at(-1).detail], ['up', undefined]);
+});
+
 test('偶尔一次失败 15 秒后就重试，不惊动用户', async (t) => {
   let failOnce = true;
   const s = await sim(t, {

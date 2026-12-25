@@ -324,12 +324,12 @@ export class Scheduler {
     this.reportStatus();
   }
 
-  /** 整体断了就说断了；只有某几条通道连着失败时，说清楚是哪几样取不到。 */
+  /** 整体断了就说断了，哪怕从来没连上过；只有某几条通道连着失败时，说清楚是哪几样取不到。 */
   private reportStatus(): void {
-    if (!this.reachable) return;
     const shown = [...this.loops].filter(([key]) => LABEL_OF[key]);
     const stuck = shown.filter(([, loop]) => isStuck(loop)).map(([key]) => LABEL_OF[key]);
     if (stuck.length === shown.length) return this.loseUpstream();
+    if (!this.reachable) return;
     this.setUpstream({ mcp: 'up', ...(stuck.length ? { detail: `${stuck.join('、')}暂时取不到，其余数据照常更新` } : {}) });
   }
 
