@@ -821,7 +821,6 @@ export class ResearchMatrix {
 
   private upsertMetadataInner(input: MatrixDocumentInput): void {
     const now = Date.now();
-    const title = input.title.trim();
     const publishedAt = sortableTime(input.publishedAt);
     const summary = input.summary?.trim() ?? '';
     const image = input.image ?? '';
@@ -829,6 +828,9 @@ export class ResearchMatrix {
     const known = this.db
       .prepare('SELECT title, published_at, summary, image FROM matrix_documents WHERE doc_key = ?')
       .get(input.docKey) as { title: string; published_at: string; summary: string; image: string } | undefined;
+    // 列表里的标题可能截断过，别盖掉取正文时拿到的完整标题
+    const shown = input.title.trim();
+    const title = known && isCutFrom(shown, known.title) ? known.title : shown;
     const same = (next: string, old: string) => !next || next === old;
     if (
       known &&
@@ -992,6 +994,11 @@ function withoutSignature(address: string): string {
   if (!url || !signed.length) return address;
   for (const name of signed) url.searchParams.delete(name);
   return url.href;
+}
+
+function isCutFrom(title: string, full: string): boolean {
+  const kept = title.replace(/(?:…|\.{3})$/, '');
+  return kept !== title && full.length > kept.length && full.startsWith(kept);
 }
 
 /** 一两个字母的英文词按整词找，搜 AI 不该出来 Thailand；其余只要包含就算。 */

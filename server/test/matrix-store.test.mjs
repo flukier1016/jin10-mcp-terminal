@@ -117,6 +117,17 @@ test('重复同步同一篇：不产生第二条，补到的正文不会被列�
   assert.equal(matrix.stats().documents, 4);
 });
 
+test('列表里截断的标题不盖掉正文里的完整标题；真改了标题照改', (t) => {
+  const matrix = library(t, []);
+  const listed = (title) => { matrix.upsertWisburgItem('report:ib', { id: '1', title, time: '' }); return matrix.getDocument('report:ib:1').title; };
+  listed('美联储：九月会议之前需要看到…');
+  matrix.upsertDetail('report:ib:1', { id: '1', title: '美联储：九月会议之前需要看到哪些数据', time: '', content: '正文', fields: {} });
+  assert.equal(listed('美联储：九月会议之前需要看到…'), '美联储：九月会议之前需要看到哪些数据');
+  assert.equal(listed('美联储：九月会议之前需要看到...'), '美联储：九月会议之前需要看到哪些数据');
+  assert.equal(listed('美联储：十月会议之前…'), '美联储：十月会议之前…');
+  assert.equal(listed('美联储：十月会议'), '美联储：十月会议');
+});
+
 test('图片地址里的签名每次都变，还是同一张图；签名和地址都不给访客', (t) => {
   const matrix = library(t, []);
   const add = (address) => matrix.upsertWisburgItem('image', { id: address, title: '收益率曲线', time: '', image: address });

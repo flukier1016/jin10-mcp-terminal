@@ -31,6 +31,9 @@ test('列表：摘要里的脚注不会变成凭空多出来的研报', () => {
     assert.equal(page.items[1].summary, undefined);
     assert.deepEqual([page.next_cursor, page.has_more, page.total], ['2', true, 2]);
   }
+  // 引用别的研报时编号一样长，靠“有日期的已经凑够总数”认出来
+  const cited = parseList(LIST.replace('[2] 另见上月报告', '\n[96001] 高盛：上月的黄金报告'));
+  assert.deepEqual(cited.items.map((i) => i.id), ['97090', '97089']);
 });
 
 test('列表：没有 date 行也能认；换行符是 \\r\\n 也能认', () => {
@@ -40,8 +43,8 @@ test('列表：没有 date 行也能认；换行符是 \\r\\n 也能认', () => 
 });
 
 test('列表：个别条目没写日期也是一篇，不会并进上一篇的摘要；日期写成 null 当作没有', () => {
-  const missing = LIST.replace('[97089] 原油：库存回落\n  date: 2026-07-23T11:00:00+08:00', '[97089] 原油：库存回落\n  库存下降\n\n[97088] 铜：供应收紧\n  date: null');
-  for (const text of [missing, missing.replace('Found 2', 'Found 300')]) {
+  const missing = LIST.replace('Found 2', 'Found 3').replace('[97089] 原油：库存回落\n  date: 2026-07-23T11:00:00+08:00', '[97089] 原油：库存回落\n  库存下降\n\n[97088] 铜：供应收紧\n  date: null');
+  for (const text of [missing, missing.replace('Found 3', 'Found 300')]) {
     const page = parseList(text);
     assert.deepEqual(page.items.map((i) => [i.id, i.time]), [['97090', '2026-07-23T12:34:56+08:00'], ['97089', ''], ['97088', '']]);
     assert.equal(page.items[1].summary, '库存下降');
@@ -126,7 +129,7 @@ test('上游限流后，整个账户的入口一起停；翻页超限只是普�
 });
 
 test('看不懂的列表按失败算，不当成翻到底；明说没有内容的才是空页', async () => {
-  const broken = ['服务繁忙，请刷新页面', '<html><body>502</body></html>', 'Found 100 reports:\n\n(97090) 格式变了', '{"error":"internal"}'];
+  const broken = ['服务繁忙，请稍后\n\n--- Page Info ---\nNext cursor: null', 'Found 20 reports:\n\n(97090) 格式变了\n\n--- Page Info ---\nNext cursor: 3', '服务繁忙，请刷新页面', '<html><body>502</body></html>', 'Found 100 reports:\n\n(97090) 格式变了', '{"error":"internal"}'];
   const denied = ['您没有权限访问该接口', '暂无访问权限，请升级套餐', '服务暂时没有响应，请稍后重试', '当前账号没有开通研报服务', 'No permission to access this data', 'No response from data source', 'Internal error: no more connections'];
   for (const text of [...broken, ...denied]) {
     await assert.rejects(service(() => say(text)).wisburg.listReports('ib', { after: '5' }), (err) => err instanceof McpToolError && !(err instanceof McpRateLimitError), text);
@@ -144,6 +147,10 @@ test('详情只收真正的那一篇：提示语、别的编号都不能存成�
   await assert.rejects(reply('服务维护中'), McpToolError);
   await assert.rejects(reply('# 别的文章\n\n- ID: 97091\n\n正文'), /要的是 97090，返回的却是 97091/);
   await assert.rejects(reply('# 联储观察\n\n- ID: 97090\n\n## Content\n'), /还没有正文/);
+  for (const notice of ['暂无权限，请升级会员', '您的会员等级不支持查看该内容', '登录后查看全文', 'Please upgrade your plan to view this report.']) {
+    await assert.rejects(reply(`# 联储观察\n\n- ID: 97090\n\n## Content\n${notice}`), new RegExp(notice.slice(0, 8)), '存成正文的话，开通之后也不会再去取');
+  }
+  assert.equal((await reply('# 联储观察\n\n- ID: 97090\n\n会员国央行继续购金。')).content, '会员国央行继续购金。');
   assert.equal((await reply('# 联储观察\n\n- ID: 97090\n- URL: https://files.example/a.pdf\n')).url, 'https://files.example/a.pdf', '只有原文地址的也算完整');
 });
 

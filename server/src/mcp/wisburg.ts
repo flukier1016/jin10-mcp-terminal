@@ -196,15 +196,19 @@ const EMPTY_PHRASES = [
 const EMPTY_PAGE = new RegExp(`^(?:${EMPTY_PHRASES.join('|')})[。.!！]?\\s*(?:\\n|$)`, 'i');
 
 /**
- * 一条都没解析出来时，只有明说没有内容、或者带着分页信息的才算空页。
+ * 一条都没解析出来时，只有明说没有内容、或者除了分页信息什么都没写的才算空页。
  *
  * 临时提示（“服务繁忙”）和格式改动也会解析出零条；当成翻到底的话，后面的历史就再也不会去取。
  */
 function readable(tool: WisburgTool, text: string, page: WisburgPage): WisburgPage {
-  if (page.items.length || EMPTY_PAGE.test(text)) return page;
-  if (!page.total && PAGE_INFO.test(text)) return page;
+  if (page.items.length || EMPTY_PAGE.test(text) || PAGE_INFO_ONLY.test(text)) return page;
   throw unreadable(tool, text);
 }
+
+/** 没有权限时上游可能照样给标题，正文只有一句提示。存成正文的话，开通之后也不会再去取。 */
+const NO_ACCESS =
+  /(?:没有|暂无|无|未开通).{0,8}权限|会员等级|(?:升级|开通|订阅|购买|登录).{0,12}(?:查看|阅读|解锁|全文)|no permission|(?:upgrade|subscribe|log ?in|sign ?in).{0,30}(?:view|read|access)/i;
+const NOTICE_LENGTH = 80;
 
 /** 没有标题也没有编号的不是文档，编号对不上的是别的文档，都不能存成这一篇的正文。 */
 function detailOf(tool: WisburgTool, text: string, id: string): WisburgDetail {
@@ -214,6 +218,7 @@ function detailOf(tool: WisburgTool, text: string, id: string): WisburgDetail {
   if (got && Number(got) !== Number(id)) throw new McpToolError(tool, `要的是 ${id}，返回的却是 ${got}`);
   // 正文可能还没上架，当成取到了就再也不会回来补；只给一个原文地址的算完整
   if (!detail.content && !detail.url) throw new McpToolError(tool, '这一篇还没有正文');
+  if (detail.content.length <= NOTICE_LENGTH && NO_ACCESS.test(detail.content)) throw new McpToolError(tool, detail.content);
   return detail;
 }
 
@@ -247,6 +252,7 @@ const TOTAL_RE = /Found\s+(\d+)/i;
 const HEAD_RE = /^\[(\d+)\]\s+(.*)$/;
 const KEY_RE = /^\s*(date|image|url|id):\s*(.*)$/i;
 const PAGE_INFO = /---\s*Page Info\s*---/i;
+const PAGE_INFO_ONLY = /^\s*---\s*Page Info\s*---/i;
 /** 没有值的时候不一定省略这一行，也可能写成 null 或 none。 */
 const NO_VALUE = /^(?:null|none|nil|undefined|n\/a|-+|end)$/i;
 
@@ -282,13 +288,14 @@ export function parseList(text: string): WisburgPage {
   const total = Number(TOTAL_RE.exec(lines[0] ?? '')?.[1] ?? NaN);
 
   // 摘要里的脚注也会写成 “[1] 某某报告”，不能当成新条目，否则会凭空多出一篇编号为 1 的研报。
-  // 真条目通常后面紧跟 date 行；个别没写日期的，靠总数对得上，或者编号和别的条目一样长来认。
+  // 真条目后面紧跟 date 行，有日期的正好凑够总数，别的就都是脚注；个别没写日期的，靠总数对得上，或者编号和别的条目一样长来认。
   const heads = lines.flatMap((line, i) => {
     const id = HEAD_RE.exec(line)?.[1];
     return id ? [{ i, id, dated: /^\s*date:/i.test(lines[i + 1] ?? '') }] : [];
   });
-  const idLength = Math.min(...heads.filter((h) => h.dated).map((h) => h.id.length));
-  const starts = heads
+  const dated = heads.filter((h) => h.dated);
+  const idLength = Math.min(...dated.map((h) => h.id.length));
+  const starts = (dated.length === total ? dated : heads)
     .filter((h) => h.dated || heads.length === total || idLength === Infinity || h.id.length >= idLength)
     .map((h) => h.i);
 
