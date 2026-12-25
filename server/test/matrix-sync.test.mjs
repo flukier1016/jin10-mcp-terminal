@@ -739,6 +739,20 @@ test('列表阶段被限流，就不再拿详情去试', async (t) => {
   void details; void messages;
 });
 
+test('几路同时被限流只算一次：停五分钟就再试，不会一下子停到一小时', async (t) => {
+  let calls = 0;
+  const { details, ledger } = withDocuments(t, 40, async (id) => {
+    await new Promise((resolve) => setImmediate(resolve));
+    if (++calls > 8) throw new McpRateLimitError('get-report-detail', '调用次数已达上限');
+    return detail(id);
+  });
+  t.mock.timers.tick(12 * 3_600_000); // 刚过零点时本来就只停两分钟，要到白天才看得出来
+  const start = Date.now();
+  await details({ concurrency: 4 });
+  const waits = [...ledger.blocked.values()].map((until) => Math.round((until - start) / 60_000));
+  assert.ok(waits.length > 1 && waits.every((minutes) => minutes <= 6), `封停了 ${waits} 分钟`);
+});
+
 test('写错来源名会直接报错，而不是什么都不做还显示完成', async (t) => {
   const { run } = setup(t, archive(1));
   await assert.rejects(run({ sources: ['report:company', 'raport:ib'] }), /未知的同步来源 raport:ib/);

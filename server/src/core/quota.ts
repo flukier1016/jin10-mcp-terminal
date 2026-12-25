@@ -148,7 +148,8 @@ export class QuotaLedger {
    * 先隔五分钟探一次，之后越隔越久，最长一小时：代价最多二十几次被拒的调用，换来额度恢复后自动续上。
    */
   markExhausted(tool: string): void {
-    this.roll();
+    // 几路同时在调会一起被拒，封停期里到的都是封停之前发出去的，只算一次
+    if (this.isBlocked(tool)) return;
     const refusals = (this.refusals.get(tool) ?? 0) + 1;
     this.refusals.set(tool, refusals);
     const sinceMidnight = DAY_MS - msUntilBeijingMidnight();

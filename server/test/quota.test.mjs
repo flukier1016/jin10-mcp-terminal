@@ -166,8 +166,8 @@ test('上游说用完了：先停五分钟再探，之后越隔越久，最长�
   ledger.markAvailable('get_quote');
   assert.deepEqual(shown(), [400, 1100, 950]);
 
-  ledger.markExhausted('get_quote');
-  restsFor(5); // 中间通过，就从头算起
+  for (let i = 0; i < 4; i++) ledger.markExhausted('get_quote'); // 四路同时在调，一起被拒
+  restsFor(5); // 只算一次；中间通过过，从头算起
 });
 
 test('间隔随用量平滑变长：不会用到某一次就从几分钟一下子变成几小时', (t) => {
