@@ -17,14 +17,26 @@ export function uniqueBy<T>(items: T[], keyOf: (item: T) => string): T[] {
 /**
  * 把推来的一批接到手上的列表前面。
  *
+ * 上游更正过文字的会再推来一遍，键不变：在原来的位置换成新的，不挪位置，也不算新的一条。
+ * 什么都没变时原样返回手上的列表，页面不用重画。
+ *
  * mayMiss 表示这一批和手上的可能接不上：服务端说上游断过，或者是刚连上时的回填。真的一条都不重叠，
  * 就是中间漏了一段，整个换掉；拼在一起看上去会像什么都没漏。只要有重叠就照常合并。
  */
-export function joinFeed<T>(held: T[], batch: T[], keyOf: (item: T) => string, mayMiss: boolean) {
+export function joinFeed<T extends { time: string }>(held: T[], batch: T[], keyOf: (item: T) => string, mayMiss: boolean) {
   const seen = new Set(held.map(keyOf));
-  const fresh = batch.filter((item) => !seen.has(keyOf(item)));
+  // 没见过、又比手上最旧的还旧，是更早那几页里的被更正了：不能当成新的放到最前面，往下翻自然会取到
+  const oldest = parseTime(held.at(-1)?.time);
+  const fresh = batch.filter((item) => !seen.has(keyOf(item)) && !(parseTime(item.time) < oldest));
   const broken = mayMiss && held.length > 0 && fresh.length > 0 && fresh.length === batch.length;
-  return { items: broken ? fresh : [...fresh, ...held], fresh, broken };
+
+  const pushed = new Map(batch.map((item) => [keyOf(item), item]));
+  const kept = held.map((item) => {
+    const next = pushed.get(keyOf(item));
+    return next && JSON.stringify(next) !== JSON.stringify(item) ? next : item;
+  });
+  const changed = fresh.length > 0 || kept.some((item, i) => item !== held[i]);
+  return { items: broken ? fresh : changed ? [...fresh, ...kept] : held, fresh, broken };
 }
 
 /** 拿最后一条的时间（毫秒）当翻页游标。时间认不出来就往前找，都认不出来就不带，不能把 NaN 发出去。 */

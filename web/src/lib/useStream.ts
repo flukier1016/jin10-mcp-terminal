@@ -88,7 +88,10 @@ export function useStream(codes: string[], focus: string | null): StreamState {
 
     // 收到事件的当下就把新状态算好。放进 setState 的回调里会拖到渲染时才执行，一帧坏数据就能让整页崩掉
     const update = (change: (s: StreamState) => Partial<StreamState>) => {
-      latest.current = { ...latest.current, ...change(latest.current) };
+      const changes = change(latest.current);
+      // 没带来新东西的一帧，不惊动页面
+      if (!Object.keys(changes).length) return;
+      latest.current = { ...latest.current, ...changes };
       setState(latest.current);
     };
 
@@ -162,7 +165,7 @@ export function useStream(codes: string[], focus: string | null): StreamState {
       on<{ items: FlashItem[]; gap?: boolean }>('flash', (d, s) => {
         const { items, fresh, broken } = joinFeed(s.flashes, d.items ?? [], flashKey, backfill.flash || !!d.gap);
         backfill.flash = false;
-        if (!fresh.length) return {};
+        if (items === s.flashes) return {};
         const flashes = items.slice(0, 400);
         if (broken) return { flashes, freshFlash: new Set(), gaps: { ...s.gaps, flash: s.gaps.flash + 1 } };
         // 首屏回填的一整批不该全部高亮，只有增量推送才标记为“新”
@@ -171,9 +174,9 @@ export function useStream(codes: string[], focus: string | null): StreamState {
       });
 
       on<{ items: NewsItem[]; gap?: boolean }>('news', (d, s) => {
-        const { items, fresh, broken } = joinFeed(s.news, d.items ?? [], (n) => n.id, backfill.news || !!d.gap);
+        const { items, broken } = joinFeed(s.news, d.items ?? [], (n) => n.id, backfill.news || !!d.gap);
         backfill.news = false;
-        if (!fresh.length) return {};
+        if (items === s.news) return {};
         return { news: items.slice(0, 200), gaps: broken ? { ...s.gaps, news: s.gaps.news + 1 } : s.gaps };
       });
 

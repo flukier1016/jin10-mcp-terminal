@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { flashKey, joinFeed, nextCursor, splitMatches, timeCursor, uniqueBy } from '../src/lib/feed';
-import { flash } from './support';
+import { flash, minutesAgo } from './support';
 
 const at = (time: string) => ({ time });
 const T1130 = String(Date.UTC(2026, 6, 23, 3, 30));
@@ -25,19 +25,32 @@ describe('快讯的身份', () => {
 });
 
 describe('接上新推来的一批', () => {
-  const join = (held: string, batch: string, mayMiss: boolean) => {
-    const { items, broken } = joinFeed([...held], [...batch], (x) => x, mayMiss);
-    return [items.join(''), broken];
-  };
+  /** 一个字母是一条，字母越靠后越新；小写是同一条被上游更正之后的样子。 */
+  const list = (letters: string) =>
+    [...letters].map((id) => ({ id, time: minutesAgo(90 - id.toUpperCase().charCodeAt(0)) }));
+  const spell = (items: Array<{ id: string }>) => items.map((item) => item.id).join('');
+  const join = (held: ReturnType<typeof list>, batch: string, mayMiss = false) =>
+    joinFeed(held, list(batch), (item) => item.id.toUpperCase(), mayMiss);
 
   it.each([
-    ['平常的增量接在前面', 'BA', 'C', false, 'CBA', false],
-    ['可能断档，但有重叠，照常合并', 'BA', 'DCB', true, 'DCBA', false],
-    ['可能断档，一条都不重叠，整个换掉', 'BA', 'ZY', true, 'ZY', true],
-    ['手上本来就空，谈不上断档', '', 'BA', true, 'BA', false],
-    ['推来空的一批，手上的不能丢', 'BA', '', true, 'BA', false],
-  ])('%s', (_name, held, batch, mayMiss, items, broken) => {
-    expect(join(held, batch, mayMiss)).toEqual([items, broken]);
+    ['平常的增量接在前面', 'BA', 'C', false, 'CBA', 'C', false],
+    ['可能断档，但有重叠，照常合并', 'BA', 'DCB', true, 'DCBA', 'DC', false],
+    ['可能断档，一条都不重叠，整个换掉', 'BA', 'ZY', true, 'ZY', 'ZY', true],
+    ['手上本来就空，谈不上断档', '', 'BA', true, 'BA', 'BA', false],
+    ['推来空的一批，手上的不能丢', 'BA', '', true, 'BA', '', false],
+    ['更正过的在原位换掉，不挪到前面，也不算新的', 'CBA', 'b', false, 'CbA', '', false],
+    ['更正和新的一起来，各归各位', 'CBA', 'Db', false, 'DCbA', 'D', false],
+    ['可能断档，但有一条是手上的更正，就不算断', 'BA', 'DCb', true, 'DCbA', 'DC', false],
+    ['更正的是手上没有的旧内容，不能当成新的放到最前面', 'DC', 'a', false, 'DC', '', false],
+  ])('%s', (_name, held, batch, mayMiss, items, fresh, broken) => {
+    const joined = join(list(held), batch, mayMiss);
+    expect([spell(joined.items), spell(joined.fresh), joined.broken]).toEqual([items, fresh, broken]);
+  });
+
+  it('没变的还是原来那个对象；一条都没变，连列表都原样返回', () => {
+    const held = list('CBA');
+    expect(join(held, 'CB', true).items).toBe(held);
+    expect(join(held, 'b').items.map((item, i) => item === held[i])).toEqual([true, false, true]);
   });
 });
 

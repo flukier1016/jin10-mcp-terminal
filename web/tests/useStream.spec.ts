@@ -81,6 +81,32 @@ describe('订阅数据', () => {
     expect(result.current.gaps).toEqual({ flash: 0, news: 0 });
   });
 
+  it('上游更正过的，原地换成新的文字：不挪位置，不标成新的，也不算断档', () => {
+    const { result } = start();
+    current().emit('flash', { items: [flash('突发', { id: '2' }), flash('初请 21 万人', { id: '1' })] });
+    current().emit('news', { items: [news('2', '午盘'), news('1', '早盘')] });
+
+    current().emit('flash', { items: [flash('初请 22 万人', { id: '1' })], gap: true });
+    current().emit('news', { items: [news('1', '早盘（更正）')], gap: true });
+    expect(result.current.flashes.map((f) => f.content)).toEqual(['突发', '初请 22 万人']);
+    expect(result.current.news.map((n) => n.title)).toEqual(['午盘', '早盘（更正）']);
+    expect(result.current.freshFlash.size).toBe(0);
+    expect(result.current.gaps).toEqual({ flash: 0, news: 0 });
+  });
+
+  it('推来的和手上的一模一样，页面就不用重画', () => {
+    let renders = 0;
+    renderHook(() => {
+      renders++;
+      useStream(['XAUUSD'], null);
+    });
+    const items = [flash('甲'), flash('乙')];
+    current().emit('flash', { items });
+    const before = renders;
+    current().emit('flash', { items });
+    expect(renders).toBe(before);
+  });
+
   it('报价带出相对上一笔的方向，每次推送都有新的序号', () => {
     const { result } = start();
     const seen: Array<[string, number]> = [];

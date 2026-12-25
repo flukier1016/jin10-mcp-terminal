@@ -358,6 +358,22 @@ describe('实时连接', () => {
     expect(shown()).toEqual(['断档后的文章', '断档后的快讯']);
   });
 
+  it('上游更正了一条快讯和一篇资讯：原地换成新的文字，不当成新消息，翻出来的旧页也还在', async () => {
+    const older: Record<string, unknown> = { '/flash': [flash('更早的快讯')], '/news': [news('0', '更早的文章')] };
+    await open({ paged: (path) => ({ items: older[path], next_cursor: 'c2', has_more: true }) });
+    await click(screen.getByRole('button', { name: '深度资讯' }));
+    stream().emit('flash', { items: [flash('突发'), flash('初请 21 万人', { id: '1' })] });
+    stream().emit('news', { items: [news('2', '午盘'), news('1', '早盘')] });
+    await click(screen.getByRole('button', { name: '加载更早快讯' }));
+    await click(screen.getByRole('button', { name: '加载更多' }));
+
+    stream().emit('flash', { items: [flash('初请 22 万人', { id: '1' })] });
+    stream().emit('news', { items: [news('1', '早盘（更正）')] });
+    const shown = [...document.querySelectorAll('.flash-text, .news-title')].map((el) => el.textContent);
+    expect(shown).toEqual(['午盘', '早盘（更正）', '更早的文章', '突发', '初请 22 万人', '更早的快讯']);
+    expect(document.querySelector('.flash-item.fresh')).toBeNull();
+  });
+
   it('页面自己断线时只说连接的事', async () => {
     await open();
     expect(screen.getByText('正在建立数据连接')).toBeTruthy();
