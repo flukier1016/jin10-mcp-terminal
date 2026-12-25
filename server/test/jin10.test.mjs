@@ -81,12 +81,16 @@ test('有内容却一条都认不出来，是上游换了格式：当成取不�
   const fields = { items: [{ text: '快讯', headline: '标题' }] };
   for (const odd of [renamed, fields, [{ text: '快讯' }]]) {
     const { jin10 } = service(odd);
-    for (const read of [() => jin10.listFlash(), () => jin10.searchFlash('x'), () => jin10.listNews(), () => jin10.searchNews('x'), () => jin10.listCalendar(), () => jin10.quoteCodes()]) {
+    const reads = [() => jin10.listFlash(), () => jin10.searchFlash('x'), () => jin10.listNews(), () => jin10.searchNews('x'), () => jin10.listCalendar(), () => jin10.quoteCodes()];
+    for (const read of reads) {
       await assert.rejects(read(), (err) => err instanceof McpToolError && /认不出来/.test(err.detail), `${read} ${JSON.stringify(odd)}`);
     }
   }
-  await assert.rejects(service({ name: '黄金', klines: [{ t: 1_780_000_000, c: '1' }] }).jin10.getKline('XAUUSD'), McpToolError);
-  for (const empty of [{ items: null }, { items: [] }, [], { items: [], next_cursor: null, tags: [] }, '暂无数据']) {
+  for (const odd of [{ klines: [{ t: 1_780_000_000, c: '1' }] }, { bars: [{ time: 1_780_000_000 }] }]) {
+    await assert.rejects(service({ name: '黄金', ...odd }).jin10.getKline('XAUUSD'), McpToolError, JSON.stringify(odd));
+  }
+  const blank = { content: '', title: ' ', time: '2026-12-25 10:00:00' };
+  for (const empty of [{ items: null }, { items: [] }, [], { items: [], tags: ['黄金'] }, { items: null, tags: ['黄金'] }, '暂无数据', { items: [blank] }, [blank]]) {
     assert.deepEqual((await service(empty).jin10.listFlash()).items, [], JSON.stringify(empty));
   }
 });

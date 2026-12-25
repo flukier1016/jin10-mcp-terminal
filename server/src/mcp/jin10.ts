@@ -92,10 +92,9 @@ export class Jin10Service {
   /** 资源读取不计入工具限流。 */
   async quoteCodes(): Promise<QuoteCode[]> {
     const raw = await this.mcp.readResource<unknown>('quote://codes');
-    const codes = listOf(raw)
+    return rowsOf('quote://codes', raw, 'items', ['code'])
       .map((c) => ({ code: str(c.code).toUpperCase(), name: str(c.name) || str(c.code) }))
       .filter((c) => c.code);
-    return recognized('quote://codes', raw, codes);
   }
 
   async getQuote(code: string, options?: FetchOptions): Promise<Quote> {
@@ -130,7 +129,7 @@ export class Jin10Service {
 
     // 图表库遇到重复时间或非数字价格会直接抛错，所以同一分钟只留一根；上游从新到旧排，先遇到的更新
     const byTime = new Map<number, KlineBar>();
-    for (const b of listOf(raw.klines)) {
+    for (const b of rowsOf('get_kline', raw, 'klines', ['time'])) {
       const time = Number(b.time);
       if (!Number.isInteger(time) || time <= 0 || byTime.has(time)) continue;
       if (![b.open, b.high, b.low, b.close].every(isPrice)) continue;
@@ -143,25 +142,24 @@ export class Jin10Service {
         volume: Number(price(b.volume)) || 0,
       });
     }
-    const klines = recognized('get_kline', raw, [...byTime.values()]).sort((a, b) => a.time - b.time);
-    return { code, name: str(raw.name) || code, klines };
+    return { code, name: str(raw.name) || code, klines: [...byTime.values()].sort((a, b) => a.time - b.time) };
   }
 
   async listFlash(cursor?: string, options?: FetchOptions): Promise<Paged<FlashItem>> {
-    return pageOf('list_flash', await this.call('list_flash', cursor ? { cursor } : {}, options), toFlash);
+    return pageOf('list_flash', await this.call('list_flash', cursor ? { cursor } : {}, options), FLASH_FIELDS, toFlash);
   }
 
   /** search_flash 最多 150 条且不支持翻页，服务端不返回分页字段时补齐。 */
   async searchFlash(keyword: string): Promise<Paged<FlashItem>> {
-    return pageOf('search_flash', await this.call('search_flash', { keyword }), toFlash);
+    return pageOf('search_flash', await this.call('search_flash', { keyword }), FLASH_FIELDS, toFlash);
   }
 
   async listNews(cursor?: string, options?: FetchOptions): Promise<Paged<NewsItem>> {
-    return pageOf('list_news', await this.call('list_news', cursor ? { cursor } : {}, options), toNews);
+    return pageOf('list_news', await this.call('list_news', cursor ? { cursor } : {}, options), NEWS_FIELDS, toNews);
   }
 
   async searchNews(keyword: string, cursor?: string): Promise<Paged<NewsItem>> {
-    return pageOf('search_news', await this.call('search_news', cursor ? { keyword, cursor } : { keyword }), toNews);
+    return pageOf('search_news', await this.call('search_news', cursor ? { keyword, cursor } : { keyword }), NEWS_FIELDS, toNews);
   }
 
   async getNews(id: string): Promise<NewsDetail> {
@@ -175,7 +173,7 @@ export class Jin10Service {
 
   async listCalendar(options?: FetchOptions): Promise<CalendarEvent[]> {
     const raw = await this.call('list_calendar', {}, options);
-    const events = listOf(Array.isArray(raw) ? raw : record(raw)?.items)
+    return rowsOf('list_calendar', raw, 'items', ['title'])
       .filter((e) => str(e.title))
       .map((e) => ({
         pub_time: str(e.pub_time),
@@ -187,7 +185,6 @@ export class Jin10Service {
         revised: figure(e.revised),
         affect_txt: str(e.affect_txt),
       }));
-    return recognized('list_calendar', raw, events);
   }
 }
 
@@ -205,6 +202,9 @@ const price = (v: unknown): string => str(v).replace(/,(?=\d{3}(?!\d))/g, '');
 /** 恰好为 0 是上游没有数据时的占位；负数是真的出现过的（2020 年的原油）。 */
 const isPrice = (v: unknown): boolean => Number.isFinite(Number(price(v))) && Number(price(v)) !== 0;
 
+const FLASH_FIELDS = ['content', 'title'];
+const NEWS_FIELDS = ['title'];
+
 function toFlash(raw: Raw): FlashItem | null {
   const content = str(raw.content) || str(raw.title);
   if (!content) return null;
@@ -221,24 +221,26 @@ function toNews(raw: Raw): NewsItem | null {
 }
 
 /**
- * 明明有内容，却一条都认不出来，多半是上游换了格式。当成取不到：日志里有，页面也会说是哪一类；
- * 悄悄当成“没有内容”的话，额度照花，谁都看不出哪里不对。
+ * 取出列表：有的工具直接返回数组，有的装在 field 里。
+ *
+ * 有内容却不在约定的位置，或者一条都没有该有的字段（fields 里的任意一个），是上游换了格式，当成取不到：日志里有，
+ * 页面也会说是哪一类。悄悄当成“没有内容”的话，额度照花，谁都看不出哪里不对。字段都在、只是空着的不算。
  */
-function recognized<T>(source: string, raw: unknown, read: T[]): T[] {
-  const lists = Array.isArray(raw) ? [raw] : Object.values(record(raw) ?? {});
-  if (!read.length && lists.some((list) => Array.isArray(list) && list.length > 0)) {
-    throw new McpToolError(source, '数据源返回的内容认不出来，可能换了格式');
-  }
-  return read;
+function rowsOf(source: string, raw: unknown, field: string, fields: string[]): Raw[] {
+  const body = Array.isArray(raw) ? { [field]: raw } : (record(raw) ?? {});
+  const rows = listOf(body[field]);
+  const moved = !(field in body) && Object.values(body).some((v) => Array.isArray(v) && v.length > 0);
+  const renamed = rows.length > 0 && !rows.some((row) => fields.some((name) => name in row));
+  if (moved || renamed) throw new McpToolError(source, '数据源返回的内容认不出来，可能换了格式');
+  return rows;
 }
 
-/** 有的工具直接返回数组，有的带分页信封；没有游标就不能再翻，不管上游怎么写 has_more。 */
-function pageOf<T>(source: string, raw: unknown, convert: (item: Raw) => T | null): Paged<T> {
-  const page = Array.isArray(raw) ? { items: raw } : (record(raw) ?? {});
-  const { items, next_cursor: cursor, has_more: more } = page as { items?: unknown; next_cursor?: unknown; has_more?: unknown };
+/** 分页信封。没有游标就不能再翻，不管上游怎么写 has_more。 */
+function pageOf<T>(source: string, raw: unknown, fields: string[], convert: (item: Raw) => T | null): Paged<T> {
+  const { next_cursor: cursor, has_more: more } = record(raw) ?? {};
   const next = typeof cursor === 'number' || (typeof cursor === 'string' && cursor) ? cursor : null;
   return {
-    items: recognized(source, raw, listOf(items).map(convert).filter((x) => x !== null)),
+    items: rowsOf(source, raw, 'items', fields).map(convert).filter((x) => x !== null),
     next_cursor: next,
     has_more: next !== null && more !== false,
   };
