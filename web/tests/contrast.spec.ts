@@ -14,6 +14,11 @@ const TEXT: [ink: string, ...layers: string[]][] = [
   ['var(--up)', PANEL],
   ['var(--down)', PANEL],
   ['var(--violet)', PANEL, 'var(--violet-dim)'],
+  // “N 个超时未计入”
+  ['var(--gold-ink)', PANEL],
+  // 自选里太久没更新的那一行，选中时底下还有一层金色
+  ['.wl-age color', PANEL],
+  ['.wl-age color', PANEL, 'var(--gold-dim)'],
   ['.chip color', '.chip background'],
   ['.chip.on color', '.chip.on background'],
   ['.rail-btn.on color', '.rail-btn.on background'],

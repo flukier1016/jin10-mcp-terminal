@@ -400,6 +400,17 @@ describe('实时连接', () => {
     expect(document.querySelector('.ov-cov')!.textContent).toContain('覆盖品种21');
   });
 
+  it('自选里哪一行算旧，跟着推送来的刷新节奏走', async () => {
+    watch('XAUUSD', 'EURUSD');
+    await open();
+    const late = () => [...document.querySelectorAll('.wl-row:has(.wl-age) .wl-name')].map((el) => el.textContent);
+    stream().emit('hello', { quota: quota(), codes: [], coverage: coverage() });
+    for (const code of ['XAUUSD', 'EURUSD']) stream().emit('quote', { quote: quote(code, '1'), at: NOW - 40 * 60_000 });
+    expect(late()).toEqual(['XAUUSD']);
+    stream().emit('quota', { quota: quota(), coverage: coverage({ coreCycleMs: 1_800_000, cycleMs: 5_400_000 }) });
+    expect(late()).toEqual([]);
+  });
+
   it('品种清单第一次没取到，过几秒自动再取', async () => {
     let attempt = 0;
     await open({ universe: () => (attempt++ === 0 ? apiError(502, '服务刚启动') : universe()) });

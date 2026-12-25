@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { Watchlist } from '../src/components/Watchlist';
 import type { QuoteTick } from '../src/lib/useStream';
-import { NOW, quote, tick } from './support';
+import { NOW, coverage, quote, tick, universe } from './support';
 
 const gold = (close: string, extra: Partial<QuoteTick> = {}) =>
   new Map([['XAUUSD', tick(quote('XAUUSD', close, { name: '现货黄金', ups_percent: '0.52' }), extra)]]);
@@ -80,6 +80,44 @@ describe('自选列表', () => {
     await user.keyboard('{Enter}');
     expect(remaining()).toEqual(['XAUUSD']);
     expect(focused()).toBe('从自选移除 XAUUSD');
+  });
+
+  it('右上角写自选里最旧的那一笔，自选以外的品种刚更新过不算数', () => {
+    const at = (minutes: number) => ({ at: NOW - minutes * 60_000 });
+    const quotes = new Map([
+      ['XAUUSD', tick(quote('XAUUSD', '4026.47'), at(2))],
+      ['EURUSD', tick(quote('EURUSD', '1.1399'), at(9))],
+      ['DJI', tick(quote('DJI', '45112'), at(0))],
+    ]);
+    const corner = () => document.querySelector('.panel-sub')!.textContent;
+    const view = render(<Watchlist {...base} codes={['XAUUSD', 'EURUSD', 'USOIL']} quotes={quotes} />);
+    expect(corner()).toBe('最旧 9分钟前');
+    view.rerender(<Watchlist {...base} codes={['XAUUSD']} quotes={quotes} />);
+    expect(corner()).toBe('最旧 2分钟前');
+    view.rerender(<Watchlist {...base} codes={['USOIL']} quotes={quotes} />);
+    expect(corner()).toBe('等待数据');
+    view.rerender(<Watchlist {...base} codes={[]} quotes={quotes} />);
+    expect(corner()).toBe('');
+  });
+
+  it('太久没更新的那一行带着自己的时间，读屏也听得到；没超时的不写', () => {
+    const old = { at: NOW - 40 * 60_000 };
+    const quotes = new Map([
+      ['XAUUSD', tick(quote('XAUUSD', '4026.47', { name: '现货黄金', ups_percent: '0.52' }), old)],
+      // 长尾半小时才轮到一次，四十分钟不算晚
+      ['EURUSD', tick(quote('EURUSD', '1.1399', { name: '欧元/美元', ups_percent: '0.1' }), old)],
+    ]);
+    const shown = { ...base, codes: ['XAUUSD', 'EURUSD'], quotes, meta: universe() };
+    const view = render(<Watchlist {...shown} coverage={coverage()} />);
+    const rows = () => [...document.querySelectorAll('.wl-main')].map((el) => el.getAttribute('aria-label'));
+    expect(rows()).toEqual(['现货黄金 4,026.47 +0.52%，40分钟前更新，数据较旧', '欧元/美元 1.1399 +0.10%']);
+    expect([...document.querySelectorAll('.wl-age')].map((el) => el.textContent)).toEqual(['40分钟前']);
+
+    view.rerender(<Watchlist {...shown} coverage={coverage()} now={NOW + 10 * 60_000} />);
+    expect(document.querySelectorAll('.wl-age')).toHaveLength(2);
+    // 有人在看图表，整体慢了一倍
+    view.rerender(<Watchlist {...shown} coverage={coverage({ coreCycleMs: 1_800_000, cycleMs: 5_400_000 })} />);
+    expect(document.querySelectorAll('.wl-age')).toHaveLength(0);
   });
 
   it('涨跌还没有的品种，读屏听到的是“涨跌未知”，不是一个横杠', () => {

@@ -216,6 +216,8 @@ export default function App() {
                   codes={codes}
                   names={names}
                   quotes={stream.quotes}
+                  meta={meta}
+                  coverage={stream.coverage ?? meta?.coverage}
                   active={active}
                   now={now}
                   onPick={pick}

@@ -792,6 +792,15 @@ a.chip {
   color: var(--fg-dim);
 }
 
+/* 只有太久没更新的那几行才有；放不下就整个换到下一行 */
+.wl-age {
+  display: inline-block;
+  margin-left: 6px;
+  color: var(--gold-ink);
+  font-style: normal;
+  letter-spacing: 0;
+}
+
 .wl-price {
   font-family: var(--mono);
   font-size: 13.5px;
