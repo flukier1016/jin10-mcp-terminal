@@ -26,15 +26,20 @@ export function msUntilBeijingMidnight(now = Date.now()): number {
 export class QuotaLedger {
   private day = beijingDayKey();
   private counts = new Map<string, number>();
-  /** counts 里由访客临时触发的那部分（翻历史 K 线、加载更多等），单独设上限。 */
-  private demand = new Map<string, number>();
+  /**
+   * 启动时找不到账本的话，按一天已经过去的比例当作用掉了，只用来定节奏。
+   *
+   * 账本放在临时目录、白天重新部署时就会丢。真当成一次没用过，会照着“全天额度留给剩下几小时”加速跑，
+   * 傍晚撞上上游的硬上限，行情一直停到零点。
+   */
+  private presumedShare = 0;
   /** 被上游明确拒绝（今日额度耗尽）的工具 → 停到什么时候再探一次。 */
   private blocked = new Map<string, number>();
   private persistenceError: string | null = null;
 
   /**
-   * @param demandRatio 访客临时触发的调用最多占每日可用额度的比例。常驻轮询和访客共用同一份
-   *   额度，不设上限的话一个人不停翻历史 K 线就能让所有人的行情停到第二天。
+   * @param demandRatio 访客临时触发的调用（翻历史 K 线、加载更多等）最多能动用剩余额度的多少。
+   *   常驻轮询和访客共用同一份额度，不设上限的话一个人不停翻历史 K 线就能让所有人的行情停到第二天。
    */
   constructor(
     private readonly limit: number,
@@ -43,7 +48,7 @@ export class QuotaLedger {
     private readonly stateFile?: string,
     private readonly demandRatio = 1,
   ) {
-    this.restore();
+    if (!this.restore()) this.presumedShare = 1 - msUntilBeijingMidnight() / DAY_MS;
   }
 
   /** 扣掉安全垫后，每天真正打算用的次数。 */
@@ -56,7 +61,7 @@ export class QuotaLedger {
     if (today !== this.day) {
       this.day = today;
       this.counts.clear();
-      this.demand.clear();
+      this.presumedShare = 0;
       this.blocked.clear();
       this.persist();
     }
@@ -76,15 +81,31 @@ export class QuotaLedger {
     return Math.max(0, this.remaining(tool) - (this.limit - this.budget));
   }
 
+  /**
+   * 现在还能不能调用。
+   *
+   * 访客临时触发的调用要多过一关：剩下的必须还够常驻轮询按正常节奏的 (1 - demandRatio) 跑到零点。
+   * 看的是“还剩多少”而不是“访客用了多少”，所以傍晚再集中查询也只会让刷新变慢，不会让它停下来。
+   */
   canSpend(tool: string, onDemand = false): boolean {
-    if (this.spendable(tool) <= 0) return false;
-    return !onDemand || (this.demand.get(tool) ?? 0) < Math.floor(this.budget * this.demandRatio);
+    const left = this.spendable(tool);
+    if (!onDemand) return left > 0;
+    const keep = Math.round((this.budget * (1 - this.demandRatio) * msUntilBeijingMidnight()) / DAY_MS);
+    return left - this.budget * this.presumedShare > keep;
   }
 
-  record(tool: string, onDemand = false): void {
+  record(tool: string): void {
     this.roll();
     this.counts.set(tool, (this.counts.get(tool) ?? 0) + 1);
-    if (onDemand) this.demand.set(tool, (this.demand.get(tool) ?? 0) + 1);
+    this.persist();
+  }
+
+  /** 记过账但最后根本没发出去的调用，退回一次。 */
+  refund(tool: string): void {
+    this.roll();
+    const used = this.counts.get(tool) ?? 0;
+    if (!used) return;
+    this.counts.set(tool, used - 1);
     this.persist();
   }
 
@@ -116,13 +137,17 @@ export class QuotaLedger {
    * 额度零点清零、过期作废，所以要铺满的时长取“sustainHours 小时”和“离零点还有多久”里较短的：
    * 默认 24 小时下全天稳定在同一个间隔（64 秒），既不会提前断供，也不会剩一大截白白作废。
    * 小于 24 时起步更快，随后随余额放慢；大于 24 表示只肯用掉一部分（48 = 每天最多用一半）。
+   *
+   * 余额只剩按 slowest 的间隔勉强能撑到零点那么多时，不管哪个档位都改成均匀铺到零点，
+   * 宁可慢到一小时一次也不提前断供。
    */
-  suggestIntervalMs(tool: string, min: number, max: number): number {
-    const planned = this.budget * Math.min(1, 24 / this.sustainHours) - this.used(tool);
-    const left = Math.min(this.spendable(tool), planned);
-    if (left <= 0) return max;
-    const horizon = Math.min(this.sustainHours * HOUR_MS, msUntilBeijingMidnight());
-    return Math.min(max, Math.max(min, Math.round(horizon / left)));
+  suggestIntervalMs(tool: string, min: number, slowest: number): number {
+    const planned = this.budget * Math.min(1, 24 / this.sustainHours);
+    const left = Math.min(this.spendable(tool), planned * (1 - this.presumedShare) - this.used(tool));
+    if (left <= 0) return slowest;
+    const toMidnight = msUntilBeijingMidnight();
+    const horizon = left <= toMidnight / slowest ? toMidnight : Math.min(this.sustainHours * HOUR_MS, toMidnight);
+    return Math.min(HOUR_MS, Math.max(min, Math.round(horizon / left)));
   }
 
   snapshot(tools: Array<{ tool: string; intervalMs: number }>): QuotaSnapshot {
@@ -147,22 +172,26 @@ export class QuotaLedger {
     };
   }
 
-  private restore(): void {
-    if (!this.stateFile) return;
+  /** 返回是否知道今天用了多少：读到今天的账，或者读到以前的账（说明今天还没动过）都算。 */
+  private restore(): boolean {
+    if (!this.stateFile) return false;
     try {
       fs.mkdirSync(path.dirname(this.stateFile), { recursive: true });
-      if (!fs.existsSync(this.stateFile)) return;
+      if (!fs.existsSync(this.stateFile)) return false;
       const raw = JSON.parse(fs.readFileSync(this.stateFile, 'utf8')) as Partial<LedgerState>;
-      if (raw.version !== 1 || raw.day !== this.day) return;
+      if (raw.version !== 1 || typeof raw.day !== 'string') return false;
+      if (raw.day !== this.day) return true;
       restoreCounts(this.counts, raw.counts);
-      restoreCounts(this.demand, raw.demand);
+      if (Number.isFinite(raw.presumedShare)) this.presumedShare = Math.min(1, Math.max(0, raw.presumedShare!));
       for (const tool of raw.blocked ?? []) {
         // 旧版本只记了名字，没有恢复时间，按一小时后再探处理
         if (typeof tool === 'string' && tool) this.blocked.set(tool, raw.blockedUntil?.[tool] ?? Date.now() + HOUR_MS);
       }
       this.persistenceError = null;
+      return true;
     } catch {
       this.persistenceError = '额度状态读取失败，将在下次写入时重建';
+      return false;
     }
   }
 
@@ -173,7 +202,7 @@ export class QuotaLedger {
       version: 1,
       day: this.day,
       counts: Object.fromEntries(this.counts),
-      demand: Object.fromEntries(this.demand),
+      presumedShare: this.presumedShare,
       blocked: [...this.blocked.keys()],
       blockedUntil: Object.fromEntries(this.blocked),
     };
@@ -205,6 +234,6 @@ interface LedgerState {
   counts: Record<string, number>;
   blocked: string[];
   /** 后加的两项，旧状态文件里没有。 */
-  demand?: Record<string, number>;
+  presumedShare?: number;
   blockedUntil?: Record<string, number>;
 }

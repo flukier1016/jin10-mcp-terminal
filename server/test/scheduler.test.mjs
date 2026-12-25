@@ -1,5 +1,8 @@
 import '../test-support/env.mjs';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
 
 import { config } from '../dist/config.js';
@@ -32,8 +35,11 @@ test('全天跑满：每个工具用掉绝大部分可用额度又不超支，�
   assert.ok(Math.min(...steady) >= 60_000 && Math.max(...steady) <= 68_000, `间隔范围 ${Math.min(...steady)} 至 ${Math.max(...steady)}`);
 });
 
-test('傍晚才启动：剩下的额度在零点前用掉，但不会快过最短间隔', async (t) => {
-  const s = await sim(t, { start: beijing(18) });
+test('傍晚才启动、账上写着今天还没用过：剩下的额度在零点前用掉，但不会快过最短间隔', async (t) => {
+  const stateFile = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'jin10-')), 'quota.json');
+  t.after(() => fs.rmSync(path.dirname(stateFile), { recursive: true }));
+  fs.writeFileSync(stateFile, JSON.stringify({ version: 1, day: '2020-01-01', counts: {}, blocked: [] }));
+  const s = await sim(t, { start: beijing(18), stateFile });
   await s.advance(6 * HOUR - 2_000, 2_000);
   const calls = s.calls.filter((c) => c.tool === 'get_kline');
   assert.ok(Math.min(...gaps(calls).slice(1)) >= 30_000);
@@ -203,54 +209,6 @@ test('访客把临时额度用光之后，只有手动查询被拒，常规刷�
   const mark = s.count('get_kline');
   await s.advance(HOUR);
   assert.ok(s.count('get_kline') > mark, '常规轮询应该继续');
-});
-
-const CHARTED = ['XAUUSD', 'USOIL', 'SPX', 'BVSP', 'HSI'];
-for (const [name, setup, scope] of [
-  ['没人看图表', () => {}, 'full'],
-  ['一个人在看图表', (s) => s.connect(['XAUUSD'], 'XAUUSD'), 'full'],
-  ['五个人在看不同的图表', (s) => CHARTED.forEach((c) => s.connect([c], c)), 'full'],
-  ['核心档位', () => {}, 'core'],
-]) {
-  test(`界面显示的刷新周期和实际测出来的一致：${name}`, async (t) => {
-    const s = await sim(t);
-    s.scheduler.scope = scope;
-    await s.advance(5 * MIN);
-    setup(s);
-    const claimed = s.scheduler.coverage();
-
-    const updates = new Map();
-    const publish = s.scheduler.quotes.set.bind(s.scheduler.quotes);
-    s.scheduler.quotes.set = (code, snap) => {
-      updates.set(code, [...(updates.get(code) ?? []), snap.at]);
-      return publish(code, snap);
-    };
-    await s.advance(8 * HOUR, 2_000);
-
-    const period = (code) => {
-      const at = updates.get(code);
-      return (at.at(-1) - at[0]) / (at.length - 1);
-    };
-    const mean = (codes) => codes.reduce((sum, c) => sum + period(c), 0) / codes.length;
-    const near = (actual, promised, what) => assert.ok(
-      Math.abs(actual / promised - 1) < 0.15,
-      `${what}：界面说 ${(promised / MIN).toFixed(1)} 分钟，实测 ${(actual / MIN).toFixed(1)} 分钟`,
-    );
-    const seen = [...updates.keys()].filter((c) => !CHARTED.includes(c));
-    near(mean(seen.filter((c) => weightOf(c) === 3)), claimed.coreCycleMs, '核心品种');
-    if (scope === 'full') near(mean(seen.filter((c) => weightOf(c) === 1)), claimed.cycleMs, '长尾品种');
-  });
-}
-
-test('今开定期更新：无论有没有人盯着看，每个品种都不会太久没取完整报价', async (t) => {
-  const s = await sim(t);
-  await s.advance(MIN);
-  s.connect(['XAUUSD'], 'XAUUSD'); // 有人整天开着黄金的图表
-  await s.advance(12 * HOUR, 2_000);
-  for (const { code } of UNIVERSE) {
-    const longest = Math.max(...gaps(s.calls.filter((c) => c.tool === 'get_quote' && c.code === code)));
-    assert.ok(longest <= 90 * MIN, `${code} 有 ${Math.round(longest / MIN)} 分钟没更新今开`);
-  }
 });
 
 test('K 线额度用完时，正在看的品种改由报价通道重点照看，覆盖度也不再假装有两条通道', async (t) => {

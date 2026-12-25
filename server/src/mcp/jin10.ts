@@ -65,7 +65,7 @@ export class Jin10Service {
           : `本地额度保护：今日 ${tool} 剩余调用次数不足，北京时间零点重置`,
       );
     }
-    const count = () => this.ledger.record(tool, onDemand);
+    const count = () => this.ledger.record(tool);
     count();
     try {
       return await this.mcp.callTool<unknown>(tool, args, { onResend: count });

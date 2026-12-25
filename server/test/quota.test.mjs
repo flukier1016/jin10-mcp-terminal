@@ -13,7 +13,7 @@ const HOUR = 60 * MIN;
 const LIMITS = [30_000, 300_000];
 
 const at = (t, now) => t.mock.timers.enable({ apis: ['Date'], now });
-const spend = (ledger, tool, n, onDemand) => { for (let i = 0; i < n; i++) ledger.record(tool, onDemand); };
+const spend = (ledger, tool, n) => { for (let i = 0; i < n; i++) ledger.record(tool); };
 const tempFile = (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jin10-quota-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -113,21 +113,63 @@ test('刚过零点就被拒，多半是两边时钟差几秒：两分钟后就�
   assert.equal(ledger.canSpend('get_quote'), true);
 });
 
-test('手动查询有单独的份额，用完不影响常规轮询', (t) => {
-  at(t, beijing(9));
+test('手动查询只能动用剩余额度的一部分：越晚剩得越少，能查的也越少', (t) => {
+  at(t, beijing(0));
   const ledger = new QuotaLedger(100, 0.1, 24, undefined, 0.3);
-  spend(ledger, 'get_kline', 27, true);
-  assert.equal(ledger.canSpend('get_kline', true), false);
-  assert.equal(ledger.canSpend('get_kline'), true);
-  assert.equal(ledger.canSpend('get_quote', true), true);
-  assert.equal(ledger.used('get_kline'), 27, '手动查询也计入总用量');
+  const burst = () => {
+    let n = 0;
+    for (; ledger.canSpend('get_kline', true); n++) ledger.record('get_kline');
+    return n;
+  };
+  assert.equal(burst(), 27, '零点时是全天 90 次的三成');
+  assert.equal(ledger.canSpend('get_kline'), true, '常规轮询不受影响');
+  assert.equal(ledger.canSpend('get_quote', true), true, '各工具分开算');
+
+  t.mock.timers.tick(24 * HOUR);
+  t.mock.timers.tick(16 * HOUR);
+  spend(ledger, 'get_kline', 60); // 正常节奏走到 16 点
+  assert.equal(burst(), 9, '还剩 30 次，只能动其中三成');
 });
 
-test('重启后接着当天的计数，包括手动份额和封停时间', (t) => {
+test('没发出去的调用可以退回，但不会退成负数', () => {
+  const ledger = new QuotaLedger(100, 0.1, 24);
+  ledger.record('get_quote');
+  ledger.refund('get_quote');
+  ledger.refund('get_quote');
+  assert.equal(ledger.used('get_quote'), 0);
+});
+
+test('找不到账本：按已经过去的时间预记，只影响节奏，不改显示的已用数；重启后仍然记得', (t) => {
+  at(t, beijing(12));
+  const file = tempFile(t);
+  const first = new QuotaLedger(1500, 0.1, 24, file);
+  assert.equal(first.suggestIntervalMs('get_quote', ...LIMITS), 64_000, '不知道上午用了多少，就不能加速');
+  assert.equal(first.used('get_quote'), 0);
+  first.record('get_quote');
+  assert.ok(new QuotaLedger(1500, 0.1, 24, file).suggestIntervalMs('get_quote', ...LIMITS) >= 64_000);
+  t.mock.timers.tick(12 * HOUR);
+  assert.equal(first.suggestIntervalMs('get_quote', ...LIMITS), 64_000, '新的一天重新算');
+});
+
+for (const [name, limit, sustain] of [['SUSTAIN_HOURS=1', 1500, 1], ['SUSTAIN_HOURS=3', 1500, 3], ['每天只有 200 次', 200, 24]]) {
+  test(`余额少的时候放慢，不会提前断供：${name}`, (t) => {
+    at(t, beijing(0));
+    const ledger = new QuotaLedger(limit, 0.1, sustain);
+    for (let left = 24 * HOUR - MIN; left > 0; ) {
+      assert.ok(ledger.canSpend('get_quote'), `离零点还有 ${(left / HOUR).toFixed(1)} 小时就用光了`);
+      ledger.record('get_quote');
+      const wait = Math.min(left, ledger.suggestIntervalMs('get_quote', ...LIMITS));
+      t.mock.timers.tick(wait);
+      left -= wait;
+    }
+  });
+}
+
+test('重启后接着当天的计数和封停时间', (t) => {
   at(t, beijing(9));
   const file = tempFile(t);
   const first = new QuotaLedger(100, 0.1, 24, file, 0.3);
-  spend(first, 'get_kline', 27, true);
+  spend(first, 'get_kline', 27);
   first.markExhausted('get_quote');
   assert.deepEqual(first.persistenceStatus, { enabled: true, ok: true, error: null });
   assert.equal(fs.readdirSync(path.dirname(file)).length, 1, '不留临时文件');
@@ -135,7 +177,6 @@ test('重启后接着当天的计数，包括手动份额和封停时间', (t) =
   t.mock.timers.tick(30 * MIN);
   const second = new QuotaLedger(100, 0.1, 24, file, 0.3);
   assert.equal(second.used('get_kline'), 27);
-  assert.equal(second.canSpend('get_kline', true), false);
   assert.equal(second.canSpend('get_quote'), false);
   t.mock.timers.tick(30 * MIN);
   assert.equal(second.canSpend('get_quote'), true);
