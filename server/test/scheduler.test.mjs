@@ -273,6 +273,27 @@ test('新打开的图表立刻有数据；同一时刻多个入口只算一次�
   assert.equal(s.count('get_kline') - before, 1, '刚取过的直接复用');
 });
 
+test('一张图一直有人在看：新来的人直接用手上的，不再各花一次额度；没人看着的图照旧现取', async (t) => {
+  const s = await sim(t, { start: beijing(9) });
+  s.connect(['XAUUSD'], 'XAUUSD', '一直在看的');
+  await s.advance(5 * MIN);
+  let charged = 0;
+  const admit = () => { charged++; return () => { charged--; }; };
+  for (let i = 0; i < 30; i++) {
+    await s.advance(37_000);
+    const page = s.connect(['XAUUSD'], 'XAUUSD', `新来的${i}`, admit);
+    const { bars, at } = await s.scheduler.kline('XAUUSD', admit);
+    assert.ok(bars.length && Date.now() - at < 80_000);
+    page.close();
+  }
+  assert.equal(charged, 0);
+  s.connect(['XAGUSD'], 'XAGUSD', '看白银的', admit);
+  await s.flush();
+  await s.advance(40_000);
+  await s.scheduler.kline('HSI', admit);
+  assert.equal(charged, 2, '白银和恒指之前没人看着');
+});
+
 test('访客把临时额度用光之后，只有手动查询被拒，常规刷新照旧', async (t) => {
   const s = await sim(t, { limit: 100, demandRatio: 0.2 });
   for (let i = 0; i < 18; i++) await s.service.getKline('XAUUSD', { time: 1_700_000_000 + i * 60 }, { onDemand: true });

@@ -82,6 +82,8 @@ const KLINE_FRESH_MS = 30_000;
 /** 正在被人看的图表每分钟补一次就够（一分钟才多一根线）；留 5 秒余量给定时器抖动。 */
 const CHART_REFRESH_MS = MINUTE;
 const CHART_DUE_MS = CHART_REFRESH_MS - 5_000;
+/** 一直有人在看的图，常驻轮询每分钟都在补；新来的人用手上的就行，不必为他另取。 */
+const CHART_KEPT_MS = CHART_REFRESH_MS + 15_000;
 const MAX_KLINE_SNAPSHOTS = 60;
 /** 轮询覆盖不到的品种，手动查询的结果最多复用这么久。 */
 const UNCOVERED_FRESH_MS = MINUTE;
@@ -156,6 +158,8 @@ export class Scheduler {
   private readonly guestTurns = { quote: 0, kline: 0 };
   /** 正在被人看图表的品种，各有哪些访客在看。 */
   private charts = new Map<string, Set<string>>();
+  /** 正在被人看的图，各从什么时候起一直有人看。 */
+  private readonly watched = new Attendance();
   /** 每个访客排着队等现取的品种。 */
   private readonly queues = new Map<string, Set<string>>();
   /** 访客加进来的品种，各从什么时候起一直有人要。 */
@@ -299,6 +303,7 @@ export class Scheduler {
   private onAudienceChange(): void {
     if (this.stopped) return;
     this.charts = new Map([...this.bus.charts()].filter(([code]) => this.pollable(code)));
+    this.watched.update(this.charts.keys());
     this.guests.update(this.bus.subscribedCodes().filter((c) => !isOurs(c)));
     if (!this.idle()) this.kick('quote');
   }
@@ -617,7 +622,8 @@ export class Scheduler {
   /** 访客要看某个品种的分钟线：和轮询共用同一份快照，够新就不再取。 */
   async kline(code: string, admit?: Admit): Promise<KlineSnapshot> {
     const snap = this.klines.get(code);
-    if (snap && this.chartAge(code) < KLINE_FRESH_MS) return snap;
+    const kept = this.watched.lasted(code) > MINUTE && this.ledger.canSpend('get_kline');
+    if (snap && this.chartAge(code) < (kept ? CHART_KEPT_MS : KLINE_FRESH_MS)) return snap;
     return this.onDemand('kline', code, snap, admit, () => this.fetchKline(code, { onDemand: true }));
   }
 
