@@ -87,11 +87,11 @@ describe('总览', () => {
 
   it('点热力格选中品种，太久没更新的格子有标记', () => {
     const onPick = vi.fn();
-    const old = new Map([['DJI', tick(quote('DJI', '45112', { ups_percent: '1' }), { at: NOW - 16 * 60_000 })]]);
+    const old = new Map([['DJI', tick(quote('DJI', '45112', { ups_percent: '1' }), { at: NOW - 47 * 60_000 })]]);
     render(<Overview {...base} quotes={old} onPick={onPick} />);
     const cell = screen.getByTitle(/DJI/);
     expect(cell.className).toContain('stale');
-    expect(cell.textContent).toContain('16分钟前');
+    expect(cell.textContent).toContain('47分钟前');
     fireEvent.click(cell);
     expect(onPick).toHaveBeenCalledWith('DJI');
   });
@@ -118,6 +118,17 @@ describe('热力格', () => {
   const at = (code: string, close: string, ups_percent: string, age: number) =>
     new Map([[code, tick(quote(code, close, { name: '', ups_percent }), { at: NOW - age })]]);
   const cell = (label: string) => screen.getByRole('button', { name: new RegExp(`^${label}，`) });
+
+  it('多久算旧看它该多久刷新一次：核心十来分钟一遍，长尾半小时一遍', () => {
+    const at = NOW - 30 * 60_000;
+    const both = new Map(['XAUUSD', 'DJI'].map((code) => [code, tick(quote(code, '100', { name: '' }), { at })]));
+    const view = render(<Overview {...base} quotes={both} coverage={coverage({ coreCycleMs: 600_000, cycleMs: 1_860_000 })} />);
+    const stale = () => [...document.querySelectorAll('.heat-cell.stale .heat-name')].map((el) => el.textContent);
+    expect(stale()).toEqual(['黄金']);
+    // 有人在看图表，整体慢了一倍，核心半小时没动也不算晚
+    view.rerender(<Overview {...base} quotes={both} coverage={coverage({ coreCycleMs: 1_210_000, cycleMs: 3_630_000 })} />);
+    expect(stale()).toEqual([]);
+  });
 
   it.each([
     ['涨', '3.42', 3 * 60_000, '黄金，4,026.47，涨 3.42%，3分钟前更新'],

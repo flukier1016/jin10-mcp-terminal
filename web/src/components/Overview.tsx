@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState, type KeyboardEvent } from 'react';
 import type { QuoteTick } from '../lib/useStream';
 import { ApiError, setScope, type Coverage, type UniverseMeta } from '../lib/api';
 import { ago, fmtInterval, fmtPct, fmtPrice, sign, toNumber } from '../lib/format';
+import { staleAfter } from '../lib/freshness';
 import { stepRow } from '../lib/grid';
 
 interface Props {
@@ -59,14 +60,18 @@ function heat(pct: number | null): { bg: string; border: string; cls: string } {
   };
 }
 
-/** 超过这么久没更新，就标成旧数据。 */
-const STALE_MS = 15 * 60_000;
+interface HeatCellProps {
+  cell: Cell;
+  now: number;
+  /** 该更新却一直没更新。 */
+  stale: boolean;
+  onPick: (code: string) => void;
+}
 
 /** 一格热力：名称、涨跌幅、价格、更新时间各占一行，窄格子里也不会互相压住。 */
-function HeatCell({ cell, now, onPick }: { cell: Cell; now: number; onPick: (code: string) => void }) {
+function HeatCell({ cell, now, stale, onPick }: HeatCellProps) {
   const { label, code, pct, at } = cell;
   const h = heat(pct);
-  const stale = at > 0 && now - at > STALE_MS;
   const change = pct === null ? '涨跌未知' : pct === 0 ? '平盘' : `${pct > 0 ? '涨' : '跌'} ${Math.abs(pct).toFixed(2)}%`;
   // 读屏念的一整句。不到一分钟的不报秒数，否则每秒都在变，念不完
   const spoken = at
@@ -367,7 +372,13 @@ export function Overview({ meta, coverage, quotes, now, onPick }: Props) {
             </div>
             <div className="heat-grid">
               {g.cells.map((c) => (
-                <HeatCell key={c.code} cell={c} now={now} onPick={onPick} />
+                <HeatCell
+                  key={c.code}
+                  cell={c}
+                  now={now}
+                  stale={c.at > 0 && now - c.at > staleAfter(c.code, meta, cov)}
+                  onPick={onPick}
+                />
               ))}
             </div>
           </section>
