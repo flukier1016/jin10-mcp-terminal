@@ -1,6 +1,6 @@
 import { memo } from 'react';
 import type { QuoteTick } from '../lib/useStream';
-import { ago, fmtPct, fmtPrice, sign } from '../lib/format';
+import { ago, fmtPct, fmtPrice, sign, toNumber } from '../lib/format';
 
 interface Props {
   codes: string[];
@@ -14,6 +14,14 @@ interface Props {
 function WatchlistInner({ codes, quotes, active, now, onPick, onRemove }: Props) {
   const lastAt = Math.max(0, ...[...quotes.values()].map((q) => q.at));
 
+  /** 移除后按钮就没了，焦点交给旁边那一行的同一个按钮，键盘才能接着往下删。 */
+  const remove = (code: string, button: HTMLElement) => {
+    const row = button.closest('.wl-row');
+    const beside = row?.nextElementSibling ?? row?.previousElementSibling;
+    onRemove(code);
+    beside?.querySelector<HTMLElement>('.wl-del')?.focus();
+  };
+
   return (
     <section className="panel watchlist-panel" style={{ flex: '0 1 auto' }}>
       <div className="panel-head">
@@ -21,42 +29,41 @@ function WatchlistInner({ codes, quotes, active, now, onPick, onRemove }: Props)
         <span className="panel-sub">{lastAt ? ago(lastAt, now) : '等待数据'}</span>
       </div>
       <div className="panel-body">
-        {codes.length === 0 && <div className="empty">暂无自选，点右上角「添加品种」</div>}
+        {codes.length === 0 && <div className="empty">暂无自选，点右上角“添加品种”</div>}
         {codes.map((code) => {
           const tick = quotes.get(code);
-          const s = sign(tick?.quote.ups_percent);
+          const q = tick?.quote;
+          const name = q?.name ?? code;
+          const s = sign(q?.ups_percent);
+          const spoken = !q
+            ? '等待数据'
+            : `${fmtPrice(q.close)} ${toNumber(q.ups_percent) === null ? '涨跌未知' : fmtPct(q.ups_percent)}`;
           return (
-            <div
-              key={code}
-              className={`wl-row${code === active ? ' on' : ''}`}
-              onClick={() => onPick(code)}
-              onKeyDown={(event) => {
-                if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return;
-                event.preventDefault();
-                onPick(code);
-              }}
-              role="button"
-              tabIndex={0}
-              aria-pressed={code === active}
-              aria-label={`${tick?.quote.name ?? code} ${tick ? `${fmtPrice(tick.quote.close)} ${fmtPct(tick.quote.ups_percent)}` : '等待数据'}`}
-            >
-              <div>
-                <div className="wl-name">{tick?.quote.name ?? code}</div>
-                <div className="wl-code">{code}</div>
-              </div>
-              <div>
-                <div className={`wl-price ${s}`}>{tick ? fmtPrice(tick.quote.close) : <span className="skel" style={{ display: 'block', width: 54 }} />}</div>
-                <div className={`wl-chg ${s}`}>{tick ? fmtPct(tick.quote.ups_percent) : ''}</div>
-              </div>
+            <div key={code} className={`wl-row${code === active ? ' on' : ''}`}>
+              <button
+                type="button"
+                className="wl-main"
+                onClick={() => onPick(code)}
+                aria-current={code === active ? 'true' : undefined}
+                aria-label={`${name} ${spoken}`}
+              >
+                <span>
+                  <span className="wl-name">{name}</span>
+                  <span className="wl-code">{code}</span>
+                </span>
+                <span>
+                  <span className={`wl-price ${s}`}>
+                    {q ? fmtPrice(q.close) : <span className="skel" style={{ display: 'block', width: 54 }} />}
+                  </span>
+                  <span className={`wl-chg ${s}`}>{q ? fmtPct(q.ups_percent) : ''}</span>
+                </span>
+              </button>
               <button
                 type="button"
                 className="wl-del"
                 title="移除"
-                aria-label={`从自选移除 ${tick?.quote.name ?? code}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onRemove(code);
-                }}
+                aria-label={`从自选移除 ${name}`}
+                onClick={(e) => remove(code, e.currentTarget)}
               >
                 ×
               </button>

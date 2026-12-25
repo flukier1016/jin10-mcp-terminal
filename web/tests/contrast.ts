@@ -1,5 +1,4 @@
-import { readFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { stylesheet } from './styles';
 
 /**
  * jsdom 不会真的上色，这里照 styles.css 自己算：读出规则和主题变量，
@@ -22,11 +21,6 @@ type Declarations = Record<string, string>;
 
 /** 按逗号拆，括号里的不拆。 */
 const splitTop = (text: string) => text.split(/,(?![^(]*\))/).map((part) => part.trim());
-
-export const stylesheet = readFileSync(join(import.meta.dirname, '../src/styles.css'), 'utf8').replace(
-  /\/\*[\s\S]*?\*\//g,
-  '',
-);
 
 /** 选择器 → 声明，同一个选择器后写的盖掉先写的。@media 里的不算。 */
 const rules = new Map<string, Declarations>();

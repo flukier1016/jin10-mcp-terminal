@@ -71,7 +71,6 @@ export function FlashFeed({ live, fresh, now, gaps = 0 }: Props) {
             <button
               type="button"
               className="close"
-              style={{ width: 18, height: 18, fontSize: 13 }}
               onClick={() => submit('')}
               aria-label="清空快讯搜索"
             >

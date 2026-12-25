@@ -1,5 +1,6 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
+import { useState } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { Watchlist } from '../src/components/Watchlist';
 import type { QuoteTick } from '../src/lib/useStream';
@@ -49,6 +50,42 @@ describe('自选列表', () => {
     await user.click(screen.getByRole('button', { name: '从自选移除 现货黄金' }));
     expect(onRemove).toHaveBeenCalledWith('XAUUSD');
     expect(onPick).toHaveBeenCalledTimes(2);
+  });
+
+  it('选中和移除是并排的两个按钮，不是一个套着另一个', () => {
+    render(<Watchlist {...base} quotes={gold('4026.47')} />);
+    const pick = screen.getByRole('button', { name: /现货黄金 4,026/ });
+    const remove = screen.getByRole('button', { name: '从自选移除 现货黄金' });
+    expect(pick.contains(remove)).toBe(false);
+    expect(pick.getAttribute('aria-current')).toBe('true');
+  });
+
+  it('移除之后焦点落到旁边一行的移除按钮，键盘可以接着删', async () => {
+    const Editable = () => {
+      const [codes, setCodes] = useState(['XAUUSD', 'USOIL', 'EURUSD']);
+      const drop = (code: string) => setCodes((all) => all.filter((c) => c !== code));
+      return <Watchlist {...base} codes={codes} quotes={new Map()} onRemove={drop} />;
+    };
+    const user = userEvent.setup();
+    render(<Editable />);
+    const remaining = () => [...document.querySelectorAll('.wl-code')].map((el) => el.textContent);
+    const focused = () => document.activeElement?.getAttribute('aria-label');
+
+    screen.getByRole('button', { name: '从自选移除 USOIL' }).focus();
+    await user.keyboard('{Enter}');
+    expect(remaining()).toEqual(['XAUUSD', 'EURUSD']);
+    expect(focused()).toBe('从自选移除 EURUSD');
+
+    // 删的是最后一行，就往上找
+    await user.keyboard('{Enter}');
+    expect(remaining()).toEqual(['XAUUSD']);
+    expect(focused()).toBe('从自选移除 XAUUSD');
+  });
+
+  it('涨跌还没有的品种，读屏听到的是“涨跌未知”，不是一个横杠', () => {
+    const reopened = quote('XAUUSD', '4026.47', { name: '现货黄金', ups_price: '', ups_percent: '' });
+    render(<Watchlist {...base} quotes={new Map([['XAUUSD', tick(reopened)]])} />);
+    expect(screen.getByRole('button', { name: '现货黄金 4,026.47 涨跌未知' })).toBeTruthy();
   });
 
   it('还没有报价时显示代码和等待提示，列表清空时给出引导', () => {

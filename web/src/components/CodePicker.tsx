@@ -57,7 +57,7 @@ export function CodePicker({ codes, selected, onToggle, onClose }: Props) {
           <span className="panel-title" id="code-picker-title">
             添加品种
           </span>
-          <div className="search" style={{ flex: 1 }}>
+          <div className="search">
             <span style={{ color: 'var(--fg-mute)', fontSize: 12 }} aria-hidden="true">
               ⌕
             </span>
@@ -69,9 +69,7 @@ export function CodePicker({ codes, selected, onToggle, onClose }: Props) {
               onChange={(e) => setKw(e.target.value)}
             />
           </div>
-          <span className="panel-sub" style={{ margin: 0 }}>
-            已选 {selected.length}
-          </span>
+          <span className="panel-sub">已选 {selected.length}</span>
           <button type="button" className="close" onClick={onClose} aria-label="关闭品种选择器">
             ×
           </button>
@@ -83,7 +81,7 @@ export function CodePicker({ codes, selected, onToggle, onClose }: Props) {
             <div key={g.label} style={{ marginBottom: 18 }}>
               <div
                 style={{
-                  fontSize: 10.5,
+                  fontSize: 11,
                   letterSpacing: '0.09em',
                   color: 'var(--fg-mute)',
                   fontFamily: 'var(--mono)',

@@ -61,7 +61,6 @@ export function NewsPanel({ live, onOpen, gaps = 0 }: Props) {
             <button
               type="button"
               className="close"
-              style={{ width: 18, height: 18, fontSize: 13 }}
               aria-label="清空资讯搜索"
               onClick={() => {
                 setKw('');

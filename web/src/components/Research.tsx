@@ -92,7 +92,6 @@ export function Research({ onOpen }: Props) {
               <button
                 type="button"
                 className="close"
-                style={{ width: 18, height: 18, fontSize: 13 }}
                 aria-label="清空研究搜索"
                 onClick={() => {
                   setKw('');
@@ -114,7 +113,7 @@ export function Research({ onOpen }: Props) {
         </div>
 
         <div className="kw-row" style={{ borderBottom: 'none' }}>
-          <span style={{ fontSize: 10.5, color: 'var(--fg-mute)', fontFamily: 'var(--mono)', alignSelf: 'center' }}>
+          <span style={{ fontSize: 11, color: 'var(--fg-mute)', fontFamily: 'var(--mono)', alignSelf: 'center' }}>
             热词
           </span>
           {HOT.map((h) => (
