@@ -26,6 +26,19 @@ const CATEGORY_LABEL: Record<string, string> = {
 
 const STANCE_ORDER = ['偏多', '偏空', '分歧', '中性'];
 
+/** 最近一次同步的结果。 */
+const RUN_TEXT: Record<string, string> = {
+  running: '正在同步',
+  complete: '上次同步完成',
+  partial: '上次只同步了一部分',
+  failed: '上次同步失败',
+  interrupted: '上次同步中断',
+};
+
+/** 某一类缓存到哪一步了。 */
+const syncText = ({ failed, completed, pages }: MatrixStats['sync'][number]) =>
+  failed ? '上次没取到' : completed ? '完成' : pages ? `已取 ${pages} 页` : '待同步';
+
 /** 筛选条件，字段名和检索接口的参数名一致；空串表示不限。 */
 const NO_FILTERS = { q: '', category: '', topic: '', stance: '', company: '', horizon: '', region: '' };
 type Filters = typeof NO_FILTERS;
@@ -50,7 +63,9 @@ export function ResearchMatrix() {
   const [kw, setKw] = useState('');
   const [filters, setFilters] = useState(NO_FILTERS);
   const [detailKey, setDetailKey] = useState<string | null>(null);
-  const [err, setErr] = useState<string | null>(null);
+  /** 概览里没取到的几块。 */
+  const [missing, setMissing] = useState<string[]>([]);
+  const [reason, setReason] = useState('');
 
   const { topic, stance, category } = filters;
   const setFilter = (name: keyof Filters, value: string) => {
@@ -61,15 +76,16 @@ export function ResearchMatrix() {
 
   useEffect(() => {
     const ac = new AbortController();
-    Promise.all([matrix.stats(ac.signal), matrix.facets('topic', ac.signal), matrix.grid('topic', 'stance', ac.signal)])
-      .then(([nextStats, nextFacets, nextGrid]) => {
-        setStats(nextStats);
-        setFacets(nextFacets);
-        setGrid(nextGrid);
-      })
-      .catch((error) => {
-        if (!ac.signal.aborted) setErr(error instanceof ApiError ? error.message : '矩阵概览加载失败');
+    // 三块各取各的，一块失败不拖累另外两块
+    const take = <T,>(part: string, request: Promise<T>, show: (value: T) => void) =>
+      request.then(show).catch((error) => {
+        if (ac.signal.aborted) return;
+        setMissing((parts) => [...parts, part]);
+        setReason(error instanceof ApiError ? error.message : '加载失败');
       });
+    void take('缓存概况', matrix.stats(ac.signal), setStats);
+    void take('主题列表', matrix.facets('topic', ac.signal), setFacets);
+    void take('主题矩阵', matrix.grid('topic', 'stance', ac.signal), setGrid);
     return () => ac.abort();
   }, []);
 
@@ -106,17 +122,22 @@ export function ResearchMatrix() {
         <div>
           <span className="matrix-kicker">ARCHIVED RESEARCH · LOCAL SQLITE</span>
           <h1>历史研究结论矩阵</h1>
-          <p>实时连接已关闭；这里仅查询既有缓存快照。内容按报告、主题、公司、观点方向和期限结构化，结论来自原文段落抽取。</p>
+          <p>这里只查本机缓存的研究快照，结论从原文段落里抽取。</p>
         </div>
         <div className="matrix-metrics">
-          <Metric label="文档" value={number(stats?.documents)} />
-          <Metric label="完整详情" value={number(stats?.complete)} />
-          <Metric label="正文字符" value={compact(stats?.characters)} />
-          <Metric label="数据库" value={bytes(stats?.databaseBytes)} />
+          <Metric label="文档" value={stats ? number(stats.documents) : '—'} />
+          <Metric label="完整详情" value={stats ? number(stats.complete) : '—'} />
+          <Metric label="正文字符" value={stats ? compact(stats.characters) : '—'} />
+          <Metric label="数据库" value={stats ? bytes(stats.databaseBytes) : '—'} />
         </div>
       </section>
 
-      {err && <div className="err">{err}</div>}
+      {/* 检索也因为同一个原因失败时，下面那一行已经说了 */}
+      {missing.length > 0 && reason !== error && (
+        <div className="err">
+          {missing.join('、')}没取到：{reason}
+        </div>
+      )}
       {error && <div className="err">{error}</div>}
 
       <div className="matrix-layout">
@@ -159,14 +180,22 @@ export function ResearchMatrix() {
               </div>
             </div>
           ) : (
-            <div className="empty">等待同步数据后生成矩阵</div>
+            <div className="empty">
+              {grid ? '等待同步数据后生成矩阵' : missing.includes('主题矩阵') ? '这块暂时没取到' : '加载中…'}
+            </div>
           )}
         </section>
 
         <section className="panel matrix-sync">
           <div className="panel-head">
             <span className="panel-title">缓存状态</span>
-            <span className={`sync-dot${stats?.lastRun?.status === 'running' ? ' active' : ''}`} />
+            {/* 随包带的快照没有同步记录，不写，免得和下面各类的进度对不上 */}
+            {stats?.lastRun && (
+              <span className="panel-sub">
+                <i className={`sync-dot${stats.lastRun.status === 'running' ? ' active' : ''}`} aria-hidden="true" />
+                {RUN_TEXT[stats.lastRun.status] ?? stats.lastRun.status}
+              </span>
+            )}
           </div>
           <div className="matrix-range">
             <span>最新</span>
@@ -175,13 +204,16 @@ export function ResearchMatrix() {
             <b>{stats?.oldest ? bjFull(stats.oldest) : '—'}</b>
           </div>
           <div className="matrix-sources">
-            {(stats?.sync ?? []).slice(0, 9).map((source) => (
-              <div key={source.source}>
-                <span>{source.source.replace('report:', '')}</span>
-                <b>{number(source.items)}</b>
-                <em>{source.completed ? '完成' : source.cursor ? `游标 ${source.cursor}` : '待同步'}</em>
-              </div>
-            ))}
+            {(stats?.sync ?? []).slice(0, 9).map((state) => {
+              const key = state.source.replace('report:', '');
+              return (
+                <div key={state.source}>
+                  <span>{CATEGORY_LABEL[key] ?? key}</span>
+                  <b>{number(state.items)}</b>
+                  <em className={state.failed ? 'failed' : undefined}>{syncText(state)}</em>
+                </div>
+              );
+            })}
           </div>
         </section>
       </div>
@@ -222,7 +254,7 @@ export function ResearchMatrix() {
             aria-pressed={!category}
             onClick={() => setFilter('category', '')}
           >
-            全部 {number(stats?.documents)}
+            全部 {stats && number(stats.documents)}
           </button>
           {categories.slice(0, 8).map((item) => (
             <button
@@ -279,7 +311,7 @@ export function ResearchMatrix() {
         {busy && !items.length && [...Array(6)].map((_, index) => <div key={index} className="skel matrix-skeleton" />)}
         {!busy && !error && !items.length && (
           <div className="empty">
-            {stats?.documents ? '没有符合当前条件的研究' : '缓存数据库尚未挂载，请检查 MATRIX_DB_PATH / STATE_DIR'}
+            {stats?.documents === 0 ? '还没有缓存任何研究，先同步一次才有内容' : '没有符合当前条件的研究'}
           </div>
         )}
         {items.map((item) => (
@@ -294,12 +326,12 @@ export function ResearchMatrix() {
               <div className="matrix-card-meta">
                 <span>{CATEGORY_LABEL[item.category] ?? item.category}</span>
                 <time>{item.publishedAt ? bjFull(item.publishedAt) : '时间未知'}</time>
-                <em>{item.detailStatus === 'complete' ? `${compact(item.charCount)} 字` : '元数据'}</em>
+                <em>{item.detailStatus === 'complete' ? `${compact(item.charCount)} 字` : '基本信息'}</em>
               </div>
               <h2>{item.title}</h2>
               <p>{plainMatrixText(item.conclusion || item.summary) || '等待详情同步与结论抽取。'}</p>
               <span className="matrix-card-action">
-                {item.detailStatus === 'complete' ? '查看缓存详情' : '查看元数据'} <span aria-hidden="true">→</span>
+                {item.detailStatus === 'complete' ? '查看缓存详情' : '查看基本信息'} <span aria-hidden="true">→</span>
               </span>
             </button>
             <div className="matrix-tags">
@@ -359,7 +391,7 @@ function MatrixDetailModal({ docKey, onClose }: { docKey: string; onClose: () =>
           <div className="spacer" />
           {data && (
             <span className={`matrix-detail-state${data.detailStatus === 'complete' ? ' complete' : ''}`}>
-              {data.detailStatus === 'complete' ? '详情已缓存' : '仅有元数据'}
+              {data.detailStatus === 'complete' ? '详情已缓存' : '仅有基本信息'}
             </span>
           )}
         </>
@@ -401,7 +433,7 @@ function MatrixDetailModal({ docKey, onClose }: { docKey: string; onClose: () =>
           <div className="matrix-detail-note">
             {data.detailStatus === 'complete'
               ? `已缓存 ${number(data.charCount)} 个正文字符；公网部署只展示结构化结论和摘要，完整正文仍受访问保护。`
-              : '当前快照只有元数据，智堡实时权限已关闭，因此无法继续回源补齐正文。'}
+              : '这一篇目前只缓存了基本信息，还没有正文。'}
           </div>
 
           <div className="matrix-detail-tags" role="group" aria-label="研究标签">

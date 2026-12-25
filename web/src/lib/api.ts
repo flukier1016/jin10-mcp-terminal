@@ -237,6 +237,8 @@ export interface MatrixStats {
     items: number;
     calls: number;
     lastSyncedAt: number;
+    /** 最近一次同步这一类时出了错。 */
+    failed?: boolean;
   }>;
   lastRun: {
     id: number;

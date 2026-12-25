@@ -2372,16 +2372,18 @@ body:has(.overlay) {
 }
 
 .sync-dot {
+  display: inline-block;
   width: 7px;
   height: 7px;
-  margin-left: auto;
+  margin-right: 8px;
   border-radius: 50%;
   background: var(--flat);
 }
 
+/* 和左上角的 LIVE 同一种绿，不用涨跌色：换成绿涨红跌时，跌色是红的 */
 .sync-dot.active {
-  background: var(--down);
-  box-shadow: 0 0 0 5px color-mix(in srgb, var(--down) 16%, transparent);
+  background: color-mix(in srgb, #12b886 82%, var(--fg));
+  box-shadow: 0 0 0 4px color-mix(in srgb, #12b886 16%, transparent);
 }
 
 .matrix-range {
@@ -2441,6 +2443,10 @@ body:has(.overlay) {
   font-style: normal;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.matrix-sources .failed {
+  color: var(--gold-ink);
 }
 
 .matrix-filter {
@@ -3156,6 +3162,10 @@ body:has(.overlay) {
   }
   .matrix-sources {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  /* 四列观点在手机上也放得下，不用横着滚才看得到后两列 */
+  .matrix-grid {
+    min-width: 0;
   }
   .matrix-filter {
     padding-inline: 10px;

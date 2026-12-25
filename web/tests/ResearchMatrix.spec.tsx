@@ -1,4 +1,4 @@
-import { render, screen, within } from '@testing-library/react';
+import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { ResearchMatrix } from '../src/components/ResearchMatrix';
@@ -55,13 +55,15 @@ const GRID = {
   ],
 };
 
+const FACETS = [{ dimension: 'topic', value: '黄金', count: 5 }];
+
 type Search = (params: URLSearchParams) => unknown;
 
 /** 概览三件套给固定数据，只让用例决定检索结果；返回每次检索带的参数。 */
 const setup = (search: Search) => {
   const calls = stubApi((url) => {
     if (url.pathname.endsWith('/stats')) return STATS;
-    if (url.pathname.endsWith('/facets')) return [{ dimension: 'topic', value: '黄金', count: 5 }];
+    if (url.pathname.endsWith('/facets')) return FACETS;
     if (url.pathname.endsWith('/grid')) return GRID;
     return search(url.searchParams);
   });
@@ -76,6 +78,70 @@ const setup = (search: Search) => {
 
 const titles = () => [...document.querySelectorAll('.matrix-card h2')].map((el) => el.textContent);
 const card = (title: string) => within(screen.getByRole('heading', { name: title }).closest('article')!);
+
+describe('概览', () => {
+  const show = (part: (path: string) => unknown) => {
+    stubApi((url) => {
+      const path = url.pathname.split('/').at(-1)!;
+      return part(path) ?? { stats: STATS, facets: FACETS, grid: GRID, search: { items: [], total: 0 } }[path];
+    });
+    render(<ResearchMatrix />);
+  };
+
+  it.each([
+    ['stats', '缓存概况'],
+    ['facets', '主题列表'],
+    ['grid', '主题矩阵'],
+  ])('%s 取不到时只缺这一块，另外两块照常显示，并说明缺的是哪块', async (broken, name) => {
+    show((path) => (path === broken ? apiError(502, '上游超时') : undefined));
+    expect(await screen.findByText(`${name}没取到：上游超时`)).toBeTruthy();
+    // 没取到的数写“—”，不写成 0
+    expect(document.querySelector('.matrix-metrics b')!.textContent).toBe(broken === 'stats' ? '—' : '60');
+    const shown = {
+      stats: screen.queryByRole('button', { name: '全部 60' }) !== null,
+      facets: screen.queryByRole('button', { name: /^黄金\s*5$/ }) !== null,
+      grid: screen.queryByRole('button', { name: '黄金，偏多，5 篇' }) !== null,
+    };
+    expect(shown).toEqual({ stats: true, facets: true, grid: true, [broken]: false });
+    expect(screen.queryByText('等待同步数据后生成矩阵')).toBeNull();
+  });
+
+  it('整个矩阵都打不开时，原因只说一遍', async () => {
+    show(() => apiError(503, '研究矩阵的数据库暂时打不开，行情功能不受影响', 'unavailable'));
+    await settle();
+    expect(screen.getAllByText(/暂时打不开/)).toHaveLength(1);
+  });
+
+  it('一篇都没有缓存和筛不出结果，说法不一样', async () => {
+    show((path) => (path === 'stats' ? { ...STATS, documents: 0 } : undefined));
+    expect(await screen.findByText('还没有缓存任何研究，先同步一次才有内容')).toBeTruthy();
+    cleanup();
+    show(() => undefined);
+    expect(await screen.findByText('没有符合当前条件的研究')).toBeTruthy();
+  });
+
+  it('缓存状态写中文名和进度，不露内部的来源名和游标；有没有在同步用文字说，不只靠圆点', async () => {
+    const state = { cursor: null, completed: 0, pages: 0, items: 0, calls: 0, lastSyncedAt: 0, failed: false };
+    const stats = {
+      ...STATS,
+      sync: [
+        { ...state, source: 'report:ib', completed: 1, pages: 3, items: 30 },
+        { ...state, source: 'feed', cursor: 'eyJpZCI6MX0', pages: 2, items: 20 },
+        { ...state, source: 'daily' },
+        { ...state, source: 'image', pages: 1, items: 5, failed: true },
+      ],
+      lastRun: { id: 1, startedAt: 0, finishedAt: null, status: 'running' },
+    };
+    show((path) => (path === 'stats' ? stats : undefined));
+    expect(await screen.findByText('正在同步')).toBeTruthy();
+    expect([...document.querySelectorAll('.matrix-sources > div')].map((el) => el.textContent)).toEqual([
+      '投行研报30完成',
+      '资讯流20已取 2 页',
+      '市场日报0待同步',
+      '数据图表5上次没取到',
+    ]);
+  });
+});
 
 describe('研究矩阵', () => {
   it.each([

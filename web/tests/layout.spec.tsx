@@ -84,6 +84,12 @@ describe('手机和平板', () => {
     expect(new Set(limits('.matrix-page'))).toEqual(new Set(['none']));
   });
 
+  it('矩阵的四列观点在手机上放得下，不用横着滚才看得到后两列', async () => {
+    wear(PHONE);
+    await open('矩阵');
+    expect(parseFloat(style('.matrix-grid').minWidth)).toBe(0);
+  });
+
   it('放不下时换行，不挤成一团：额度的标签、主题页的报价条、品种选择的搜索框', async () => {
     wear(PHONE);
     await open('终端');
