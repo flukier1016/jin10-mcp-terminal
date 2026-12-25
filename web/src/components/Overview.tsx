@@ -38,7 +38,11 @@ interface Group {
 }
 
 /** 平盘和待更新的格子。颜色取自主题变量，写死的半透明白在日间模式下看不见。 */
-const NEUTRAL = { bg: 'color-mix(in srgb, var(--fg-mute) 8%, transparent)', border: 'var(--line)', cls: 'flat' };
+const NEUTRAL = {
+  bg: 'color-mix(in srgb, var(--fg-mute) 8%, transparent)',
+  border: 'color-mix(in srgb, var(--fg-mute) 76%, transparent)',
+  cls: 'flat',
+};
 
 /** 涨跌幅 → 色阶。用 |pct| 分五档，比线性插值更容易一眼分出强弱。 */
 function heat(pct: number | null): { bg: string; border: string; cls: string } {
@@ -48,7 +52,8 @@ function heat(pct: number | null): { bg: string; border: string; cls: string } {
   const dir = pct > 0 ? 'up' : 'down';
   return {
     bg: `color-mix(in srgb, var(--${dir}) ${Math.round(step * 26)}%, transparent)`,
-    border: `color-mix(in srgb, var(--${dir}) ${Math.round(step * 55)}%, transparent)`,
+    // 边从 72% 起，最弱的一档对面板也有 3:1；强弱主要看底色
+    border: `color-mix(in srgb, var(--${dir}) ${Math.round(66 + step * 34)}%, transparent)`,
     cls: dir,
   };
 }
@@ -267,7 +272,7 @@ export function Overview({ meta, coverage, quotes, now, onPick }: Props) {
             </div>
             <div className="stat">
               <label>核心刷新</label>
-              <b style={{ color: 'var(--gold)' }}>{fmtInterval(cov.coreCycleMs)}</b>
+              <b style={{ color: 'var(--gold-ink)' }}>{fmtInterval(cov.coreCycleMs)}</b>
             </div>
             <div className="stat">
               <label>长尾刷新</label>

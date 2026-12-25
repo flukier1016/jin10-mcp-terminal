@@ -2,6 +2,7 @@ import { render, screen } from '@testing-library/react';
 import { StrictMode, type ComponentProps } from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { Chart } from '../src/components/Chart';
+import { LOOKS, contrast } from './contrast';
 import { charts } from './fakeCharts';
 import { NOW, bars } from './support';
 
@@ -52,6 +53,17 @@ describe('K 线图', () => {
     expect(chart().fits).toBe(1);
     expect(chart().candle.data.at(-1)!.close).toBe(22);
     expect(chart().volume.data[0]!.color).not.toBe(volumeColor);
+  });
+
+  it.each(LOOKS)('蜡烛、成交量柱和现价线对底色都有 3:1（$theme / $scheme）', (look) => {
+    const [rise, fall] = bars('10', '15');
+    render(<Chart {...base} {...look} bars={[rise!, { ...fall!, open: '20' }]} />);
+    const { upColor, downColor, priceLineColor } = chart().candle.options as Record<string, string>;
+    const columns = chart().volume.data.map((d) => d.color!);
+    expect(new Set(columns).size).toBe(2);
+    for (const color of [upColor!, downColor!, priceLineColor!, ...columns]) {
+      expect(contrast(look, color, 'var(--panel)')).toBeGreaterThanOrEqual(3);
+    }
   });
 
   it.each([

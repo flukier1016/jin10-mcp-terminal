@@ -53,35 +53,21 @@ export function CalendarPanel({ events, now }: Props) {
           // 只有日期没有钟点的，既不能写成 00:00 公布，也不能一过零点就当成已经公布
           const timed = !!e.pub_time?.includes(':');
           const past = timed && at <= now;
+          const stars = Math.max(0, Math.min(5, e.star));
           const bull = e.affect_txt === '利多';
           const bear = e.affect_txt === '利空';
 
           return (
             <div key={`${e.pub_time}-${e.title}-${i}`}>
-              {showDay && (
-                <div
-                  style={{
-                    padding: '7px 13px 4px',
-                    fontSize: 10.5,
-                    letterSpacing: '0.08em',
-                    color: 'var(--fg-mute)',
-                    fontFamily: 'var(--mono)',
-                    background: 'rgba(0,0,0,0.22)',
-                  }}
-                >
-                  {day}
-                </div>
-              )}
+              {showDay && <div className="cal-day">{day}</div>}
               <div
                 ref={i === nextIdx ? nextRef : undefined}
                 className={`cal-row${past ? ' done' : ''}${i === nextIdx ? ' next' : ''}`}
               >
                 <span className="cal-time">{timed ? bjHM(at) : '—'}</span>
-                <span className="stars" title={`重要性 ${e.star}/5`}>
-                  {'★'.repeat(Math.max(0, Math.min(5, e.star)))}
-                  <span style={{ color: 'var(--fg-mute)', opacity: 0.4 }}>
-                    {'★'.repeat(Math.max(0, 5 - e.star))}
-                  </span>
+                <span className="stars" role="img" aria-label={`重要性 ${stars}/5`} title={`重要性 ${stars}/5`}>
+                  {'★'.repeat(stars)}
+                  <i>{'☆'.repeat(5 - stars)}</i>
                 </span>
                 <span className="cal-title" title={e.title}>
                   {e.title}

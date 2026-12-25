@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { Overview } from '../src/components/Overview';
 import type { QuoteTick } from '../src/lib/useStream';
+import { LOOKS, contrast } from './contrast';
 import { NOW, apiError, coverage, deferred, quote, settle, stubApi, tick, universe } from './support';
 
 const META = universe({
@@ -97,6 +98,23 @@ describe('总览', () => {
 });
 
 describe('热力格', () => {
+  it.each(LOOKS)('从最弱到最强的每一档，字和边都看得清（$theme / $scheme）', (look) => {
+    // 每档颜色各取一个；涨跌相反的两个放在一起，两种颜色都量到
+    const html = ['0', '0.1', '0.5', '1', '2', '4']
+      .map((v) => renderToStaticMarkup(<Overview {...base} quotes={quotes({ XAUUSD: v, USOIL: `-${v}` })} />))
+      .join('');
+    const cells = [
+      ...html.matchAll(/class="heat-cell" style="background:([^;]+);border-color:([^"]+)".*?class="heat-pct num (\w+)"/g),
+    ];
+    expect(new Set(cells.map((m) => m[1])).size).toBe(11);
+    for (const [, background, border, change] of cells) {
+      expect(contrast(look, border!, 'var(--panel)')).toBeGreaterThanOrEqual(3);
+      expect(contrast(look, `.heat-pct.${change} color`, 'var(--panel)', background!)).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(look, '.heat-name color', 'var(--panel)', background!)).toBeGreaterThanOrEqual(4.5);
+      expect(contrast(look, '.heat-age color', 'var(--panel)', background!)).toBeGreaterThanOrEqual(4.5);
+    }
+  });
+
   const at = (code: string, close: string, ups_percent: string, age: number) =>
     new Map([[code, tick(quote(code, close, { name: '', ups_percent }), { at: NOW - age })]]);
   const cell = (label: string) => screen.getByRole('button', { name: new RegExp(`^${label}，`) });

@@ -117,7 +117,7 @@ export function FlashFeed({ live, fresh, now, gaps = 0 }: Props) {
             <article key={k} className={`flash-item${!query && fresh.has(k) ? ' fresh' : ''}`}>
               <div className="flash-time">
                 {bjHM(it.time)}
-                <div style={{ fontSize: 9, opacity: 0.65 }}>{ago(parseTime(it.time), now)}</div>
+                <div className="flash-ago">{ago(parseTime(it.time), now)}</div>
               </div>
               <div>
                 <div className="flash-text">{highlight(it.content, query)}</div>

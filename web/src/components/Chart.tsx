@@ -35,8 +35,9 @@ function chartPalette(theme: 'dark' | 'light') {
         text: '#5a6376',
         grid: 'rgba(12,20,40,0.07)',
         border: 'rgba(12,20,40,0.16)',
-        cross: 'rgba(168,106,6,0.55)',
-        crossLabel: '#a86a06',
+        cross: 'rgba(168,106,6,0.88)',
+        crossLabel: '#7f4f04',
+        priceLine: 'rgba(127,79,4,0.75)',
       }
     : {
         text: '#98a1b5',
@@ -44,6 +45,7 @@ function chartPalette(theme: 'dark' | 'light') {
         border: 'rgba(255,255,255,0.12)',
         cross: 'rgba(255,196,92,0.5)',
         crossLabel: '#8a6a20',
+        priceLine: 'rgba(245,181,68,0.55)',
       };
 }
 
@@ -56,8 +58,8 @@ export function Chart({ code, bars, livePrice, digits, scheme, theme, loading }:
   const fittedRef = useRef<string | null>(null);
 
   const strong = theme === 'light';
-  const up = scheme === 'cn' ? (strong ? '#d81e3c' : '#ff5c72') : strong ? '#06865c' : '#19cb96';
-  const down = scheme === 'cn' ? (strong ? '#06865c' : '#19cb96') : strong ? '#d81e3c' : '#ff5c72';
+  const up = scheme === 'cn' ? (strong ? '#d81e3c' : '#ff5c72') : strong ? '#057a53' : '#19cb96';
+  const down = scheme === 'cn' ? (strong ? '#057a53' : '#19cb96') : strong ? '#d81e3c' : '#ff5c72';
 
   // 建图只做一次；主题/配色变化通过 applyOptions 热更新，不重建实例
   useEffect(() => {
@@ -70,7 +72,7 @@ export function Chart({ code, bars, livePrice, digits, scheme, theme, loading }:
         background: { type: ColorType.Solid, color: 'transparent' },
         textColor: p.text,
         fontFamily: "ui-monospace, 'SF Mono', Menlo, monospace",
-        fontSize: 10,
+        fontSize: 11,
         attributionLogo: false,
       },
       grid: {
@@ -103,7 +105,7 @@ export function Chart({ code, bars, livePrice, digits, scheme, theme, loading }:
       borderDownColor: down,
       wickUpColor: up,
       wickDownColor: down,
-      priceLineColor: 'rgba(245,181,68,0.55)',
+      priceLineColor: p.priceLine,
       priceLineStyle: LineStyle.Dotted,
     });
 
@@ -155,6 +157,7 @@ export function Chart({ code, bars, livePrice, digits, scheme, theme, loading }:
         horzLine: { color: p.cross, labelBackgroundColor: p.crossLabel },
       },
     });
+    candleRef.current?.applyOptions({ priceLineColor: p.priceLine });
   }, [theme]);
 
   const precision = digits ?? priceDecimals(bars);
@@ -187,7 +190,8 @@ export function Chart({ code, bars, livePrice, digits, scheme, theme, loading }:
       bars.map((b) => ({
         time: (b.time + BJ_SHIFT) as UTCTimestamp,
         value: b.volume,
-        color: Number(b.close) >= Number(b.open) ? `${up}44` : `${down}44`,
+        // b3 是 70% 不透明：再淡，柱子对底色就不到 3:1
+        color: Number(b.close) >= Number(b.open) ? `${up}b3` : `${down}b3`,
       })),
     );
   }, [bars, up, down]);

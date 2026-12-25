@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event';
 import { describe, expect, it } from 'vitest';
 import { ResearchMatrix } from '../src/components/ResearchMatrix';
 import type { MatrixDocument, MatrixTag } from '../src/lib/api';
+import { LOOKS, contrast } from './contrast';
 import { apiError, deferred, settle, stubApi } from './support';
 
 const TAGS: MatrixTag[] = [
@@ -134,6 +135,15 @@ describe('研究矩阵', () => {
     await userEvent.click(screen.getByRole('button', { name: '黄金，偏多，5 篇' }));
     await settle();
     expect(lastSearch()).toEqual({ topic: '黄金', stance: '偏多' });
+  });
+
+  it('篇数最多、底色最深的格子，数字也看得清', async () => {
+    setup(() => ({ items: [], total: 0 }));
+    const cell = await screen.findByRole('button', { name: '黄金，偏多，5 篇' });
+    const fill = `color-mix(in srgb, var(--violet) ${cell.style.getPropertyValue('--matrix-alpha')}, transparent)`;
+    for (const look of LOOKS) {
+      expect(contrast(look, '.matrix-cell color', 'var(--panel)', fill)).toBeGreaterThanOrEqual(4.5);
+    }
   });
 
   it('翻页途中改了筛选条件，旧条件的下一页不会拼进来', async () => {

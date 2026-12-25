@@ -141,7 +141,7 @@ export function ResearchMatrix() {
                         type="button"
                         key={`${row}:${column}`}
                         className={`matrix-cell${topic === row && stance === column ? ' on' : ''}`}
-                        style={{ '--matrix-alpha': `${8 + intensity * 72}%` } as CSSProperties}
+                        style={{ '--matrix-alpha': `${8 + intensity * 52}%` } as CSSProperties}
                         disabled={!count}
                         onClick={() => {
                           const same = topic === row && stance === column;

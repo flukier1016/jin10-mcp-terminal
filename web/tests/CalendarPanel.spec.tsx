@@ -100,4 +100,10 @@ describe('财经日历', () => {
     render(<CalendarPanel now={NOW} events={[]} />);
     expect(screen.getByText('暂无日历数据')).toBeTruthy();
   });
+
+  it('重要性不只靠颜色深浅：读屏能听到几颗星，空的一颗是空心', () => {
+    render(<CalendarPanel now={NOW} events={[event('非农', '2026-07-23 20:30', { star: 3 })]} />);
+    const stars = screen.getByRole('img', { name: '重要性 3/5' });
+    expect(stars.textContent).toBe('★★★☆☆');
+  });
 });

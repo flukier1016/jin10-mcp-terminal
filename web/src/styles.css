@@ -13,8 +13,10 @@
   --panel: rgba(19, 24, 35, 0.74);
   --panel-solid: #11151f;
   --panel-hover: rgba(34, 42, 58, 0.82);
+  /* 分隔用的装饰线 */
   --line: rgba(255, 255, 255, 0.1);
-  --line-strong: rgba(255, 255, 255, 0.19);
+  /* 能点、能打字的东西和浮层的边：对周围至少 3:1，看得出哪里是按钮和输入框 */
+  --line-strong: rgba(255, 255, 255, 0.38);
 
   /* 文字 —— 对比度按 WCAG AA 以上取值 */
   --fg: #f2f4f9;
@@ -24,9 +26,14 @@
 
   /* 品牌 */
   --gold: #ffc45c;
+  /* 写成字的金色。日间模式下主色当字太浅，单独给一个更深的 */
+  --gold-ink: var(--gold);
   --gold-dim: rgba(255, 196, 92, 0.18);
+  /* 选中状态的边，同样至少 3:1 */
+  --gold-line: color-mix(in srgb, var(--gold) 46%, transparent);
   --violet: #9b86ff;
   --violet-dim: rgba(123, 97, 255, 0.18);
+  --violet-line: color-mix(in srgb, var(--violet) 66%, transparent);
 
   /* 涨跌（中国惯例：红涨绿跌） */
   --up: #ff5c72;
@@ -67,23 +74,25 @@
   --panel-solid: #ffffff;
   --panel-hover: rgba(232, 237, 246, 0.95);
   --line: rgba(12, 20, 40, 0.12);
-  --line-strong: rgba(12, 20, 40, 0.22);
+  --line-strong: rgba(12, 20, 40, 0.5);
 
   --fg: #0e1219;
   --fg-dim: #444d60;
-  --fg-mute: #6b7488;
+  --fg-mute: #5a6376;
   --body-fg: #232a37;
 
   --gold: #a86a06;
+  --gold-ink: #7f4f04;
   --gold-dim: rgba(200, 133, 20, 0.15);
+  --gold-line: color-mix(in srgb, var(--gold) 88%, transparent);
   --violet: #5b3fd6;
   --violet-dim: rgba(91, 63, 214, 0.12);
 
   --up: #d81e3c;
   --up-bg: rgba(216, 30, 60, 0.11);
-  --down: #06865c;
+  --down: #057a53;
   --down-bg: rgba(6, 134, 92, 0.11);
-  --flat: #6b7488;
+  --flat: #5a6376;
 
   --chart-text: #5a6376;
   --chart-grid: rgba(12, 20, 40, 0.07);
@@ -109,7 +118,7 @@
 }
 
 :root[data-theme='light'][data-scheme='western'] {
-  --up: #06865c;
+  --up: #057a53;
   --up-bg: rgba(6, 134, 92, 0.11);
   --down: #d81e3c;
   --down-bg: rgba(216, 30, 60, 0.11);
@@ -236,7 +245,7 @@ a {
 }
 
 .connection-banner b {
-  color: var(--gold);
+  color: var(--gold-ink);
   font-size: 11.5px;
 }
 
@@ -308,8 +317,8 @@ a {
 
 .rail-btn.on {
   background: var(--gold-dim);
-  border-color: color-mix(in srgb, var(--gold) 38%, transparent);
-  color: var(--gold);
+  border-color: var(--gold-line);
+  color: var(--gold-ink);
   box-shadow: 0 0 20px color-mix(in srgb, var(--gold) 12%, transparent);
 }
 
@@ -337,7 +346,7 @@ a {
 }
 
 .rail-foot em.dual {
-  color: var(--gold);
+  color: var(--gold-ink);
 }
 
 .col {
@@ -459,16 +468,24 @@ a {
   color: color-mix(in srgb, #f6465d 86%, var(--fg));
 }
 
+/* 浅底上绿字、红字都要压深一些 */
+:root[data-theme='light'] .live:not(.off, .wait, .demo) {
+  color: color-mix(in srgb, #12b886 50%, var(--fg));
+}
+:root[data-theme='light'] .live.off {
+  color: color-mix(in srgb, #f6465d 60%, var(--fg));
+}
+
 .live.wait {
   background: var(--gold-dim);
   border-color: color-mix(in srgb, var(--gold) 42%, transparent);
-  color: var(--gold);
+  color: var(--gold-ink);
 }
 
 .live.demo {
   background: var(--gold-dim);
   border-color: color-mix(in srgb, var(--gold) 45%, transparent);
-  color: var(--gold);
+  color: var(--gold-ink);
 }
 
 .dot {
@@ -534,9 +551,9 @@ a {
   color: var(--fg);
 }
 .chip.on {
-  border-color: color-mix(in srgb, var(--gold) 45%, transparent);
+  border-color: var(--gold-line);
   background: var(--gold-dim);
-  color: var(--gold);
+  color: var(--gold-ink);
 }
 
 /* ── 导出报告菜单 ───────────────────────────────────────────── */
@@ -589,7 +606,7 @@ a {
   line-height: 1.35;
   width: 18px;
   flex-shrink: 0;
-  color: var(--gold);
+  color: var(--gold-ink);
 }
 
 .export-item b {
@@ -653,7 +670,7 @@ a {
 .quota-item label {
   font-size: 9px;
   letter-spacing: 0.07em;
-  color: var(--fg-mute);
+  color: var(--fg-dim);
   font-family: var(--mono);
   display: flex;
   justify-content: space-between;
@@ -670,11 +687,11 @@ a {
 .quota-fill {
   height: 100%;
   border-radius: 99px;
-  background: linear-gradient(90deg, var(--gold), color-mix(in srgb, var(--gold) 55%, #fff));
+  background: linear-gradient(90deg, var(--gold), color-mix(in srgb, var(--gold) 55%, var(--fg)));
   transition: width 0.6s ease;
 }
 .quota-fill.warn {
-  background: linear-gradient(90deg, var(--up), color-mix(in srgb, var(--up) 55%, #fff));
+  background: linear-gradient(90deg, var(--up), color-mix(in srgb, var(--up) 55%, var(--fg)));
 }
 
 /* ── 自选列表 ────────────────────────────────────────────────── */
@@ -722,6 +739,11 @@ a {
   color: var(--fg-mute);
   font-family: var(--mono);
   letter-spacing: 0.04em;
+}
+
+/* 选中的一行带金色底，次要文字也要跟着提亮 */
+.wl-row.on .wl-code {
+  color: var(--fg-dim);
 }
 
 .wl-price {
@@ -952,8 +974,14 @@ a {
   font-variant-numeric: tabular-nums;
 }
 
+.flash-ago {
+  font-size: 11px;
+  letter-spacing: -0.03em;
+  white-space: nowrap;
+}
+
 .flash-item.fresh .flash-time {
-  color: var(--gold);
+  color: var(--gold-ink);
 }
 
 .flash-text {
@@ -965,7 +993,7 @@ a {
 
 .flash-text mark {
   background: var(--gold-dim);
-  color: var(--gold);
+  color: var(--gold-ink);
   border-radius: 3px;
   padding: 0 2px;
 }
@@ -981,7 +1009,7 @@ a {
   opacity: 1;
 }
 .flash-link:hover {
-  color: var(--gold);
+  color: var(--gold-ink);
 }
 
 /* ── 资讯 ───────────────────────────────────────────────────── */
@@ -1054,8 +1082,22 @@ a {
   padding-bottom: 7px;
 }
 
-.cal-row.done {
-  opacity: 0.62;
+/* 已经过去的调暗，但不能暗到读不清；公布值是这一行的重点，留得亮一些 */
+.cal-row.done,
+.cal-row.done :is(.cal-time, .cal-val) {
+  color: var(--fg-mute);
+}
+.cal-row.done .cal-val.actual {
+  color: var(--fg-dim);
+}
+
+.cal-day {
+  padding: 7px 13px 4px;
+  background: var(--inset);
+  color: var(--fg-mute);
+  font-family: var(--mono);
+  font-size: 11px;
+  letter-spacing: 0.08em;
 }
 
 .cal-row.next {
@@ -1071,9 +1113,16 @@ a {
 
 .stars {
   font-size: 9px;
-  color: var(--gold);
+  color: var(--gold-ink);
   letter-spacing: -0.5px;
   white-space: nowrap;
+}
+.stars i {
+  color: var(--fg-mute);
+  font-style: normal;
+}
+.cal-row.next .stars i {
+  color: var(--fg-dim);
 }
 
 .cal-title {
@@ -1107,11 +1156,11 @@ a {
 }
 .tag.bull {
   background: var(--up-bg);
-  color: var(--up);
+  color: color-mix(in srgb, var(--up) 78%, var(--fg));
 }
 .tag.bear {
   background: var(--down-bg);
-  color: var(--down);
+  color: color-mix(in srgb, var(--down) 78%, var(--fg));
 }
 
 /* ── 搜索 ───────────────────────────────────────────────────── */
@@ -1127,7 +1176,7 @@ a {
   transition: border-color 0.14s;
 }
 .search:focus-within {
-  border-color: color-mix(in srgb, var(--gold) 48%, transparent);
+  border-color: var(--gold);
 }
 .search input {
   background: none;
@@ -1163,8 +1212,8 @@ a {
 }
 .kw.on {
   background: var(--gold-dim);
-  border-color: color-mix(in srgb, var(--gold) 42%, transparent);
-  color: var(--gold);
+  border-color: var(--gold-line);
+  color: var(--gold-ink);
 }
 
 /* ── 弹层 ───────────────────────────────────────────────────── */
@@ -1254,23 +1303,20 @@ a {
   gap: 8px;
   padding: 8px 10px;
   border-radius: 8px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-strong);
   background: color-mix(in srgb, var(--fg-mute) 8%, transparent);
   transition: all 0.14s;
   text-align: left;
 }
-.code-cell:hover {
-  border-color: color-mix(in srgb, var(--gold) 42%, transparent);
-  background: var(--gold-dim);
-}
+.code-cell:hover,
 .code-cell.on {
-  border-color: color-mix(in srgb, var(--gold) 48%, transparent);
+  border-color: var(--gold-line);
   background: var(--gold-dim);
 }
 .code-cell b {
   font-family: var(--mono);
   font-size: 11px;
-  color: var(--gold);
+  color: var(--gold-ink);
   flex-shrink: 0;
   min-width: 74px;
 }
@@ -1329,7 +1375,7 @@ a {
   border-radius: 8px;
   background: var(--up-bg);
   border: 1px solid color-mix(in srgb, var(--up) 38%, transparent);
-  color: var(--up);
+  color: color-mix(in srgb, var(--up) 78%, var(--fg));
   font-size: 11.5px;
   line-height: 1.5;
 }
@@ -1415,7 +1461,7 @@ a {
   background: linear-gradient(180deg, color-mix(in srgb, var(--down) 85%, transparent), var(--down));
 }
 .breadth-seg.flat {
-  background: color-mix(in srgb, var(--fg-mute) 30%, transparent);
+  background: color-mix(in srgb, var(--fg-mute) 18%, transparent);
 }
 
 .breadth-legend {
@@ -1527,10 +1573,10 @@ a {
   transition: width 0.6s cubic-bezier(0.16, 1, 0.3, 1);
 }
 .dbar-fill.up {
-  background: linear-gradient(90deg, color-mix(in srgb, var(--up) 55%, transparent), var(--up));
+  background: linear-gradient(90deg, color-mix(in srgb, var(--up) 78%, transparent), var(--up));
 }
 .dbar-fill.down {
-  background: linear-gradient(270deg, color-mix(in srgb, var(--down) 55%, transparent), var(--down));
+  background: linear-gradient(270deg, color-mix(in srgb, var(--down) 78%, transparent), var(--down));
 }
 
 .agg-val {
@@ -1592,7 +1638,7 @@ a {
   border-style: dashed;
 }
 
-/* 旧数据再加一层斜纹，垫在文字下面 */
+/* 旧数据再加一层斜纹 */
 .heat-cell.stale::before {
   content: '';
   position: absolute;
@@ -1601,8 +1647,10 @@ a {
   background: repeating-linear-gradient(
     45deg,
     transparent 0 5px,
-    color-mix(in srgb, var(--fg-mute) 16%, transparent) 5px 10px
+    color-mix(in srgb, var(--fg-mute) 24%, transparent) 5px 10px
   );
+  /* 左边是字，斜纹只留在右边 */
+  mask-image: linear-gradient(90deg, transparent 42%, #000 82%);
 }
 
 .heat-name {
@@ -1627,6 +1675,9 @@ a {
 }
 .heat-pct.down {
   color: color-mix(in srgb, var(--down) 70%, var(--fg));
+}
+.heat-pct.flat {
+  color: var(--fg-dim);
 }
 
 .heat-pct i {
@@ -1699,8 +1750,8 @@ a {
 
 .wb-facet.on {
   background: var(--gold-dim);
-  border-color: color-mix(in srgb, var(--gold) 38%, transparent);
-  color: var(--gold);
+  border-color: var(--gold-line);
+  color: var(--gold-ink);
   font-weight: 600;
 }
 
@@ -1713,8 +1764,7 @@ a {
 }
 
 .wb-facet.on em {
-  color: var(--gold);
-  opacity: 0.75;
+  color: var(--gold-ink);
 }
 
 .wb-side-foot {
@@ -1734,8 +1784,7 @@ a {
 .tab-n {
   font-style: normal;
   font-family: var(--mono);
-  font-size: 9.5px;
-  opacity: 0.65;
+  font-size: 11px;
   margin-left: 4px;
 }
 
@@ -1764,8 +1813,8 @@ a {
 
 .wb-quote > div:first-child span {
   font-family: var(--mono);
-  font-size: 10px;
-  color: var(--fg-mute);
+  font-size: 11px;
+  color: var(--fg-dim);
   letter-spacing: 0.06em;
 }
 
@@ -1788,9 +1837,9 @@ a {
 .wb-quote-chg em {
   display: block;
   font-style: normal;
-  font-size: 10px;
+  font-size: 11px;
   font-weight: 400;
-  color: var(--fg-mute);
+  color: var(--fg-dim);
   margin-top: 2px;
 }
 
@@ -1887,7 +1936,7 @@ a {
 .tl-badge.jin10 {
   background: var(--gold-dim);
   border: 1px solid color-mix(in srgb, var(--gold) 34%, transparent);
-  color: var(--gold);
+  color: var(--gold-ink);
 }
 
 .tl-chip {
@@ -1992,7 +2041,6 @@ a {
 
 .res-id {
   margin-left: auto;
-  opacity: 0.6;
 }
 
 .res-card h3 {
@@ -2068,7 +2116,7 @@ a {
 .article h4 {
   font-size: 15px;
   margin: 20px 0 8px;
-  color: var(--gold);
+  color: var(--gold-ink);
 }
 
 .article ul {
@@ -2201,7 +2249,7 @@ a {
 
 .matrix-cell {
   min-height: 31px;
-  border: 1px solid color-mix(in srgb, var(--violet) 20%, var(--line));
+  border: 1px solid var(--violet-line);
   border-radius: 6px;
   background: color-mix(in srgb, var(--violet) var(--matrix-alpha), transparent);
   color: var(--fg);
@@ -2209,6 +2257,11 @@ a {
   transition:
     transform 0.14s,
     border-color 0.14s;
+}
+
+/* 没有研究的格子点不动，边也淡下去 */
+.matrix-cell:disabled {
+  border-color: color-mix(in srgb, var(--violet) 20%, var(--line));
 }
 
 .matrix-cell:hover:not(:disabled),
@@ -2317,7 +2370,7 @@ a {
   flex: 0 0 auto;
   min-height: 29px;
   padding: 0 12px;
-  border: 1px solid color-mix(in srgb, var(--violet) 48%, transparent);
+  border: 1px solid var(--violet-line);
   border-radius: 7px;
   background: var(--violet-dim);
   color: var(--violet);
@@ -2346,7 +2399,7 @@ a {
 .matrix-tags button {
   flex: 0 0 auto;
   padding: 5px 9px;
-  border: 1px solid var(--line);
+  border: 1px solid var(--line-strong);
   border-radius: 99px;
   color: var(--fg-dim);
   font-size: 10.5px;
@@ -2356,7 +2409,7 @@ a {
 .matrix-chips button:hover,
 .matrix-chips button.on,
 .matrix-tags button:hover {
-  border-color: color-mix(in srgb, var(--violet) 60%, transparent);
+  border-color: var(--violet-line);
   background: var(--violet-dim);
   color: var(--violet);
 }
