@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { config, wisburgEnabled } from '../config.js';
+import { config, configWarnings, wisburgEnabled } from '../config.js';
 import { QuotaLedger } from '../core/quota.js';
 import { McpClient } from '../mcp/client.js';
 import { WisburgService } from '../mcp/wisburg.js';
@@ -12,6 +12,7 @@ const SAME_PRESS_MS = 500;
 
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
+  for (const warning of configWarnings) console.error(`⚠️  ${warning}`);
   const { readOnly } = config.matrix;
   if (readOnly && (args.reindex || !args.stats)) {
     throw new Error('MATRIX_READ_ONLY=true 时只能用 --stats 查看；重建索引和同步都要写库，请先关掉只读');

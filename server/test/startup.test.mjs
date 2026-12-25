@@ -82,6 +82,24 @@ test('配置缺了或写错了：启动就退出，并说清楚是哪一项', as
   }
 });
 
+test('看不懂的配置项、写不进的状态目录：照常启动，日志里逐条说明', async (t) => {
+  const dir = temp(t);
+  const file = path.join(dir, '是个文件');
+  fs.writeFileSync(file, '');
+  const upstream = await startUpstream(t);
+  const server = run(t, 'index.js', [], {
+    PORT: String(await freePort()), STATE_DIR: path.join(file, 'state'), MATRIX_DB_PATH: path.join(dir, 'matrix.sqlite'), JIN10_MCP_URL: upstream.url,
+    DAILY_TOOL_LIMIT: '1,000', QUOTA_ON_DEMAND_RATIO: '30', POLL_WHEN_IDLE: 'flase', COVERAGE_SCOPE: 'all', DEFAULT_WATCHLIST: '黄金',
+    SUSTAIN_HOURS: '12', TRUST_PROXY_HOPS: '0', ALWAYS_ON_UNIVERSE: 'on',
+  });
+  await server.says(/1500\/天，保留 10%，铺满 12h/);
+  assert.deepEqual([...server.output.matchAll(/(\w+) 填的值用不了，按默认的 (\S+) 运行/g)].map((m) => [m[1], m[2]]), [
+    ['DAILY_TOOL_LIMIT', '1500'], ['QUOTA_ON_DEMAND_RATIO', '0.3'], ['POLL_WHEN_IDLE', 'true'], ['COVERAGE_SCOPE', 'full'],
+    ['DEFAULT_WATCHLIST', 'XAUUSD,XAGUSD,USOIL,UKOIL,USDCNH,USDJPY,EURUSD,COPPER'],
+  ]);
+  await server.says(/额度状态写入失败，重启后计数可能丢失/);
+});
+
 test('上游连不上、研究矩阵文件损坏：页面和接口照样能用，收到停止信号后干净退出', async (t) => {
   const dir = temp(t);
   const broken = path.join(dir, 'matrix.sqlite');

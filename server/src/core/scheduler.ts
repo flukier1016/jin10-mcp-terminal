@@ -191,6 +191,7 @@ export class Scheduler {
    * full = 覆盖全部 33 个品种（核心约 10 分钟，长尾更慢）。
    */
   scope: Scope = config.quota.scope;
+  private ledgerError: string | null = null;
   /** 是哪个访客临时改了范围，和最近一次见到他是什么时候。 */
   private scopeChanged: { by: string; seenAt: number } | null = null;
 
@@ -219,6 +220,7 @@ export class Scheduler {
     this.intervals.push(
       setInterval(() => {
         this.reviewScope();
+        this.reviewLedger();
         this.broadcastQuota();
       }, 5_000),
       // 心跳，防止中间层掐断闲置的 SSE 连接
@@ -293,6 +295,13 @@ export class Scheduler {
     const asked = err instanceof McpTransportError ? (err.retryAfterMs ?? 0) : 0;
     loop.held = asked > wait;
     return Math.max(wait, Math.min(asked, 60 * MINUTE));
+  }
+
+  /** 账本写不进磁盘时说一声。页面上看不出来，可是一重启，当天用掉的次数就忘了。 */
+  private reviewLedger(): void {
+    const { error } = this.ledger.persistenceStatus;
+    if (error && error !== this.ledgerError) this.log(`⚠️  ${error}：${config.stateDir}`);
+    this.ledgerError = error;
   }
 
   /** 24/7 模式下永不待机；否则无客户端时零消耗。 */

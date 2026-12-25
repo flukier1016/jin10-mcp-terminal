@@ -3,7 +3,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { createApp } from './app.js';
-import { assertConfig, config, wisburgEnabled } from './config.js';
+import { assertConfig, config, configWarnings, wisburgEnabled } from './config.js';
 import { StreamBus } from './core/bus.js';
 import { QuotaLedger } from './core/quota.js';
 import { Scheduler } from './core/scheduler.js';
@@ -21,6 +21,7 @@ const webDist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../.
 const SHUTDOWN_LIMIT_MS = 8_000;
 
 async function main(): Promise<void> {
+  for (const warning of configWarnings) log(`⚠️  ${warning}`);
   assertConfig();
   const matrix = openMatrix();
 

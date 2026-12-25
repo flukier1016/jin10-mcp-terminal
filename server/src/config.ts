@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
-import { UNIVERSE_CODES, parseCodes } from './core/universe.js';
+import { UNIVERSE_CODES, parseCodes, type Scope } from './core/universe.js';
 
 // 无论从仓库根还是 server/ 启动，都能找到同一份 .env（Railway 上则走真实环境变量）
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -22,7 +22,7 @@ interface NumberOptions {
 }
 
 /** 对来自不同部署平台的字符串环境变量做同一套容错和边界保护。 */
-export function parseNumber(v: string | undefined, fallback: number, options: NumberOptions = {}): number {
+export function parseNumber<F>(v: string | undefined, fallback: F, options: NumberOptions = {}): number | F {
   if (v === undefined || v.trim() === '') return fallback;
   const n = Number(v);
   if (!Number.isFinite(n)) return fallback;
@@ -32,7 +32,7 @@ export function parseNumber(v: string | undefined, fallback: number, options: Nu
   return value;
 }
 
-export function parseBoolean(v: string | undefined, fallback: boolean): boolean {
+export function parseBoolean<F>(v: string | undefined, fallback: F): boolean | F {
   if (v === undefined || v.trim() === '') return fallback;
   if (/^(1|true|yes|on)$/i.test(v)) return true;
   if (/^(0|false|no|off)$/i.test(v)) return false;
@@ -51,17 +51,33 @@ export function parseOrigins(v: string | undefined): string[] {
   ];
 }
 
+/** 写了却用不上的配置项，启动时逐条说出来。悄悄换成默认值的话，DAILY_TOOL_LIMIT=1,000 实际跑的是 1500，没人知道。 */
+export const configWarnings: string[] = [];
+
+/** 读一项配置。parse 读不懂时返回 null，换成默认值。 */
+function setting<T>(name: string, fallback: T, parse: (raw: string) => T | null): T {
+  const raw = process.env[name]?.trim();
+  if (!raw) return fallback;
+  const value = parse(raw);
+  if (value === null) configWarnings.push(`${name} 填的值用不了，按默认的 ${String(fallback)} 运行`);
+  return value ?? fallback;
+}
+
+const numberOf = (name: string, fallback: number, options?: NumberOptions): number =>
+  setting(name, fallback, (raw) => parseNumber(raw, null, options));
+const flagOf = (name: string, fallback: boolean): boolean => setting(name, fallback, (raw) => parseBoolean(raw, null));
+
 export const config = {
   host: process.env.HOST?.trim() || '0.0.0.0',
-  port: parseNumber(process.env.PORT, 8080, { min: 1, max: 65_535, integer: true }),
+  port: numberOf('PORT', 8080, { min: 1, max: 65_535, integer: true }),
   nodeEnv: process.env.NODE_ENV ?? 'development',
-  demoMode: parseBoolean(process.env.DEMO_MODE, false),
+  demoMode: flagOf('DEMO_MODE', false),
   corsOrigins: parseOrigins(process.env.CORS_ORIGIN),
   /**
    * 前面隔着几层反向代理，访客地址就从 X-Forwarded-For 倒数第几个取。
    * 直接对外时必须填 0，否则谁都能自己编一个地址绕过访客限流；Railway 是一层。
    */
-  proxyHops: parseNumber(process.env.TRUST_PROXY_HOPS, 1, { min: 0, max: 10, integer: true }),
+  proxyHops: numberOf('TRUST_PROXY_HOPS', 1, { min: 0, max: 10, integer: true }),
   stateDir,
 
   /** 金十数据 MCP。 */
@@ -77,69 +93,72 @@ export const config = {
      * 实时连接必须显式开启。默认关闭，避免权限到期后因环境里残留旧 token 而继续发起请求。
      * 本地 Matrix 查询不依赖这个开关。
      */
-    liveEnabled: parseBoolean(process.env.WISBURG_LIVE_ENABLED, false),
+    liveEnabled: flagOf('WISBURG_LIVE_ENABLED', false),
     url: process.env.WISBURG_MCP_URL ?? 'https://mcp.wisburg.com/mcp',
     token: process.env.WISBURG_TOKEN ?? '',
     protocolVersion: process.env.MCP_PROTOCOL_VERSION?.trim() || '2025-11-25',
     /** 智堡未公布每日上限，这里给一个保守的本地保护值，可用环境变量覆盖。 */
-    dailyLimit: parseNumber(process.env.WISBURG_DAILY_LIMIT, 1000, { min: 1, max: 1_000_000, integer: true }),
+    dailyLimit: numberOf('WISBURG_DAILY_LIMIT', 1000, { min: 1, max: 1_000_000, integer: true }),
   },
 
   /** 智堡研报 Matrix：SQLite 本地库 + 可恢复批量同步。 */
   matrix: {
     dbPath: resolveMatrixPath(process.env.MATRIX_DB_PATH, stateDir),
-    readOnly: parseBoolean(process.env.MATRIX_READ_ONLY, false),
-    publicContent: parseBoolean(process.env.MATRIX_PUBLIC_CONTENT, false),
-    autoSync: parseBoolean(process.env.WISBURG_MATRIX_AUTO_SYNC, false),
-    pageSize: parseNumber(process.env.WISBURG_SYNC_PAGE_SIZE, 100, { min: 1, max: 100, integer: true }),
-    maxPagesPerSource: parseNumber(process.env.WISBURG_SYNC_MAX_PAGES_PER_SOURCE, 900, {
+    readOnly: flagOf('MATRIX_READ_ONLY', false),
+    publicContent: flagOf('MATRIX_PUBLIC_CONTENT', false),
+    autoSync: flagOf('WISBURG_MATRIX_AUTO_SYNC', false),
+    pageSize: numberOf('WISBURG_SYNC_PAGE_SIZE', 100, { min: 1, max: 100, integer: true }),
+    maxPagesPerSource: numberOf('WISBURG_SYNC_MAX_PAGES_PER_SOURCE', 900, {
       min: 0,
       max: 1_000_000,
       integer: true,
     }),
-    maxTotalDetails: parseNumber(process.env.WISBURG_SYNC_MAX_DETAIL_CALLS, 480, {
+    maxTotalDetails: numberOf('WISBURG_SYNC_MAX_DETAIL_CALLS', 480, {
       min: 0,
       max: 1_000_000,
       integer: true,
     }),
-    maxReportDetails: parseNumber(process.env.WISBURG_SYNC_MAX_REPORT_DETAILS, 240, {
+    maxReportDetails: numberOf('WISBURG_SYNC_MAX_REPORT_DETAILS', 240, {
       min: 0,
       max: 1_000_000,
       integer: true,
     }),
-    maxArticleDetails: parseNumber(process.env.WISBURG_SYNC_MAX_ARTICLE_DETAILS, 240, {
+    maxArticleDetails: numberOf('WISBURG_SYNC_MAX_ARTICLE_DETAILS', 240, {
       min: 0,
       max: 1_000_000,
       integer: true,
     }),
-    concurrency: parseNumber(process.env.WISBURG_SYNC_CONCURRENCY, 4, { min: 1, max: 12, integer: true }),
+    concurrency: numberOf('WISBURG_SYNC_CONCURRENCY', 4, { min: 1, max: 12, integer: true }),
     adminToken: process.env.MATRIX_ADMIN_TOKEN?.trim() ?? '',
   },
 
   quota: {
-    dailyLimit: parseNumber(process.env.DAILY_TOOL_LIMIT, 1500, { min: 1, max: 1_000_000, integer: true }),
-    reserveRatio: parseNumber(process.env.QUOTA_RESERVE_RATIO, 0.1, { min: 0, max: 0.95 }),
+    dailyLimit: numberOf('DAILY_TOOL_LIMIT', 1500, { min: 1, max: 1_000_000, integer: true }),
+    reserveRatio: numberOf('QUOTA_RESERVE_RATIO', 0.1, { min: 0, max: 0.95 }),
     /**
      * 访客临时触发的调用（翻历史 K 线、加载更早的快讯、点开没人看过的品种）最多占可用额度的比例。
      * 其余留给常驻轮询，保证再怎么点也不会让所有人的行情停到第二天。
      */
-    onDemandRatio: parseNumber(process.env.QUOTA_ON_DEMAND_RATIO, 0.3, { min: 0, max: 1 }),
+    onDemandRatio: numberOf('QUOTA_ON_DEMAND_RATIO', 0.3, { min: 0, max: 1 }),
     /**
      * 额度要铺满多少小时。24 = 全天候常驻：
      *   86400s ÷ (1500 × 0.9) = 64s / 次，正好把日额度拉满且不会提前耗尽。
      */
-    sustainHours: parseNumber(process.env.SUSTAIN_HOURS, 24, { min: 0.25, max: 168 }),
+    sustainHours: numberOf('SUSTAIN_HOURS', 24, { min: 0.25, max: 168 }),
     /** 24/7 模式：没有任何浏览器连着也继续刷新，保证随时打开都是新的。 */
-    pollWhenIdle: parseBoolean(process.env.POLL_WHEN_IDLE, true),
+    pollWhenIdle: flagOf('POLL_WHEN_IDLE', true),
     /** 平时的覆盖范围：full 是全部品种，core 只盯核心的 9 个。页面上的按钮只能临时改。 */
-    scope: process.env.COVERAGE_SCOPE?.trim().toLowerCase() === 'core' ? ('core' as const) : ('full' as const),
+    scope: setting<Scope>('COVERAGE_SCOPE', 'full', (raw) => (['core', 'full'] as const).find((s) => s === raw.toLowerCase()) ?? null),
     /** 是否始终覆盖总览宇宙（而不是只覆盖当前订阅）。 */
-    alwaysOnUniverse: parseBoolean(process.env.ALWAYS_ON_UNIVERSE, true),
+    alwaysOnUniverse: flagOf('ALWAYS_ON_UNIVERSE', true),
     /** 前台聚焦品种的额外权重倍数。 */
-    focusBoost: parseNumber(process.env.FOCUS_BOOST, 6, { min: 0.1, max: 100 }),
+    focusBoost: numberOf('FOCUS_BOOST', 6, { min: 0.1, max: 100 }),
   },
 
-  watchlist: parseCodes(process.env.DEFAULT_WATCHLIST?.trim() || 'XAUUSD,XAGUSD,USOIL,UKOIL,USDCNH,USDJPY,EURUSD,COPPER'),
+  watchlist: setting('DEFAULT_WATCHLIST', parseCodes('XAUUSD,XAGUSD,USOIL,UKOIL,USDCNH,USDJPY,EURUSD,COPPER'), (raw) => {
+    const codes = parseCodes(raw);
+    return codes.length ? codes : null;
+  }),
 
   universe: UNIVERSE_CODES,
 
