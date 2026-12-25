@@ -36,6 +36,15 @@ test('列表：没有 date 行也能认；换行符是 \\r\\n 也能认', () => 
   assert.deepEqual(parseList('Found 0 reports:').items, []);
 });
 
+test('列表：个别条目没写日期也是一篇，不会并进上一篇的摘要；日期写成 null 当作没有', () => {
+  const missing = LIST.replace('[97089] 原油：库存回落\n  date: 2026-07-23T11:00:00+08:00', '[97089] 原油：库存回落\n  库存下降\n\n[97088] 铜：供应收紧\n  date: null');
+  for (const text of [missing, missing.replace('Found 2', 'Found 300')]) {
+    const page = parseList(text);
+    assert.deepEqual(page.items.map((i) => [i.id, i.time]), [['97090', '2026-07-23T12:34:56+08:00'], ['97089', ''], ['97088', '']]);
+    assert.equal(page.items[1].summary, '库存下降');
+  }
+});
+
 test('翻到底：游标写成 null、none 或干脆不写，都不再继续翻', () => {
   for (const end of ['Next cursor: null', 'Next cursor: None', 'Next cursor: -', 'No more pages']) {
     const page = parseList(`[1] 甲\n  date: 2026-07-23\n\n--- Page Info ---\n${end}`);
@@ -54,7 +63,9 @@ test('图表：标题、日期、图片、描述各归各位', () => {
     id: 'https://img.example/a.png', title: '美债收益率曲线', time: '2026-07-23T10:00:00+08:00', category: 'image',
     image: 'https://img.example/a.png', summary: '10年期减2年期',
   });
-  assert.equal(page.items[1].id, 'img-1');
+  assert.equal(page.items[1].id, '无图|2026-07-22');
+  const next = parseImages('title: 另一页的无图\n  date: 2026-07-21');
+  assert.notEqual(next.items[0].id, page.items[1].id, '每页都从头编号的话，后一页会盖掉前一页');
 });
 
 test('详情：正文里的 “- Date:” 之类的列表项不会覆盖发布时间，也不会混进字段', () => {
@@ -105,6 +116,45 @@ test('上游限流后，整个账户的入口一起停；翻页超限只是普�
   const deep = service(() => say('分页游标超出限制', true));
   await assert.rejects(deep.wisburg.listFeed({ after: '9999' }), (err) => err instanceof McpToolError && !(err instanceof McpRateLimitError));
   assert.ok(deep.ledger.canSpend('list-feed'));
+});
+
+test('看不懂的列表按失败算，不当成翻到底；明说没有内容的才是空页', async () => {
+  for (const text of ['服务繁忙，请刷新页面', '<html><body>502</body></html>', 'Found 100 reports:\n\n(97090) 格式变了', '{"error":"internal"}']) {
+    await assert.rejects(service(() => say(text)).wisburg.listReports('ib', { after: '5' }), (err) => err instanceof McpToolError && !(err instanceof McpRateLimitError), text);
+    await assert.rejects(service(() => say(text)).wisburg.listImages(), McpToolError, text);
+  }
+  for (const text of ['Found 0 reports:', 'No reports found.', '没有更多内容', '--- Page Info ---\nNext cursor: null']) {
+    assert.deepEqual((await service(() => say(text)).wisburg.listReports('ib')).items, [], text);
+  }
+});
+
+test('详情只收真正的那一篇：提示语、别的编号都不能存成正文', async () => {
+  const reply = (text) => service(() => say(text)).wisburg.getReport('97090', 'ib');
+  assert.equal((await reply('# 联储观察\n\n- ID: 97090\n\n正文')).content, '正文');
+  assert.equal((await reply('# 没写编号的\n\n正文')).id, '97090');
+  await assert.rejects(reply('服务维护中'), McpToolError);
+  await assert.rejects(reply('# 别的文章\n\n- ID: 97091\n\n正文'), /要的是 97090，返回的却是 97091/);
+});
+
+test('限流提示就算是一句普通文本，也按限流处理', async () => {
+  const { wisburg, ledger, asked } = service(() => say('请求过于频繁，请稍后再试'));
+  await assert.rejects(wisburg.getArticle('1'), McpRateLimitError);
+  assert.equal(ledger.canSpend('list-feed'), false);
+  assert.equal(asked.length, 1);
+});
+
+test('发给上游的参数：分类、编号、翻页游标、每页条数都对', async () => {
+  const { wisburg, asked } = service(({ tool }) => say(tool.startsWith('get-') ? '# 标题\n\n正文' : LIST));
+  await wisburg.listReports('ec', { first: 500, after: '7' });
+  await wisburg.getReport('12', 'ec');
+  await wisburg.getArticle('34');
+  await wisburg.listImages({ after: '3' }).catch(() => undefined);
+  assert.deepEqual(asked, [
+    { tool: 'list-earning-calls', args: { first: 100, after: '7' } },
+    { tool: 'get-report-detail', args: { id: 12, category: 'ec' } },
+    { tool: 'get-article-detail', args: { id: 34 } },
+    { tool: 'list-images', args: { after: '3' } },
+  ]);
 });
 
 test('重发的调用补记额度；空响应按失败算', async () => {

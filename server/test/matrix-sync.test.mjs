@@ -7,13 +7,14 @@ import test from 'node:test';
 import Database from 'better-sqlite3';
 
 import { QuotaLedger } from '../dist/core/quota.js';
-import { ResearchMatrix } from '../dist/matrix/store.js';
+import { ResearchMatrix, SyncBusyError } from '../dist/matrix/store.js';
 import { WisburgMatrixSync } from '../dist/matrix/sync.js';
 import { McpAuthError, McpRateLimitError, McpToolError, McpTransportError } from '../dist/mcp/client.js';
 
 const PAGE = 2;
 const LIMITS = { pageSize: PAGE, maxPagesPerSource: 100, maxTotalDetails: 100, maxReportDetails: 0, maxArticleDetails: 0, concurrency: 1 };
 const offline = () => new McpTransportError('unreachable', 'connect ECONNREFUSED');
+const timeout = () => new McpTransportError('timeout', '请求超时');
 
 /** 假的智堡：按时间倒序存一批研报，游标就是页码，新发布的内容会把旧内容往后挤。 */
 function archive(count) {
@@ -22,29 +23,42 @@ function archive(count) {
   let failAt = () => null;
   return {
     asked,
+    docs,
     publish(n) { for (let i = 0; i < n; i++) docs.unshift({ id: String(docs.length + 1), title: `第${docs.length + 1}篇`, time: '2026-07-02T00:00:00+08:00' }); },
     /** 让第几次列表调用失败；返回 null 表示都成功。 */
     breakOn(fn) { failAt = fn; },
-    async listReports(_category, { after }) {
+    async listReports(_category, { after, first = PAGE }) {
       const pageNo = Number(after ?? 1);
       asked.push(pageNo);
       const err = failAt(asked.length, pageNo);
       if (err) throw err;
-      const items = docs.slice((pageNo - 1) * PAGE, pageNo * PAGE);
-      const more = pageNo * PAGE < docs.length;
+      const items = docs.slice((pageNo - 1) * first, pageNo * first);
+      const more = pageNo * first < docs.length;
       return { items, next_cursor: more ? String(pageNo + 1) : null, has_more: more };
     },
   };
 }
+
+const clocked = new WeakSet();
 
 function setup(t, wisburg, { limit = 1_000 } = {}) {
   const matrix = new ResearchMatrix(':memory:');
   t.after(() => matrix.close());
   const ledger = new QuotaLedger(limit, 0, 24);
   const messages = [];
-  const run = (options = {}) => new WisburgMatrixSync(wisburg, ledger, matrix).run({
-    ...LIMITS, sources: ['report:ib'], onProgress: (e) => messages.push(e.message), ...options,
+  if (!clocked.has(t)) t.mock.timers.enable({ apis: ['Date'], now: Date.parse('2026-07-03T00:00:00+08:00') });
+  clocked.add(t);
+  // 每次请求过去一秒，两次同步之间隔一小时
+  const timed = new Proxy(wisburg, {
+    get: (target, name) => (typeof target[name] !== 'function' ? target[name] : (...args) => { t.mock.timers.tick(1_000); return target[name](...args); }),
   });
+  const run = async (options = {}) => {
+    const result = await new WisburgMatrixSync(timed, ledger, matrix).run({
+      ...LIMITS, sources: ['report:ib'], onProgress: (e) => messages.push(e.message), ...options,
+    });
+    t.mock.timers.tick(3_600_000);
+    return result;
+  };
   return { matrix, ledger, run, messages, state: () => matrix.getSyncState('report:ib') };
 }
 
@@ -91,14 +105,14 @@ test('检查新内容时中断一次，下次接着检查，不会退回去把�
   wisburg.breakOn((n) => (n === 2 ? offline() : null));
   const broken = await run();
   assert.equal(broken.failed, 1);
-  assert.deepEqual([state().completed, state().refreshing, state().cursor], [false, true, '2']);
+  assert.deepEqual([state().completed, state().cursor], [false, '2']);
 
   wisburg.breakOn(() => null);
   wisburg.asked.length = 0;
   await run();
   assert.ok(wisburg.asked.length <= 5, `只该再看几页，实际请求了 ${wisburg.asked.length} 页`);
   assert.equal(matrix.stats().documents, 46, '中断期间没取到的几页要补齐');
-  assert.deepEqual([state().completed, state().refreshing], [true, false]);
+  assert.equal(state().completed, true);
 });
 
 test('头页就失败也一样：保持“检查新内容”，不变成全库重扫', async (t) => {
@@ -106,12 +120,126 @@ test('头页就失败也一样：保持“检查新内容”，不变成全库�
   const { run, state } = setup(t, wisburg);
   await run();
   wisburg.breakOn(() => offline());
+  const before = state().caughtUpAt;
   await run();
-  assert.equal(state().refreshing, true);
+  assert.equal(state().caughtUpAt, before);
   wisburg.breakOn(() => null);
   wisburg.asked.length = 0;
   await run();
   assert.deepEqual(wisburg.asked, [1]);
+});
+
+/** 上游有、库里没有的编号。 */
+const lost = (matrix, wisburg) => wisburg.docs.filter((d) => !matrix.getDocument(`report:ib:${d.id}`)).map((d) => d.id);
+
+test('检查新内容时断线，第二天又发布了满满一页：断点位置上全是见过的，也不能当成查完了', async (t) => {
+  const wisburg = archive(40);
+  const { matrix, run } = setup(t, wisburg);
+  await run();
+  wisburg.publish(12);
+  wisburg.asked.length = 0;
+  wisburg.breakOn((n) => (n === 3 ? offline() : null));
+  await run();
+  wisburg.breakOn(() => null);
+  wisburg.publish(PAGE);
+  await run();
+  assert.deepEqual(lost(matrix, wisburg), []);
+  assert.equal(matrix.stats().lastRun.status, 'complete');
+});
+
+test('首次同步分好几天跑完，期间一直有新内容：一篇都不漏', async (t) => {
+  const wisburg = archive(40);
+  const { matrix, run } = setup(t, wisburg);
+  for (let day = 0; day < 12; day++) {
+    await run({ maxPagesPerSource: 6 });
+    wisburg.publish(PAGE * 2);
+  }
+  await run();
+  assert.deepEqual(lost(matrix, wisburg), []);
+});
+
+test('内容已入库、检查点还没写成就中断：下次重新看过，不漏', async (t) => {
+  const wisburg = archive(40);
+  const { matrix, run } = setup(t, wisburg);
+  await run();
+  wisburg.publish(12);
+  const save = matrix.saveSyncState;
+  let saves = 0;
+  matrix.saveSyncState = function (state) {
+    if (++saves === 2) throw new Error('database or disk is full');
+    return save.call(this, state);
+  };
+  await assert.rejects(run(), /disk is full/);
+  matrix.saveSyncState = () => { throw new Error('database or disk is full'); };
+  await assert.rejects(run(), /disk is full/);
+  delete matrix.saveSyncState;
+  await run();
+  assert.deepEqual(lost(matrix, wisburg), []);
+});
+
+test('中途改了每页条数：页码对不上原来的位置，从头翻过，不跳过一段', async (t) => {
+  const wisburg = archive(40);
+  const { matrix, run } = setup(t, wisburg);
+  await run({ maxPagesPerSource: 5 });
+  await run({ pageSize: PAGE * 4 });
+  assert.deepEqual(lost(matrix, wisburg), []);
+});
+
+test('某一页读不懂：停在原地并记为失败，下次从这一页接着翻', async (t) => {
+  const wisburg = archive(40);
+  const { matrix, run, state } = setup(t, wisburg);
+  wisburg.breakOn((_n, page) => (page === 5 ? new McpToolError('list', '返回的内容看不懂：服务繁忙') : null));
+  const broken = await run();
+  assert.deepEqual([broken.failed, state().completed, state().cursor], [1, false, '5']);
+  assert.equal(matrix.stats().lastRun.status, 'partial');
+  wisburg.breakOn(() => null);
+  await run();
+  assert.deepEqual(lost(matrix, wisburg), []);
+});
+
+test('--reset-lists 从头重翻全部历史，补得回上游后来插到旧位置的内容', async (t) => {
+  const wisburg = archive(20);
+  const { matrix, run } = setup(t, wisburg);
+  await run();
+  wisburg.docs.splice(15, 0, { id: '900', title: '补录的旧文章', time: '2026-01-01T00:00:00+08:00' });
+  await run();
+  assert.deepEqual(lost(matrix, wisburg), ['900'], '平时只看头几页，看不到它');
+  await run({ forceLists: true });
+  assert.deepEqual(lost(matrix, wisburg), []);
+});
+
+test('收到停止信号：做完手上这一页就停，写明没做完，下次接着来', async (t) => {
+  const wisburg = archive(20);
+  const { matrix, run, state, messages } = setup(t, wisburg);
+  const result = await run({ shouldStop: () => wisburg.asked.length >= 3 });
+  assert.deepEqual([result.stopped, wisburg.asked, state().cursor], [true, [1, 2, 3], '4']);
+  assert.equal(matrix.stats().lastRun.status, 'partial');
+  assert.match(messages.at(-1), /已安全停止/);
+});
+
+test('写库失败时其余来源也停下，不再白花额度', async (t) => {
+  let calls = 0;
+  const page = async () => { calls++; await new Promise((r) => setTimeout(r, 1)); return { items: [{ id: String(calls), title: 'x', time: '' }], next_cursor: String(calls), has_more: true }; };
+  const { matrix, run } = setup(t, { listReports: page, listFeed: page, listArticles: page });
+  let writes = 0;
+  const upsert = matrix.upsertWisburgItem.bind(matrix);
+  matrix.upsertWisburgItem = (...args) => { if (++writes > 4) throw new Error('database or disk is full'); return upsert(...args); };
+  await assert.rejects(run({ sources: ['report:ib', 'feed', 'article'], concurrency: 3 }), /disk is full/);
+  assert.equal(matrix.stats().lastRun.status, 'failed');
+  await new Promise((r) => setTimeout(r, 30));
+  assert.ok(calls <= 9, `写不进去之后还请求了，共 ${calls} 次`);
+});
+
+test('同一个库同时只许一个同步；对方太久没动静就接手，对方醒来后自己停下', async (t) => {
+  const wisburg = archive(20);
+  const { matrix, run } = setup(t, wisburg);
+  const other = matrix.startRun({});
+  await assert.rejects(run(), SyncBusyError);
+  assert.equal(wisburg.asked.length, 0);
+  assert.equal(matrix.heartbeat(other), true);
+  t.mock.timers.tick(120_000);
+  await run();
+  assert.equal(matrix.heartbeat(other), false);
 });
 
 test('翻到智堡允许的最深一页算完成；同一个游标反复出现也会停', async (t) => {
@@ -168,6 +296,26 @@ test('断线不算文档的错：很快停手，恢复后每一篇都还能补�
   assert.equal(matrix.countPending('report'), 0);
 });
 
+test('上游慢得全都超时：几轮下来也不放弃任何一篇，恢复后全部补上', async (t) => {
+  let slow = true;
+  const { details, matrix } = withDocuments(t, 20, async (id) => { if (slow) throw timeout(); return detail(id); });
+  for (let day = 0; day < 5; day++) {
+    const result = await details({ concurrency: 4 });
+    assert.ok(result.reportDetailCalls <= 8, `等不到回音时还打了 ${result.reportDetailCalls} 次`);
+  }
+  slow = false;
+  await details();
+  assert.deepEqual([matrix.countPending('report'), matrix.stats().complete], [0, 20]);
+});
+
+test('别的都取得到、唯独一篇总超时：试三次后放弃，而且不挡在别人前面', async (t) => {
+  const asked = [];
+  const { details, matrix } = withDocuments(t, 6, async (id) => { asked.push(id); if (id === '1') throw timeout(); return detail(id); });
+  for (let day = 0; day < 6; day++) await details({ maxReportDetails: 2 });
+  assert.deepEqual(asked, ['1', '2', '3', '4', '5', '6', '1', '1', '1'].slice(0, asked.length), '失败过的排到最后');
+  assert.equal(matrix.stats().complete, 5);
+});
+
 test('凭证失效时一次就停；同一篇真的坏了，试三次后不再浪费额度', async (t) => {
   const denied = withDocuments(t, 10, async () => { throw new McpAuthError(401); });
   assert.equal((await denied.details()).reportDetailCalls, 1);
@@ -198,6 +346,7 @@ test('上次被强行结束的记录不会永远显示“进行中”', async (t
   const { matrix, run } = setup(t, archive(1));
   const stale = matrix.startRun({});
   assert.equal(matrix.stats().lastRun.status, 'running');
+  t.mock.timers.tick(120_000);
   const { runId } = await run();
   assert.ok(runId > stale);
   assert.equal(matrix.stats().lastRun.status, 'complete');
@@ -211,15 +360,16 @@ test('旧版本建的库能直接打开续用，断点信息不丢', (t) => {
   for (const id of ['1', '2', '3']) fresh.upsertWisburgItem('feed', { id, title: `旧标题第${id}篇`, time: '' });
   fresh.close();
   const raw = new Database(file);
-  raw.exec('ALTER TABLE matrix_sync_state DROP COLUMN refreshing');
-  raw.exec('ALTER TABLE matrix_documents DROP COLUMN fts_rowid');
-  raw.exec("INSERT INTO matrix_sync_state (source, cursor, completed, pages, items, calls, last_synced_at) VALUES ('feed', '7', 0, 6, 600, 6, 1)");
+  raw.exec('ALTER TABLE matrix_sync_state DROP COLUMN page_size; ALTER TABLE matrix_sync_state DROP COLUMN caught_up_at');
+  raw.exec('ALTER TABLE matrix_runs DROP COLUMN heartbeat_at; ALTER TABLE matrix_documents DROP COLUMN fts_rowid; PRAGMA user_version = 0');
+  raw.exec("INSERT INTO matrix_sync_state (source, cursor, completed, pages, items, calls, last_synced_at) VALUES ('feed', '7', 0, 6, 600, 6, 1), ('daily', NULL, 1, 6, 600, 6, 1234)");
   raw.close();
 
   const matrix = new ResearchMatrix(file);
-  assert.deepEqual([matrix.getSyncState('feed').cursor, matrix.getSyncState('feed').refreshing], ['7', false]);
-  matrix.saveSyncState({ ...matrix.getSyncState('feed'), refreshing: true });
-  assert.equal(matrix.getSyncState('feed').refreshing, true);
+  assert.deepEqual([matrix.getSyncState('feed').cursor, matrix.getSyncState('feed').caughtUpAt], ['7', 0]);
+  assert.equal(matrix.getSyncState('daily').caughtUpAt, 1234, '翻完过的不能重扫全库');
+  matrix.saveSyncState({ ...matrix.getSyncState('feed'), pageSize: 50, caughtUpAt: 99 });
+  assert.deepEqual([matrix.getSyncState('feed').pageSize, matrix.getSyncState('feed').caughtUpAt], [50, 99]);
   // 旧库的索引行号要补齐，否则改标题后新旧两份都搜得到
   matrix.upsertWisburgItem('feed', { id: '2', title: '新标题第二篇', time: '' });
   assert.deepEqual(matrix.search({ query: '旧标题' }).items.map((i) => i.externalId).sort(), ['1', '3']);

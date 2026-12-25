@@ -39,9 +39,11 @@ export type Dimension = (typeof DIMENSIONS)[number];
 export interface MatrixSyncState {
   source: string;
   cursor: string | null;
+  /** cursor 是页码，只在每页条数不变时有意义；0 表示旧版本留下的，不知道。 */
+  pageSize: number;
   completed: boolean;
-  /** 历史已经翻完过一遍，这次只是从头检查新内容；中断后要接着检查，而不是重扫全库。 */
-  refreshing: boolean;
+  /** 上一次从头到尾翻完的时间，0 表示还没翻完过。那之前入库的才算“这一页都是旧的，后面不用看了”。 */
+  caughtUpAt: number;
   pages: number;
   items: number;
   calls: number;
@@ -68,7 +70,7 @@ export interface MatrixStats {
   databaseBytes: number;
   byKind: Array<{ key: string; count: number }>;
   byCategory: Array<{ key: string; count: number }>;
-  sync: Array<Omit<MatrixSyncState, 'completed' | 'refreshing'> & { completed: number }>;
+  sync: Array<Omit<MatrixSyncState, 'completed' | 'caughtUpAt' | 'pageSize'> & { completed: number }>;
   lastRun: MatrixRun | null;
 }
 
@@ -103,6 +105,25 @@ export interface ResearchMatrixOptions {
   /** 缓存专用部署：数据库必须已存在，源文件只读且禁止迁移和业务写入。 */
   readOnly?: boolean;
 }
+
+/** 已经有一个同步在写这个库。 */
+export class SyncBusyError extends Error {}
+
+/** 同步每隔这么久报一次平安；超过租期没动静，就当它已经被强行结束。 */
+export const HEARTBEAT_MS = 20_000;
+const LEASE_MS = 90_000;
+
+const SCHEMA_VERSION = 2;
+const CREATE_FTS = `
+  CREATE VIRTUAL TABLE IF NOT EXISTS matrix_fts USING fts5(
+    doc_key UNINDEXED,
+    title,
+    summary,
+    conclusion,
+    content,
+    tokenize='trigram'
+  );
+`;
 
 /** 可迁移的智堡研究 SQLite 矩阵。数据库文件只落在 STATE_DIR，不进入 Git。 */
 export class ResearchMatrix {
@@ -166,10 +187,11 @@ export class ResearchMatrix {
       throw error;
     }
 
-    this.upsertMetadataTx = this.db.transaction((input: MatrixDocumentInput) => this.upsertMetadataInner(input));
+    // 事务里都是先读后写。不一开始就拿写锁的话，中途有别的进程写过，SQLite 会直接报 database is locked，连等都不等
+    this.upsertMetadataTx = this.db.transaction((input: MatrixDocumentInput) => this.upsertMetadataInner(input)).immediate;
     this.upsertDetailTx = this.db.transaction((docKey: string, detail: WisburgDetail) =>
       this.upsertDetailInner(docKey, detail),
-    );
+    ).immediate;
   }
 
   close(): void {
@@ -177,28 +199,33 @@ export class ResearchMatrix {
     if (this.runtimeDir) fs.rmSync(this.runtimeDir, { recursive: true, force: true });
   }
 
+  /** 重新抽取全部结论和标签，全文索引推倒重建；回退到旧版本写过几天再升级回来，留下的重复索引也靠它清掉。 */
   reindex(): number {
-    const rows = this.db
-      .prepare('SELECT doc_key, title, summary, content FROM matrix_documents ORDER BY rowid')
-      .all() as Array<{ doc_key: string; title: string; summary: string; content: string }>;
-    const run = this.db.transaction(() => {
-      for (const row of rows) {
-        const analysis = analyzeResearch(row.title, row.summary, row.content);
-        this.db.prepare('UPDATE matrix_documents SET conclusion = ? WHERE doc_key = ?').run(analysis.conclusion, row.doc_key);
-        this.replaceTags(row.doc_key, analysis.tags);
-        this.refreshFts(row.doc_key);
-      }
-    });
-    run();
-    return rows.length;
+    return this.db
+      .transaction(() => {
+        this.db.exec(`DROP TABLE matrix_fts; ${CREATE_FTS} UPDATE matrix_documents SET fts_rowid = NULL;`);
+        const keys = this.db.prepare('SELECT doc_key FROM matrix_documents ORDER BY rowid').pluck().all() as string[];
+        const read = this.db.prepare('SELECT title, summary, content FROM matrix_documents WHERE doc_key = ?');
+        for (const key of keys) {
+          const { title, summary, content } = read.get(key) as { title: string; summary: string; content: string };
+          const analysis = analyzeResearch(title, summary, content);
+          this.db.prepare('UPDATE matrix_documents SET conclusion = ? WHERE doc_key = ?').run(analysis.conclusion, key);
+          this.replaceTags(key, analysis.tags);
+          this.refreshFts(key);
+        }
+        return keys.length;
+      })
+      .immediate();
   }
 
   upsertMetadata(input: MatrixDocumentInput): void {
     this.upsertMetadataTx(input);
   }
 
-  hasDocument(docKey: string): boolean {
-    return Boolean(this.db.prepare('SELECT 1 FROM matrix_documents WHERE doc_key = ?').get(docKey));
+  /** 第一次入库的时间，没有这篇时返回 null。 */
+  firstSeenAt(docKey: string): number | null {
+    const seen = this.db.prepare('SELECT first_seen_at FROM matrix_documents WHERE doc_key = ?').pluck().get(docKey);
+    return (seen as number | undefined) ?? null;
   }
 
   upsertWisburgItem(source: string, item: WisburgItem): string {
@@ -231,6 +258,12 @@ export class ResearchMatrix {
       .run(countAttempt ? 1 : 0, error.slice(0, 1_000), Date.now(), docKey);
   }
 
+  /** 给一篇记一次失败，记满三次就不再取它。 */
+  countDetailAttempt(docKey: string): void {
+    this.db.prepare('UPDATE matrix_documents SET detail_attempts = detail_attempts + 1 WHERE doc_key = ?').run(docKey);
+  }
+
+  /** 失败过的排到最后，免得几篇取不动的一直挡在前面。 */
   pendingDetails(kind: 'report' | 'article', limit: number): PendingDetail[] {
     return this.db
       .prepare(
@@ -240,6 +273,7 @@ export class ResearchMatrix {
            AND detail_status != 'complete'
            AND detail_attempts < 3
          ORDER BY
+           detail_status = 'error',
            CASE category
              WHEN 'company' THEN 0
              WHEN 'ib' THEN 1
@@ -271,8 +305,9 @@ export class ResearchMatrix {
       | {
           source: string;
           cursor: string | null;
+          page_size: number;
           completed: number;
-          refreshing: number;
+          caught_up_at: number;
           pages: number;
           items: number;
           calls: number;
@@ -284,8 +319,9 @@ export class ResearchMatrix {
       ? {
           source: row.source,
           cursor: row.cursor,
+          pageSize: row.page_size,
           completed: Boolean(row.completed),
-          refreshing: Boolean(row.refreshing),
+          caughtUpAt: row.caught_up_at,
           pages: row.pages,
           items: row.items,
           calls: row.calls,
@@ -295,8 +331,9 @@ export class ResearchMatrix {
       : {
           source,
           cursor: null,
+          pageSize: 0,
           completed: false,
-          refreshing: false,
+          caughtUpAt: 0,
           pages: 0,
           items: 0,
           calls: 0,
@@ -309,20 +346,21 @@ export class ResearchMatrix {
     this.db
       .prepare(
         `INSERT INTO matrix_sync_state
-          (source, cursor, completed, refreshing, pages, items, calls, last_synced_at, last_error)
+          (source, cursor, page_size, completed, caught_up_at, pages, items, calls, last_synced_at, last_error)
          VALUES
-          (@source, @cursor, @completed, @refreshing, @pages, @items, @calls, @lastSyncedAt, @lastError)
+          (@source, @cursor, @pageSize, @completed, @caughtUpAt, @pages, @items, @calls, @lastSyncedAt, @lastError)
          ON CONFLICT(source) DO UPDATE SET
           cursor = excluded.cursor,
+          page_size = excluded.page_size,
           completed = excluded.completed,
-          refreshing = excluded.refreshing,
+          caught_up_at = excluded.caught_up_at,
           pages = excluded.pages,
           items = excluded.items,
           calls = excluded.calls,
           last_synced_at = excluded.last_synced_at,
           last_error = excluded.last_error`,
       )
-      .run({ ...state, completed: state.completed ? 1 : 0, refreshing: state.refreshing ? 1 : 0 });
+      .run({ ...state, completed: state.completed ? 1 : 0 });
   }
 
   resetSyncState(source?: string): void {
@@ -330,16 +368,39 @@ export class ResearchMatrix {
     else this.db.prepare('DELETE FROM matrix_sync_state').run();
   }
 
+  /** 登记一次同步。同一个库同时只许跑一个：两边各翻各的会互相覆盖检查点，中间的新内容就漏了。 */
   startRun(options: Record<string, unknown>): number {
-    // 上次进程被强行结束时，记录会永远停在“进行中”
+    return this.db
+      .transaction(() => {
+        const now = Date.now();
+        const other = this.db
+          .prepare(`SELECT 1 FROM matrix_runs WHERE status = 'running' AND heartbeat_at > ?`)
+          .get(now - LEASE_MS);
+        if (other) throw new SyncBusyError('已经有一个同步在写这个库；如果它刚被强行结束，请过两分钟再试');
+        this.interruptRuns();
+        const result = this.db
+          .prepare(
+            `INSERT INTO matrix_runs (started_at, heartbeat_at, status, options_json)
+             VALUES (?, ?, 'running', ?)`,
+          )
+          .run(now, now, JSON.stringify(options));
+        return Number(result.lastInsertRowid);
+      })
+      .immediate();
+  }
+
+  /** 报一次平安。返回 false 说明太久没动静（比如电脑睡着了），已经被别的同步接手，该停下来了。 */
+  heartbeat(id: number): boolean {
+    return (
+      this.db
+        .prepare(`UPDATE matrix_runs SET heartbeat_at = ? WHERE id = ? AND status = 'running'`)
+        .run(Date.now(), id).changes > 0
+    );
+  }
+
+  /** 被强行结束的同步不会自己收尾，记录会永远停在“进行中”。 */
+  interruptRuns(): void {
     this.db.prepare(`UPDATE matrix_runs SET status = 'interrupted' WHERE status = 'running'`).run();
-    const result = this.db
-      .prepare(
-        `INSERT INTO matrix_runs (started_at, status, options_json)
-         VALUES (?, 'running', ?)`,
-      )
-      .run(Date.now(), JSON.stringify(options));
-    return Number(result.lastInsertRowid);
   }
 
   finishRun(
@@ -529,7 +590,23 @@ export class ResearchMatrix {
     return { ...document, fields: safeJson(row.fields_json), tags: this.tagsFor(docKey) };
   }
 
+  /** 建表和升级。放在一个事务里：要么全做完，要么没动过；两个进程同时打开旧库时，后到的等前一个做完。 */
   private migrate(): void {
+    const version = () => this.db.pragma('user_version', { simple: true });
+    if (version() === SCHEMA_VERSION) return;
+    this.db.pragma('busy_timeout = 60000');
+    this.db
+      .transaction(() => {
+        if (version() === SCHEMA_VERSION) return;
+        this.createTables();
+        this.upgradeTables();
+        this.db.pragma(`user_version = ${SCHEMA_VERSION}`);
+      })
+      .immediate();
+    this.db.pragma('busy_timeout = 5000');
+  }
+
+  private createTables(): void {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS matrix_documents (
         doc_key TEXT PRIMARY KEY,
@@ -592,31 +669,33 @@ export class ResearchMatrix {
         error TEXT
       );
 
-      CREATE VIRTUAL TABLE IF NOT EXISTS matrix_fts USING fts5(
-        doc_key UNINDEXED,
-        title,
-        summary,
-        conclusion,
-        content,
-        tokenize='trigram'
-      );
+      ${CREATE_FTS}
     `);
+  }
+
+  /** 第一版建的表缺的列在这里补。 */
+  private upgradeTables(): void {
     const missing = (table: string, name: string) =>
       !(this.db.pragma(`table_info(${table})`) as Array<{ name: string }>).some((column) => column.name === name);
-    // 旧库没有这一列。旧库里“翻完过又中断”的来源已经分不清，只能照旧按没翻完处理
-    if (missing('matrix_sync_state', 'refreshing')) {
-      this.db.exec('ALTER TABLE matrix_sync_state ADD COLUMN refreshing INTEGER NOT NULL DEFAULT 0');
+    if (missing('matrix_sync_state', 'caught_up_at')) {
+      // 旧库里“翻完过又中断”的来源已经分不清，只能照旧按没翻完处理
+      this.db.exec(`
+        ALTER TABLE matrix_sync_state ADD COLUMN page_size INTEGER NOT NULL DEFAULT 0;
+        ALTER TABLE matrix_sync_state ADD COLUMN caught_up_at INTEGER NOT NULL DEFAULT 0;
+        UPDATE matrix_sync_state SET caught_up_at = last_synced_at WHERE completed = 1;
+      `);
+    }
+    if (missing('matrix_runs', 'heartbeat_at')) {
+      this.db.exec('ALTER TABLE matrix_runs ADD COLUMN heartbeat_at INTEGER NOT NULL DEFAULT 0');
     }
     // 全文索引表按 doc_key 找一行要扫整张表，库越大写得越慢，所以记住每篇在索引里的行号
     if (missing('matrix_documents', 'fts_rowid')) {
-      this.db.transaction(() => {
-        this.db.exec(`
-          ALTER TABLE matrix_documents ADD COLUMN fts_rowid INTEGER;
-          UPDATE matrix_documents SET fts_rowid = f.id
-            FROM (SELECT rowid AS id, doc_key FROM matrix_fts) AS f
-            WHERE f.doc_key = matrix_documents.doc_key;
-        `);
-      })();
+      this.db.exec(`
+        ALTER TABLE matrix_documents ADD COLUMN fts_rowid INTEGER;
+        UPDATE matrix_documents SET fts_rowid = f.id
+          FROM (SELECT rowid AS id, doc_key FROM matrix_fts) AS f
+          WHERE f.doc_key = matrix_documents.doc_key;
+      `);
     }
   }
 
@@ -736,7 +815,10 @@ export class ResearchMatrix {
     const row = this.db
       .prepare('SELECT title, summary, conclusion, content, fts_rowid FROM matrix_documents WHERE doc_key = ?')
       .get(docKey) as { title: string; summary: string; conclusion: string; content: string; fts_rowid: number | null };
-    if (row.fts_rowid !== null) this.db.prepare('DELETE FROM matrix_fts WHERE rowid = ?').run(row.fts_rowid);
+    // 旧版本写过的行，记下的行号可能已经指向别的文档，核对一下再删
+    if (row.fts_rowid !== null) {
+      this.db.prepare('DELETE FROM matrix_fts WHERE rowid = ? AND doc_key = ?').run(row.fts_rowid, docKey);
+    }
     const { lastInsertRowid } = this.db
       .prepare('INSERT INTO matrix_fts (doc_key, title, summary, conclusion, content) VALUES (?, ?, ?, ?, ?)')
       .run(docKey, row.title, row.summary, row.conclusion, row.content);

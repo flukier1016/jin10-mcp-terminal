@@ -11,7 +11,14 @@ import {
   type WisburgTool,
   WISBURG_TOOLS,
 } from '../mcp/wisburg.js';
-import { sourceDescriptor, type MatrixStats, type MatrixSyncState, type ResearchMatrix } from './store.js';
+import {
+  HEARTBEAT_MS,
+  sourceDescriptor,
+  SyncBusyError,
+  type MatrixStats,
+  type MatrixSyncState,
+  type ResearchMatrix,
+} from './store.js';
 
 export interface MatrixSyncOptions {
   pageSize: number;
@@ -22,6 +29,8 @@ export interface MatrixSyncOptions {
   concurrency: number;
   forceLists?: boolean;
   sources?: string[];
+  /** 库正被另一个同步占着时最多等多久，默认不等。 */
+  patienceMs?: number;
   shouldStop?: () => boolean;
   onProgress?: (event: MatrixSyncProgress) => void;
 }
@@ -60,7 +69,7 @@ interface Circuit {
 type NormalizedOptions = ReturnType<typeof normalizeOptions>;
 
 const DETAIL_SOURCES = ['report-detail', 'article-detail'];
-/** 连着这么多次连不上智堡就先停：问题在线路或凭证上，换一篇再试也没用。 */
+/** 连着这么多次连不上或等不到回音就先停：问题在线路或凭证上，换一篇再试也没用。 */
 const OUTAGE_PATIENCE = 3;
 /** 连着这么多篇内容本身取不到也停，多半是接口变了。 */
 const FAILURE_PATIENCE = 12;
@@ -85,7 +94,7 @@ export class WisburgMatrixSync {
     const known = [...allSpecs.map((spec) => spec.source), ...DETAIL_SOURCES];
     const unknown = (normalized.sources ?? []).filter((source) => !known.includes(source));
     if (unknown.length) throw new Error(`未知的同步来源 ${unknown.join('、')}，可选 ${known.join('、')}`);
-    const runId = this.matrix.startRun({
+    const runId = await this.begin(normalized, {
       pageSize: normalized.pageSize,
       maxPagesPerSource: normalized.maxPagesPerSource,
       maxTotalDetails: normalized.maxTotalDetails,
@@ -95,6 +104,17 @@ export class WisburgMatrixSync {
       forceLists: Boolean(normalized.forceLists),
       sources: normalized.sources ?? null,
     });
+    let taken = false;
+    const heartbeat = setInterval(() => {
+      try {
+        taken = !this.matrix.heartbeat(runId);
+      } catch {
+        // 库正忙，下次再报；真出了问题，后面写数据时自然会抛出来
+      }
+    }, HEARTBEAT_MS);
+    heartbeat.unref();
+    const shouldStop = normalized.shouldStop;
+    normalized.shouldStop = () => taken || shouldStop();
 
     let listCalls = 0;
     let listedItems = 0;
@@ -206,6 +226,20 @@ export class WisburgMatrixSync {
       };
       this.matrix.finishRun(runId, 'failed', result, message);
       throw error;
+    } finally {
+      clearInterval(heartbeat);
+    }
+  }
+
+  private async begin(options: NormalizedOptions, record: Record<string, unknown>): Promise<number> {
+    const deadline = Date.now() + options.patienceMs;
+    for (;;) {
+      try {
+        return this.matrix.startRun(record);
+      } catch (error) {
+        if (!(error instanceof SyncBusyError) || Date.now() >= deadline || options.shouldStop()) throw error;
+        await new Promise((resolve) => setTimeout(resolve, Math.min(1_000, options.patienceMs)));
+      }
     }
   }
 
@@ -248,8 +282,11 @@ export class WisburgMatrixSync {
    * 同步一个列表来源。
    *
    * 历史没翻完：从断点往更旧的方向接着翻。
-   * 历史翻完过：从头检查新内容，遇到整页旧数据就停，避免每天重扫全库；
+   * 历史翻完过：从头检查新内容，翻到整页都是上次翻完之前就有的才停，不必每天重扫全库；
    * 这一步中断后也从断点接着检查，不会退回到重扫。
+   *
+   * 只看“这一页有没有新的”不够：上次中断前已经存下的几页，会被之后的新内容挤到断点的位置上，
+   * 整页都见过却不代表后面没有漏的。
    */
   private async syncSource(
     spec: SourceSpec,
@@ -259,7 +296,9 @@ export class WisburgMatrixSync {
     const tally = { calls: 0, items: 0, failed: 0 };
     if (options.forceLists) this.matrix.resetSyncState(spec.source);
     const saved = this.matrix.getSyncState(spec.source);
-    const recheck = (state: MatrixSyncState) => ({ ...state, cursor: null, completed: false, refreshing: true });
+    // 每页条数变了，页码就对不上原来的位置，从头翻一遍才不会跳过一段
+    if (saved.pageSize && saved.pageSize !== options.pageSize) saved.cursor = null;
+    const recheck = (state: MatrixSyncState) => ({ ...state, cursor: null, completed: false });
 
     let state = await this.walkPages(spec, saved.completed ? recheck(saved) : saved, options, circuit, tally);
     // 接着上次的断点翻完之后，头部在这段时间里可能又有新内容
@@ -288,8 +327,9 @@ export class WisburgMatrixSync {
         message: `${spec.source} ${message}`,
       });
     const save = (patch: Partial<MatrixSyncState>) => {
-      state = { ...state, ...patch, lastSyncedAt: Date.now() };
-      if (state.completed) state = { ...state, cursor: null, refreshing: false };
+      const now = Date.now();
+      state = { ...state, ...patch, pageSize: options.pageSize, lastSyncedAt: now };
+      if (state.completed) state = { ...state, cursor: null, caughtUpAt: now };
       this.matrix.saveSyncState(state);
     };
 
@@ -333,10 +373,18 @@ export class WisburgMatrixSync {
       }
 
       let newItems = 0;
-      for (const item of page.items) {
-        const docKey = sourceDescriptor(spec.source, item.id).docKey;
-        if (!this.matrix.hasDocument(docKey)) newItems += 1;
-        this.matrix.upsertWisburgItem(spec.source, item);
+      let settled = state.caughtUpAt > 0;
+      try {
+        for (const item of page.items) {
+          const seen = this.matrix.firstSeenAt(sourceDescriptor(spec.source, item.id).docKey);
+          if (seen === null) newItems += 1;
+          if (seen === null || seen > state.caughtUpAt) settled = false;
+          this.matrix.upsertWisburgItem(spec.source, item);
+        }
+      } catch (error) {
+        // 写库失败（磁盘满、库损坏）是本机的问题，其余来源也不必再花额度
+        circuit.open = true;
+        throw error;
       }
       tally.items += newItems;
 
@@ -346,7 +394,7 @@ export class WisburgMatrixSync {
         !next ||
         page.items.length === 0 ||
         next === cursor ||
-        (state.refreshing && newItems === 0);
+        settled;
       save({
         cursor: next,
         completed,
@@ -377,6 +425,8 @@ export class WisburgMatrixSync {
     let failed = 0;
     let badDocuments = 0;
     let outages = 0;
+    /** 这一轮还没有一篇成功过，分不清是线路慢还是它们太大，先不记在它们头上。 */
+    const slow: string[] = [];
 
     const worker = async () => {
       while (!options.shouldStop() && !circuit.open && this.ledger.canSpend(tool) && calls < budget) {
@@ -390,9 +440,11 @@ export class WisburgMatrixSync {
         ).catch((error: unknown) => {
           failed += 1;
           const limited = isAccountLimit(error);
+          const timeout = error instanceof McpTransportError && error.kind === 'timeout';
           const outage = isOutage(error);
-          // 限流和断线不代表这篇文档坏了，不占用它的三次内容重试机会
-          this.matrix.markDetailError(item.doc_key, messageOf(error), !limited && !outage);
+          // 限流和断线不代表这篇文档坏了，不占用它的三次机会；超时要看同一轮里别的文档取不取得到
+          this.matrix.markDetailError(item.doc_key, messageOf(error), timeout ? completed > 0 : !limited && !outage);
+          if (timeout && !completed) slow.push(item.doc_key);
           if (limited) this.trip(circuit, true);
           else if (error instanceof McpAuthError || (outage && ++outages >= OUTAGE_PATIENCE)) this.trip(circuit, false);
           else if (!outage && ++badDocuments >= FAILURE_PATIENCE) this.trip(circuit, false);
@@ -409,6 +461,7 @@ export class WisburgMatrixSync {
           completed += 1;
           badDocuments = 0;
           outages = 0;
+          for (const key of slow.splice(0)) this.matrix.countDetailAttempt(key);
         }
         if ((completed + failed) % 20 === 0 || completed + failed === pending.length) {
           options.onProgress({
@@ -441,9 +494,9 @@ export class WisburgMatrixSync {
   }
 }
 
-/** 连不上、网关报错、凭证失效：问题不在这篇文档。超时除外，有的文档就是大到每次都超时。 */
+/** 连不上、网关报错、凭证失效：问题不在这篇文档。 */
 function isOutage(error: unknown): boolean {
-  return error instanceof McpTransportError && error.kind !== 'timeout' && error.kind !== 'malformed';
+  return error instanceof McpTransportError && error.kind !== 'malformed';
 }
 
 const messageOf = (error: unknown): string => (error instanceof Error ? error.message : String(error));
@@ -457,6 +510,7 @@ function normalizeOptions(options: MatrixSyncOptions) {
     maxReportDetails: Math.max(0, Math.trunc(options.maxReportDetails)),
     maxArticleDetails: Math.max(0, Math.trunc(options.maxArticleDetails)),
     concurrency: Math.min(12, Math.max(1, Math.trunc(options.concurrency))),
+    patienceMs: options.patienceMs ?? 0,
     shouldStop: options.shouldStop ?? (() => false),
     onProgress: options.onProgress ?? (() => undefined),
   };

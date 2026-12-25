@@ -109,8 +109,8 @@ export class WisburgService {
     private readonly ledger: QuotaLedger,
   ) {}
 
-  /** 智堡工具返回纯文本，这里拿原始文本而不是 structuredContent。 */
-  private async callText(tool: WisburgTool, args: Record<string, unknown>): Promise<string> {
+  /** 智堡工具返回纯文本，这里解析原始文本而不是 structuredContent；parse 看不懂时抛错，和上游报错同等对待。 */
+  private async call<T>(tool: WisburgTool, args: Record<string, unknown>, parse: (text: string) => T): Promise<T> {
     if (!this.ledger.canSpend(tool)) {
       throw new LocalBudgetError(tool, `本地额度保护：今日 ${tool} 剩余调用次数不足`);
     }
@@ -131,7 +131,7 @@ export class WisburgService {
           : new McpToolError(tool, detail);
       }
       if (!text) throw new McpToolError(tool, '响应为空');
-      return text;
+      return parse(text);
     } catch (err) {
       if (isAccountLimit(err)) for (const name of WISBURG_TOOLS) this.ledger.markExhausted(name);
       throw err;
@@ -148,44 +148,69 @@ export class WisburgService {
     return out;
   }
 
-  async listReports(category: ReportCategory, args: ListArgs = {}): Promise<WisburgPage> {
-    const text = await this.callText(CATEGORY_TOOL[category], this.clean(args));
-    const page = parseList(text);
-    return { ...page, items: page.items.map((i) => ({ ...i, category })) };
+  private async list(tool: WisburgTool, args: ListArgs, category: NonNullable<WisburgItem['category']>): Promise<WisburgPage> {
+    const page = await this.call(tool, this.clean(args), (text) => readable(tool, text, parseList(text)));
+    return { ...page, items: page.items.map((item) => ({ ...item, category })) };
   }
 
-  async listFeed(args: ListArgs = {}): Promise<WisburgPage> {
-    const text = await this.callText('list-feed', this.clean(args));
-    const page = parseList(text);
-    return { ...page, items: page.items.map((i) => ({ ...i, category: 'feed' as const })) };
+  listReports(category: ReportCategory, args: ListArgs = {}): Promise<WisburgPage> {
+    return this.list(CATEGORY_TOOL[category], args, category);
   }
 
-  async listMarketDaily(args: ListArgs = {}): Promise<WisburgPage> {
-    const text = await this.callText('list-market-daily', this.clean(args));
-    const page = parseList(text);
-    return { ...page, items: page.items.map((i) => ({ ...i, category: 'daily' as const })) };
+  listFeed(args: ListArgs = {}): Promise<WisburgPage> {
+    return this.list('list-feed', args, 'feed');
   }
 
-  async listArticles(args: ListArgs = {}): Promise<WisburgPage> {
-    const text = await this.callText('list-articles', this.clean(args));
-    const page = parseList(text);
-    return { ...page, items: page.items.map((i) => ({ ...i, category: 'article' as const })) };
+  listMarketDaily(args: ListArgs = {}): Promise<WisburgPage> {
+    return this.list('list-market-daily', args, 'daily');
   }
 
-  async listImages(args: ListArgs = {}): Promise<WisburgPage> {
-    const text = await this.callText('list-images', this.clean(args));
-    return parseImages(text);
+  listArticles(args: ListArgs = {}): Promise<WisburgPage> {
+    return this.list('list-articles', args, 'article');
   }
 
-  async getReport(id: string, category: ReportCategory): Promise<WisburgDetail> {
-    const text = await this.callText('get-report-detail', { id: Number(id), category });
-    return parseDetail(text, id);
+  listImages(args: ListArgs = {}): Promise<WisburgPage> {
+    return this.call('list-images', this.clean(args), (text) => readable('list-images', text, parseImages(text)));
   }
 
-  async getArticle(id: string): Promise<WisburgDetail> {
-    const text = await this.callText('get-article-detail', { id: Number(id) });
-    return parseDetail(text, id);
+  getReport(id: string, category: ReportCategory): Promise<WisburgDetail> {
+    return this.call('get-report-detail', { id: Number(id), category }, (text) => detailOf('get-report-detail', text, id));
   }
+
+  getArticle(id: string): Promise<WisburgDetail> {
+    return this.call('get-article-detail', { id: Number(id) }, (text) => detailOf('get-article-detail', text, id));
+  }
+}
+
+// ── 看得懂才收 ──────────────────────────────────────────────────
+
+/** 明说没有内容的说法。 */
+const EMPTY_PAGE = /Found\s+0\b|\bno\b[^\n]{0,40}\b(?:found|results?|data|items?|more)\b|没有|暂无|未找到|未查询到|无数据/i;
+
+/**
+ * 一条都没解析出来时，只有明说没有内容、或者带着分页信息的才算空页。
+ *
+ * 临时提示（“服务繁忙”）和格式改动也会解析出零条；当成翻到底的话，后面的历史就再也不会去取。
+ */
+function readable(tool: WisburgTool, text: string, page: WisburgPage): WisburgPage {
+  if (page.items.length || EMPTY_PAGE.test(text)) return page;
+  if (!page.total && PAGE_INFO.test(text)) return page;
+  throw unreadable(tool, text);
+}
+
+/** 没有标题也没有编号的不是文档，编号对不上的是别的文档，都不能存成这一篇的正文。 */
+function detailOf(tool: WisburgTool, text: string, id: string): WisburgDetail {
+  const detail = parseDetail(text, id);
+  if (!detail.title && !detail.fields.id) throw unreadable(tool, text);
+  const got = /\d+/.exec(detail.id)?.[0];
+  if (got && Number(got) !== Number(id)) throw new McpToolError(tool, `要的是 ${id}，返回的却是 ${got}`);
+  return detail;
+}
+
+/** 限流提示有时不带错误标记，就是一句普通文本。 */
+function unreadable(tool: WisburgTool, text: string): Error {
+  const head = text.replace(/\s+/g, ' ').slice(0, 80);
+  return RATE_LIMIT.test(head) ? new McpRateLimitError(tool, head) : new McpToolError(tool, `返回的内容看不懂：${head}`);
 }
 
 // ── 文本解析 ────────────────────────────────────────────────────
@@ -203,14 +228,15 @@ export class WisburgService {
 const TOTAL_RE = /Found\s+(\d+)/i;
 const HEAD_RE = /^\[(\d+)\]\s+(.*)$/;
 const KEY_RE = /^\s*(date|image|url|id):\s*(.*)$/i;
-/** 有的接口没有下一页时不省略这一行，而是写成 null 或 none。 */
-const NO_CURSOR = /^(?:null|none|nil|undefined|n\/a|-+|end)$/i;
+const PAGE_INFO = /---\s*Page Info\s*---/i;
+/** 没有值的时候不一定省略这一行，也可能写成 null 或 none。 */
+const NO_VALUE = /^(?:null|none|nil|undefined|n\/a|-+|end)$/i;
 
 /** 拆出正文和翻页游标。游标只在分页信息那一段里找，免得把摘要里的文字当成游标。 */
 function splitPage(text: string): { lines: string[]; cursor: string | null } {
-  const [body = '', info] = text.split(/---\s*Page Info\s*---/i);
+  const [body = '', info] = text.split(PAGE_INFO);
   const cursor = /Next cursor:\s*(\S+)/i.exec(info ?? text)?.[1] ?? null;
-  return { lines: body.split(/\r?\n/), cursor: cursor && !NO_CURSOR.test(cursor) ? cursor : null };
+  return { lines: body.split(/\r?\n/), cursor: cursor && !NO_VALUE.test(cursor) ? cursor : null };
 }
 
 /** 条目标题之后先是几行 key: value，其余都是摘要。 */
@@ -219,7 +245,7 @@ function readEntry(lines: string[]): { fields: Record<string, string>; summary: 
   let i = 0;
   for (; i < lines.length; i++) {
     const m = KEY_RE.exec(lines[i]!);
-    if (m) fields[m[1]!.toLowerCase()] ??= m[2]!.trim();
+    if (m) fields[m[1]!.toLowerCase()] ??= NO_VALUE.test(m[2]!.trim()) ? '' : m[2]!.trim();
     else if (lines[i]!.trim()) break;
   }
   const summary = lines
@@ -237,10 +263,16 @@ export function parseList(text: string): WisburgPage {
   const { lines, cursor } = splitPage(text);
   const total = Number(TOTAL_RE.exec(lines[0] ?? '')?.[1] ?? NaN);
 
-  // 摘要里的脚注也会写成 “[1] 某某报告”，只有后面紧跟 date 行的才是新条目，否则会凭空多出一篇编号为 1 的研报
-  const heads = lines.flatMap((line, i) => (HEAD_RE.test(line) ? [i] : []));
-  const dated = heads.filter((i) => /^\s*date:/i.test(lines[i + 1] ?? ''));
-  const starts = dated.length ? dated : heads;
+  // 摘要里的脚注也会写成 “[1] 某某报告”，不能当成新条目，否则会凭空多出一篇编号为 1 的研报。
+  // 真条目通常后面紧跟 date 行；个别没写日期的，靠总数对得上，或者编号和别的条目一样长来认。
+  const heads = lines.flatMap((line, i) => {
+    const id = HEAD_RE.exec(line)?.[1];
+    return id ? [{ i, id, dated: /^\s*date:/i.test(lines[i + 1] ?? '') }] : [];
+  });
+  const idLength = Math.min(...heads.filter((h) => h.dated).map((h) => h.id.length));
+  const starts = heads
+    .filter((h) => h.dated || heads.length === total || idLength === Infinity || h.id.length >= idLength)
+    .map((h) => h.i);
 
   const items = between(lines, starts).map((rest, i): WisburgItem => {
     const [, id = '', title = ''] = HEAD_RE.exec(lines[starts[i]!]!)!;
@@ -269,10 +301,11 @@ export function parseImages(text: string): WisburgPage {
 
   const items = between(lines, starts).map((rest, i): WisburgItem => {
     const { fields, summary } = readEntry(rest);
+    const title = lines[starts[i]!]!.replace(/^title:\s*/, '').trim();
     return {
-      // 图表没有 id，用 URL 或序号兜底，前端只拿它当 React key
-      id: fields.image || `img-${i}`,
-      title: lines[starts[i]!]!.replace(/^title:\s*/, '').trim(),
+      // 图表没有编号。用图片地址认；连地址都没有就用标题加日期，用序号的话每一页的第一张都会撞在一起
+      id: fields.image || `${title}|${fields.date ?? ''}`,
+      title,
       time: fields.date ?? '',
       category: 'image',
       ...(fields.image ? { image: fields.image } : {}),
@@ -306,14 +339,14 @@ export function parseDetail(text: string, fallbackId: string): WisburgDetail {
     const heading = title ? null : /^#\s+(.+)$/.exec(line);
     const field = /^-\s*([A-Za-z][A-Za-z ]*):\s*(.+)$/.exec(line);
     if (heading) title = heading[1]!.trim();
-    else if (field) fields[field[1]!.trim().toLowerCase()] ??= field[2]!.trim();
+    else if (field) fields[field[1]!.trim().toLowerCase()] ??= NO_VALUE.test(field[2]!.trim()) ? '' : field[2]!.trim();
     else break;
   }
   // 正文自带的第一个二级标题（## Summary / ## Content）只是分隔用的
   if (/^##\s/.test(lines[i]?.trim() ?? '')) i++;
 
   return {
-    id: fields.id ?? fallbackId,
+    id: fields.id || fallbackId,
     title,
     time: fields.date ?? '',
     content: lines.slice(i).join('\n').trim(),

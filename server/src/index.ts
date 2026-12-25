@@ -168,6 +168,8 @@ function syncMatrix(sync: WisburgMatrixSync, shouldStop: () => boolean): Promise
       maxReportDetails: config.matrix.maxReportDetails,
       maxArticleDetails: config.matrix.maxArticleDetails,
       concurrency: config.matrix.concurrency,
+      // 上一个进程被强行结束后，库要过一会儿才算空出来；自动同步每次启动只跑一次，值得等
+      patienceMs: 180_000,
       shouldStop,
       onProgress: (event) => {
         if (event.phase === 'done' || event.failed || event.completed || event.calls % 10 === 0) {

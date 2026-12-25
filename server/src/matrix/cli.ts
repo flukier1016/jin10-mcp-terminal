@@ -31,7 +31,10 @@ async function sync(matrix: ResearchMatrix, args: CliArgs): Promise<void> {
   for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     process.on(signal, () => {
       // 按第二次就是真的不想等了；检查点每页都存，最多丢掉在途的这一次
-      if (stopping) process.exit(130);
+      if (stopping) {
+        matrix.interruptRuns();
+        process.exit(130);
+      }
       stopping = true;
       console.log(`\n收到 ${signal}：完成当前请求后保存检查点…（再按一次立即退出）`);
     });

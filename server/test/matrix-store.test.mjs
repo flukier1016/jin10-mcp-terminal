@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { Worker } from 'node:worker_threads';
 import Database from 'better-sqlite3';
 
 import { ResearchMatrix } from '../dist/matrix/store.js';
@@ -149,4 +150,72 @@ test('只读模式正常关闭后，临时副本一并删掉；拷贝来的“�
   assert.equal(matrix.stats().lastRun.status, 'interrupted');
   matrix.close();
   assert.equal(leftovers().length, before);
+});
+
+test('搜索按发布时间从新到旧；按公司筛选；没有日期的排最后', (t) => {
+  const matrix = library(t, []);
+  const add = (id, title, time) => matrix.upsertWisburgItem('report:company', { id, title, time });
+  add('1', '特斯拉：交付量回落', '2026-07-01T00:00:00+08:00');
+  add('2', '特斯拉：毛利率改善', '2026-07-03T00:00:00+08:00');
+  add('3', '英伟达：需求强劲', '2026-07-02T00:00:00+08:00');
+  add('4', '特斯拉：日期不详', '');
+  assert.deepEqual(matrix.search().items.map((i) => i.externalId), ['2', '3', '1', '4']);
+  assert.deepEqual(matrix.search({ company: '特斯拉' }).items.map((i) => i.externalId), ['2', '1', '4']);
+});
+
+test('一篇的正文、标签、索引要么一起写成，要么一个都不变', (t) => {
+  const matrix = library(t);
+  const before = matrix.getDocument('report:ib:1', true);
+  matrix.refreshFts = () => { throw new Error('database or disk is full'); };
+  assert.throws(() => matrix.upsertDetail('report:ib:1', { id: '1', title: '改了标题', time: '', content: '## 结论\n特斯拉维持买入评级，盈利改善。', fields: {} }), /disk is full/);
+  delete matrix.refreshFts;
+  assert.deepEqual(matrix.getDocument('report:ib:1', true), before);
+});
+
+test('重建索引：重新抽标签，并清掉旧版本留下的重复索引', (t) => {
+  const matrix = library(t);
+  matrix.db.exec("INSERT INTO matrix_fts (doc_key, title) SELECT doc_key, title FROM matrix_documents; DELETE FROM matrix_tags");
+  assert.equal(matrix.search({ query: '降息预期升温' }).items.length, 2, '先造出重复');
+  assert.equal(matrix.reindex(), 4);
+  assert.deepEqual(ids(matrix.search({ query: '降息预期升温' })), ['1']);
+  assert.deepEqual(ids(matrix.search({ topic: '黄金' })), ['3', '4']);
+  matrix.upsertWisburgItem('report:ib', { id: '1', title: '改了标题', time: '' });
+  assert.equal(matrix.search({ query: '降息预期升温' }).total, 0, '重建之后还能定位到要换掉的那一行');
+});
+
+test('记下的索引行号过期了，也不会误删别的文档的索引', (t) => {
+  const matrix = library(t);
+  matrix.db.exec("UPDATE matrix_documents SET fts_rowid = (SELECT fts_rowid FROM matrix_documents WHERE external_id = '2') WHERE external_id = '1'");
+  matrix.upsertWisburgItem('report:ib', { id: '1', title: '改了标题', time: '' });
+  assert.deepEqual(ids(matrix.search({ query: '按兵不动' })), ['2']);
+});
+
+test('两个进程同时写同一个库，谁都不会报 database is locked；同时打开旧库也都能升级成功', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'matrix-two-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'matrix.sqlite');
+  const seed = new ResearchMatrix(file);
+  for (let i = 0; i < 300; i++) seed.upsertWisburgItem('feed', { id: `old-${i}`, title: `旧文档第${i}篇`, time: '' });
+  seed.close();
+  const raw = new Database(file);
+  raw.exec('ALTER TABLE matrix_documents DROP COLUMN fts_rowid; ALTER TABLE matrix_runs DROP COLUMN heartbeat_at; PRAGMA user_version = 0');
+  raw.close();
+
+  const code = `
+    const { workerData, parentPort } = require('node:worker_threads');
+    import(workerData.store).then(({ ResearchMatrix }) => {
+      const matrix = new ResearchMatrix(workerData.file);
+      for (let i = 0; i < 300; i++) matrix.upsertWisburgItem('feed', { id: workerData.name + i, title: '第' + i + '篇', time: '' });
+      matrix.close();
+      parentPort.postMessage('ok');
+    });`;
+  const store = new URL('../dist/matrix/store.js', import.meta.url).href;
+  const work = (name) => new Promise((resolve, reject) => {
+    const worker = new Worker(code, { eval: true, workerData: { store, file, name } });
+    worker.once('message', resolve).once('error', reject);
+  });
+  assert.deepEqual(await Promise.all([work('a'), work('b')]), ['ok', 'ok']);
+  const matrix = new ResearchMatrix(file);
+  assert.equal(matrix.stats().documents, 900);
+  matrix.close();
 });
