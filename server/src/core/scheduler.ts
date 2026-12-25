@@ -4,7 +4,7 @@ import type { QuotaLedger } from './quota.js';
 import type { StreamBus } from './bus.js';
 import { McpAuthError, McpRateLimitError, McpToolError, McpTransportError } from '../mcp/client.js';
 import { toPublicError } from './errors.js';
-import { flashKey, mergeLatest, pageBefore } from './feed.js';
+import { flashKey, mergeLatest, pageBefore, unbroken } from './feed.js';
 import { reopenedSince, withBars, type QuoteSnapshot } from './price.js';
 import { parseTime } from './time.js';
 import { CORE_CODES, INSTRUMENT_BY_CODE, weightOf, type Scope } from './universe.js';
@@ -470,6 +470,15 @@ export class Scheduler {
     }
   }
 
+  /** 首屏用的最新几条，只取连续的那一段。 */
+  latestFlash(size: number): FlashItem[] {
+    return unbroken(this.flashes, this.unbrokenSince.flash).slice(0, size);
+  }
+
+  latestNews(size: number): NewsItem[] {
+    return unbroken(this.news, this.unbrokenSince.news).slice(0, size);
+  }
+
   /** 从缓冲区里翻更早的快讯和资讯；翻不到返回 null，再由调用方决定要不要问上游。 */
   olderFlash(before: number): { items: FlashItem[]; next: number } | null {
     return pageBefore(this.flashes, before, this.unbrokenSince.flash, 30);
@@ -594,11 +603,11 @@ export class Scheduler {
     if (!this.ledger.canSpend('list_flash')) return RETRY_MAX_MS;
     const { items } = await this.jin10.listFlash();
     this.noteSuccess();
-    this.noteContinuity('flash', items, items.some((f) => this.flashSeen.has(flashKey(f))));
+    const gap = this.noteContinuity('flash', items, items.some((f) => this.flashSeen.has(flashKey(f))));
     const fresh = takeFresh(items, this.flashSeen, flashKey, 2_500);
     if (fresh.length) {
       mergeLatest(this.flashes, fresh, 500);
-      this.bus.broadcast({ type: 'flash', items: fresh, at: Date.now() });
+      this.bus.broadcast({ type: 'flash', items: fresh, at: Date.now(), ...gap });
     }
     return this.pace('flash');
   }
@@ -608,19 +617,20 @@ export class Scheduler {
     if (!this.ledger.canSpend('list_news')) return RETRY_MAX_MS;
     const { items } = await this.jin10.listNews();
     this.noteSuccess();
-    this.noteContinuity('news', items, items.some((n) => this.newsSeen.has(n.id)));
+    const gap = this.noteContinuity('news', items, items.some((n) => this.newsSeen.has(n.id)));
     const fresh = takeFresh(items, this.newsSeen, (n) => n.id, 1_000);
     if (fresh.length) {
       mergeLatest(this.news, fresh, 200);
-      this.bus.broadcast({ type: 'news', items: fresh, at: Date.now() });
+      this.bus.broadcast({ type: 'news', items: fresh, at: Date.now(), ...gap });
     }
     return this.pace('news');
   }
 
-  /** 新取到的一页和已有内容没有任何重叠，说明中间漏了：连续的部分只能从这一页最早的一条算起。 */
-  private noteContinuity(feed: 'flash' | 'news', page: Array<{ time: string }>, overlaps: boolean): void {
-    if (!page.length || overlaps) return;
+  /** 新取到的一页和已有内容没有任何重叠，说明中间漏了：连续的部分只能从这一页最早的一条算起，推送里也注明。 */
+  private noteContinuity(feed: 'flash' | 'news', page: Array<{ time: string }>, overlaps: boolean): { gap?: true } {
+    if (!page.length || overlaps) return {};
     this.unbrokenSince[feed] = Math.min(...page.map((item) => parseTime(item.time)).filter(Number.isFinite));
+    return { gap: true };
   }
 
   private async tickCalendar(): Promise<number> {

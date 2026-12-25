@@ -15,7 +15,7 @@ import { ResearchMatrix } from '../dist/matrix/store.js';
 import { McpAuthError, McpProtocolError, McpRateLimitError, McpToolError, McpTransportError } from '../dist/mcp/client.js';
 import { Jin10Service } from '../dist/mcp/jin10.js';
 import { WisburgService } from '../dist/mcp/wisburg.js';
-import { listen, until } from '../test-support/http.mjs';
+import { listen, openStream, until } from '../test-support/http.mjs';
 
 const START = Date.now();
 const at = (minutesAgo) => new Date(START - minutesAgo * 60_000).toISOString();
@@ -180,6 +180,21 @@ test('同一个词反复搜只花一次；一个人换着词猛刷会被拦下�
   assert.ok(Number(blocked[0].headers.get('retry-after')) >= 1);
   assert.equal((await search('黄金', '203.0.113.1')).status, 200, '缓存里有的照常能看');
   assert.equal((await search('原油', '203.0.113.2')).status, 200);
+});
+
+test('上游断过一阵：首屏只给断档之后的，不把前后两段拼在一起', async (t) => {
+  let latest = Array.from({ length: 10 }, (_, i) => flash(200 + i));
+  const { get, base, scheduler } = await site(t, { reply: (tool) => (tool === 'list_flash' ? page(latest) : undefined) });
+  await scheduler.tickFlash();
+  latest = Array.from({ length: 10 }, (_, i) => flash(i + 1));
+  await scheduler.tickFlash();
+  assert.equal(scheduler.flashes.length, 20, '旧的还留着，日报要用');
+  const wanted = latest.map((f) => f.id);
+  assert.deepEqual((await get('/api/flash')).data.items.map((f) => f.id), wanted);
+  const stream = await openStream(`${base}/api/stream`);
+  t.after(() => stream.close());
+  await stream.until((e) => e.some((x) => x.type === 'flash'));
+  assert.deepEqual(stream.of('flash')[0].items.map((f) => f.id), wanted);
 });
 
 test('上游断开时健康检查仍是 200（否则平台会反复重启），连接情况写在里面', async (t) => {

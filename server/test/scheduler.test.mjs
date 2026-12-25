@@ -340,10 +340,13 @@ test('没人看就停的模式：短时间内反复进出，不会每次都重�
 
 test('翻更早的快讯先从缓冲区里找；上游断过一段时间，断档之前的内容不能冒充连续', async (t) => {
   let page = [];
-  const item = (minute) => ({ id: `m${minute}`, content: `第${minute}分钟`, time: new Date(beijing(9, minute)).toISOString(), url: '' });
+  const item = (minute) => ({ id: `m${minute}`, title: `第${minute}分钟`, content: `第${minute}分钟`, time: new Date(beijing(9, minute)).toISOString(), url: '' });
   const range = (from, to) => Array.from({ length: from - to + 1 }, (_, i) => item(from - i));
-  const s = await sim(t, { start: beijing(10), reply: (tool) => (tool === 'list_flash' ? { items: page, next_cursor: 'x', has_more: true } : undefined) });
+  const s = await sim(t, { start: beijing(10), reply: (tool) => (['list_flash', 'list_news'].includes(tool) ? { items: page, next_cursor: 'x', has_more: true } : undefined) });
   const ids = (result) => result?.items.map((i) => i.id) ?? null;
+  const viewer = s.connect();
+  /** 每次推送带了哪些、有没有注明断档。 */
+  const pushed = (type) => viewer.of(type).map((e) => [e.items[0].id, e.items.length, e.gap ?? false]);
 
   page = range(20, 1);
   await s.advance(2 * MIN);
@@ -361,6 +364,16 @@ test('翻更早的快讯先从缓冲区里找；上游断过一段时间，断�
   assert.equal(s.scheduler.flashes.length, 45);
   assert.deepEqual(ids(s.scheduler.olderFlash(beijing(9, 42))), ['m42', 'm41', 'm40'], '只给到断档为止');
   assert.equal(s.scheduler.olderFlash(beijing(9, 40)), null);
+
+  // 新打开的页面：首屏也只给到断档为止；早就开着的页面：推送里注明接不上
+  for (const latest of [s.scheduler.latestFlash(40), s.scheduler.latestNews(40)]) {
+    assert.deepEqual([latest.length, latest[0].id, latest.at(-1).id], [20, 'm59', 'm40']);
+  }
+  assert.equal(s.scheduler.latestFlash(5).length, 5);
+  await s.advance(3 * MIN); // 资讯比快讯轮得慢，等它也推过来
+  for (const type of ['flash', 'news']) {
+    assert.deepEqual(pushed(type), [['m20', 20, true], ['m25', 5, false], ['m59', 20, true]], type);
+  }
 });
 
 test('停止之后不再有任何调用', async (t) => {

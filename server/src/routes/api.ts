@@ -135,7 +135,7 @@ export function createApiRouter({ jin10, scheduler, guard, log, wisburg, matrix 
   /** 快讯列表。首屏和最近几百条都直接吃调度器缓冲，翻到缓冲之外才花额度。 */
   router.get('/flash', async (req, res) => {
     const cursor = cursorOf(req.query.cursor);
-    if (!cursor && scheduler.flashes.length) return res.json(ok(liveHead(scheduler.flashes, 30)));
+    if (!cursor && scheduler.flashes.length) return res.json(ok(liveHead(scheduler.latestFlash(30))));
     const local = scheduler.olderFlash(timestampOf(cursor));
     if (local) return res.json(ok(livePage(local)));
     const load = () => jin10.listFlash(cursor, ON_DEMAND);
@@ -149,7 +149,7 @@ export function createApiRouter({ jin10, scheduler, guard, log, wisburg, matrix 
 
   router.get('/news', async (req, res) => {
     const cursor = cursorOf(req.query.cursor);
-    if (!cursor && scheduler.news.length) return res.json(ok(liveHead(scheduler.news, 20)));
+    if (!cursor && scheduler.news.length) return res.json(ok(liveHead(scheduler.latestNews(20))));
     const local = scheduler.olderNews(timestampOf(cursor));
     if (local) return res.json(ok(livePage(local)));
     const load = () => jin10.listNews(cursor, ON_DEMAND);
@@ -190,8 +190,8 @@ function requiredKeyword(req: Request): string {
 /** 前端翻第一页时用最后一条的毫秒时间戳当游标；别的写法是上游自己发的，只能原样还给上游。 */
 const timestampOf = (cursor: string | undefined): number => (cursor && /^\d{13}$/.test(cursor) ? Number(cursor) : NaN);
 
-const liveHead = <T>(items: readonly T[], size: number) => ({
-  items: items.slice(0, size),
+const liveHead = <T>(items: T[]) => ({
+  items,
   next_cursor: null,
   has_more: true,
   _live: true,

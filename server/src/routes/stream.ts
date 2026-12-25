@@ -61,10 +61,10 @@ export function createStreamRouter(bus: StreamBus, scheduler: Scheduler): Router
       bus.sendTo(id, { type: 'kline', code: focus!, name: kl.name, bars: kl.bars, at: kl.at });
     }
     if (scheduler.flashes.length) {
-      bus.sendTo(id, { type: 'flash', items: scheduler.flashes.slice(0, 40), at: Date.now() });
+      bus.sendTo(id, { type: 'flash', items: scheduler.latestFlash(40), at: Date.now() });
     }
     if (scheduler.news.length) {
-      bus.sendTo(id, { type: 'news', items: scheduler.news.slice(0, 20), at: Date.now() });
+      bus.sendTo(id, { type: 'news', items: scheduler.latestNews(20), at: Date.now() });
     }
     if (scheduler.calendar.length) {
       bus.sendTo(id, { type: 'calendar', events: scheduler.calendar, at: Date.now() });

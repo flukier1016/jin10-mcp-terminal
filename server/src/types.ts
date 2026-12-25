@@ -87,8 +87,9 @@ export type StreamEvent =
     }
   | { type: 'quote'; quote: Quote; at: number }
   | { type: 'kline'; code: string; name: string; bars: KlineBar[]; at: number }
-  | { type: 'flash'; items: FlashItem[]; at: number }
-  | { type: 'news'; items: NewsItem[]; at: number }
+  /** gap：上游断过一阵，这一批和之前推过的接不上，页面应该整个换掉而不是接在后面。 */
+  | { type: 'flash'; items: FlashItem[]; at: number; gap?: true }
+  | { type: 'news'; items: NewsItem[]; at: number; gap?: true }
   | { type: 'calendar'; events: CalendarEvent[]; at: number }
   | { type: 'quota'; quota: QuotaSnapshot; coverage: Coverage }
   /** mcp 为 up 时也可能带 detail，表示只有某几类数据暂时取不到。 */

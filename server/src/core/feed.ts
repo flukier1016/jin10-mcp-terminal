@@ -16,6 +16,11 @@ export function mergeLatest<T extends { time: string }>(buffer: T[], fresh: T[],
   buffer.splice(0, buffer.length, ...merged.slice(0, max));
 }
 
+/** 缓冲区里 `since` 之后连续的那一段。更早的可能隔着断档，接在一起给人看，就像中间什么都没发生。 */
+export function unbroken<T extends { time: string }>(buffer: readonly T[], since: number): T[] {
+  return buffer.filter((item) => !(parseTime(item.time) < since));
+}
+
 /**
  * 从缓冲区里翻出某个时间之前的一页，翻得到就不必花额度去问上游。
  *

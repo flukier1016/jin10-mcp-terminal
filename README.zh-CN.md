@@ -308,8 +308,8 @@ WISBURG_LIVE_ENABLED=true npm run matrix:sync -- \
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/stream?codes=A,B&focus=A` | **SSE 实时通道**，事件：`hello` `codes` `quote` `kline` `flash` `news` `calendar` `quota` `status` `ping`。`focus` 是正在看图表的品种，不传就没有 `kline` 推送 |
-| POST | `/api/stream/:id/subscribe` | 不断线改订阅 `{"codes":["A"],"focus":"A"}`，`id` 取自 `hello` 里的 `streamId` |
+| GET | `/api/stream?codes=A,B&focus=A` | **SSE 实时通道**，事件：`hello` `codes` `quote` `kline` `flash` `news` `calendar` `quota` `status` `ping`。`focus` 是正在看图表的品种，不传就没有 `kline` 推送；`flash` `news` 带 `gap: true` 表示中间漏了一段，要整个换掉而不是接着拼 |
+| POST | `/api/stream/:id/subscribe` | 不断线改订阅 `{"codes":["A"],"focus":"A"}`，`codes` 必填，空数组表示清空；`id` 取自 `hello` 里的 `streamId` |
 | GET | `/api/health` | 健康检查，进程活着就是 `200`；`upstream`（`up` `down` `connecting`）和 `matrix`（`ok` `unavailable`）说明各部分状态 |
 | GET | `/api/config` | 前端需要的运行配置 |
 | GET | `/api/report?format=html\|md\|json` | **导出市场日报**。缓存模式忽略 `research=1`，不会调用智堡；其余参数：`flash=`、`news=`、`star=`、`download=1` |
