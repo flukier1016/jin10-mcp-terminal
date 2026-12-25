@@ -50,7 +50,7 @@ Copy `.env.example` to `.env` and configure `JIN10_TOKEN` for authorized Jin10 a
 ```bash
 npm run dev                 # API on 8080 and Vite development server on 5173
 npm run build && npm start  # single-process production build on 8080
-npm run verify              # type checks, build and tests
+npm run verify              # type checks, build, server and web tests
 ```
 
 Wisburg live access is **disabled by default**: a token alone does not enable it. Enable `WISBURG_LIVE_ENABLED=true` only when you have valid access and intend to connect. For a cached-only deployment, keep `WISBURG_LIVE_ENABLED=false`, `WISBURG_MATRIX_AUTO_SYNC=false`, `MATRIX_READ_ONLY=true` and `MATRIX_PUBLIC_CONTENT=false`. Cached research is not committed to Git or included in the image. Check the provider's terms before retaining, processing or displaying it, and do not publish full text by default. Configuration, deployment and local matrix commands are documented in [the Chinese README](README.zh-CN.md).
@@ -72,9 +72,11 @@ Wisburg MCP (disabled by default) ──> optional local SQLite research matrix
 
 A single server polls upstream and broadcasts updates, so adding browser clients does not multiply polling calls. The quota ledger tracks usage by Beijing calendar day and survives restarts when its state directory is persisted. Requests for the same in-flight data are coalesced. Scheduling prioritizes freshness and allocates the configured daily budget over time.
 
+Clicks that need data nobody is polling, such as older K-lines, do cost extra calls. They can only draw on 30% of what is left for the day (`QUOTA_ON_DEMAND_RATIO`), and each visitor has a separate cap, so manual queries slow the shared refresh but never stop it. If the ledger is lost during a redeploy, the elapsed part of the day is assumed spent, so the server does not speed up and run out before midnight.
+
 The original design assumes 1,500 calls per tool per day with a 10% reserve: `86,400 / 1,350 ≈ 64 seconds` between calls per tool. These are configuration assumptions, not a guarantee of provider entitlements or freshness. Check your own quota and service terms. Coverage and refresh rates compete for the same budget; the UI exposes those trade-offs.
 
-The MCP client uses Streamable HTTP, supports JSON and SSE responses, and handles session renewal. The server provides `/api/health`, `/api/stream`, `/api/quota`, market endpoints and local matrix endpoints; see the [API reference](README.zh-CN.md) for the complete list.
+The MCP client uses Streamable HTTP, supports JSON and SSE responses, and handles session renewal. A tool call that times out is not replayed, because the provider has probably counted it already. When the provider is down, the server backs off (15 seconds to 5 minutes), keeps the last snapshot on screen and reports the outage in the UI. The server provides `/api/health`, `/api/stream`, `/api/quota`, market endpoints and local matrix endpoints; see the [API reference](README.zh-CN.md) for the complete list.
 
 ## Stack and development
 

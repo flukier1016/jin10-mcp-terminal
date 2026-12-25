@@ -15,7 +15,7 @@
 ![TypeScript](https://img.shields.io/badge/TypeScript-5-1E2761?style=flat-square)
 ![React 19](https://img.shields.io/badge/React-19-1E2761?style=flat-square)
 ![MCP](https://img.shields.io/badge/MCP-Streamable%20HTTP-B7791F?style=flat-square)
-![tests](https://img.shields.io/badge/tests-13%20passed-0F766E?style=flat-square)
+![verify](https://img.shields.io/github/actions/workflow/status/flukier1016/jin10-mcp-terminal/verify.yml?branch=main&label=verify&style=flat-square)
 ![license](https://img.shields.io/badge/license-MIT-0F766E?style=flat-square)
 
 </div>
@@ -25,16 +25,17 @@
 ## 为什么做
 
 金十 MCP 的限制是**每个工具每天 1500 次调用**，这和“实时”直接冲突：1 秒轮询一次，25 分钟就把当天额度烧光。
-整套架构都围绕这个约束设计，目标是**额度永不提前断供，界面如实显示刷新代价**。
+整套架构都围绕这个约束设计，目标是**额度撑满全天、不提前断供，界面如实显示刷新代价**。
 
 | 手段 | 效果 |
 |---|---|
-| **服务端单例轮询 + SSE 扇出** | 100 个浏览器和 1 个浏览器消耗完全相同的额度 |
+| **服务端单例轮询 + SSE 扇出** | 常驻刷新只有一份：100 个浏览器看同一批行情，和 1 个浏览器消耗一样 |
+| **手动查询单独限量** | 翻历史 K 线、加载更早的快讯这类点击才会额外花额度；它们只能动用剩余额度的三成，单个访客还有自己的上限，再怎么点常驻刷新也不会停 |
 | **额度铺满调度** | `86400s ÷ (1500 × 0.9) = 64 秒/次`，把日额度摊平到 24 小时 |
 | **双通道并行** | `get_quote` 与 `get_kline` 各有 1500 次，合计约 32 秒一次调用 |
 | **加权最陈旧优先** | 宏观锚（黄金、原油、美元、美股、中国）刷得快，长尾慢慢补 |
 | **在途请求合并** | 同一秒 10 个页面点开同一根 K 线，只算 1 次真实调用 |
-| **持久化额度账本** | 按北京时间自然日计数，重启、重新部署后接着当天的计数 |
+| **持久化额度账本** | 按北京时间自然日计数，重启后接着当天的计数；账本丢了就按当天已过去的时间预记，不会加速跑到傍晚断供 |
 
 ## 看一眼
 
@@ -86,10 +87,14 @@ flowchart LR
 
 | 档位 | 覆盖 | 核心品种刷新 | 长尾刷新 |
 |---|---|---|---|
-| **核心** | 9 个宏观锚 | **约 4.6 分钟** | 不覆盖 |
-| **全部**（默认） | 33 个品种 | 约 10 分钟 | 约 31 分钟 |
+| **核心** | 9 个宏观锚 | **约 4.4 分钟** | 不覆盖 |
+| **全部**（默认） | 33 个品种 | 约 10 分钟 | 约 30 分钟 |
 
-快讯 / 资讯 / 日历各有独立的 1500/天，按 64 秒轮询只用掉 90%，全天候无压力。
+以上是没人看图表时的数字。有人打开图表时，K 线通道先紧着图表用，总览的刷新周期大约翻倍；关掉图表就恢复。
+
+快讯和资讯各有独立的 1500 次，按 64 秒轮询只用掉 90%；财经日历每 5 分钟一次，用不到三百次。
+
+**上游出问题时**：断线按 15 秒到 5 分钟退避，恢复后自动续上，页面保留最近一次快照并给出一行提示；只有某一类数据取不到时会说清楚是哪一类。单个品种取不到只让它自己歇着，不影响别人。停盘后重新开盘，涨跌先显示“—”，等新的今开到了再算。
 
 <details>
 <summary><b>MCP 接入实现细节</b></summary>
@@ -107,7 +112,8 @@ initialize → notifications/initialized → tools/list / resources/list → too
 - 会话：从 `initialize` 响应头取 `mcp-session-id`，后续请求带上；服务端不下发时自动降级为无状态模式
 - 响应体同时支持 `application/json` 与 `text/event-stream`（金十走 SSE 单响应流）
 - **服务端推送通道**：`GET /mcp` 长连接接收 `notifications/*`，支持 `Last-Event-ID` 断点续传与指数退避重连
-- 会话失效（HTTP 404 / JSON-RPC `-32001`）自动重新握手并重放一次原请求
+- 会话失效（HTTP 404，或错误文字说到 session）自动重新握手，并重放一次原请求
+- 重试只看一件事：上一次有没有可能已经被上游计数。工具调用**超时不重放**；网关 502、连接中断最多重发一次并补记额度；连接都没建立的不计数
 
 **两个数据源的关键差异**：
 
@@ -135,7 +141,7 @@ initialize → notifications/initialized → tools/list / resources/list → too
 
 ## 60 秒无密钥体验
 
-推荐 Node 22（仓库含 `.nvmrc`），最低 Node 20。
+推荐 Node 22（仓库含 `.nvmrc`），最低 Node 20；跑前端测试需要 20.19 或 22.12 以上。
 
 ```bash
 npm ci
@@ -149,7 +155,7 @@ npm run demo        # 打开 http://localhost:8080
 ```bash
 npm run dev                  # 开发：server :8080 + Vite :5173
 npm run build && npm start   # 生产：同一进程托管前端 → http://localhost:8080
-npm run verify               # 类型检查 + 生产构建 + 内置测试
+npm run verify               # 类型检查 + 生产构建 + 前后端测试
 ```
 
 ## 部署
@@ -202,8 +208,6 @@ railway up                                          # 数据到位后再部署
 
 `volume files upload` 的远端路径以卷根目录 `/` 计算；应用通过挂载点 `/app/data/wisburg-matrix.sqlite` 读取。上传前先确认本地 SQLite `PRAGMA quick_check` 返回 `ok`。数据库已被 `.gitignore` 与 `.dockerignore` 排除，普通 `git push`、GitHub 构建或 `railway up` 都不会替你迁移它。
 
-`volume files upload` 的远端路径以卷根目录 `/` 计算；应用通过挂载点 `/app/data/wisburg-matrix.sqlite` 读取。上传前先确认本地 SQLite `PRAGMA quick_check` 返回 `ok`。数据库已被 `.gitignore` 与 `.dockerignore` 排除，普通 `git push`、GitHub 构建或 `railway up` 都不会替你迁移它。
-
 在 Railway 的 **Variables** 面板配置（**不要**提交 `.env`）：
 
 | 变量 | 必需 | 说明 |
@@ -211,7 +215,7 @@ railway up                                          # 数据到位后再部署
 | `JIN10_TOKEN` | ✅ | 金十 MCP Bearer Token |
 | `WISBURG_LIVE_ENABLED` | ✅ | 缓存专用部署固定为 `false`；旧 token 单独存在也不会连接 |
 | `WISBURG_TOKEN` | | 缓存专用部署不需要；权限恢复前建议从平台删除 |
-| `STATE_DIR` | ✅ | 缓存专用部署填 `/tmp/jin10-state`；避免额度账本写入只读卷 |
+| `STATE_DIR` | ✅ | 额度账本的目录，最好放在可写的持久卷上。缓存专用部署可填 `/tmp/jin10-state`，重新部署会丢掉当天计数，届时按已过去的时间预记 |
 | `MATRIX_DB_PATH` | ✅ | 填 `/app/data/wisburg-matrix.sqlite` |
 | `MATRIX_READ_ONLY` | ✅ | 缓存专用部署固定为 `true`；卷上源库不写，运行时使用临时只读副本 |
 | `WISBURG_MATRIX_AUTO_SYNC` | ✅ | 缓存专用部署固定为 `false` |
@@ -223,6 +227,8 @@ railway up                                          # 数据到位后再部署
 | `ALWAYS_ON_UNIVERSE` | | 默认 `true`（始终覆盖 33 个品种） |
 | `DAILY_TOOL_LIMIT` | | 默认 `1500` |
 | `QUOTA_RESERVE_RATIO` | | 默认 `0.1`（10% 安全垫） |
+| `QUOTA_ON_DEMAND_RATIO` | | 默认 `0.3`（访客手动查询最多动用剩余额度的三成） |
+| `FOCUS_BOOST` | | 默认 `6`（K 线额度用完时，正在看的品种改由报价通道重点照看的倍数） |
 | `PORT` | | Railway 自动注入 |
 
 </details>
@@ -272,7 +278,8 @@ MATRIX_DB_PATH=/app/data/wisburg-matrix.sqlite
 
 - `/api/research/*` 返回 `410 Gone`，主题页与报告导出不会再调用智堡。
 - `/api/matrix/*` 继续只读查询现有 SQLite，不产生任何智堡请求。
-- `npm run matrix:sync` 同样受实时连接开关保护；`matrix:stats` 与 `matrix:reindex` 仍是纯本地操作。
+- `npm run matrix:sync` 同样受实时连接开关保护；`matrix:stats` 与 `matrix:reindex` 仍是纯本地操作。`MATRIX_READ_ONLY=true` 时只允许 `matrix:stats`。
+- 数据库文件缺失或打不开时，终端照常运行，只有 `/api/matrix/*` 返回 `503`。
 - 缓存库不进入 Git 或镜像。Railway 必须先挂载持久卷，再单独上传数据库文件。
 - 对外提供缓存前，应重新确认原账户条款是否允许在权限结束后继续保存、加工或展示；默认不要公开原始全文。
 
@@ -281,7 +288,7 @@ MATRIX_DB_PATH=/app/data/wisburg-matrix.sqlite
 ```bash
 # 查看库规模与各来源检查点；重跑本地结论和标签抽取，不访问智堡
 npm run matrix:stats
-npm run matrix:reindex
+npm run matrix:reindex       # 升级后跑一次，旧文档的主题和公司标签才会按新规则更新
 
 # 仅在权限恢复后：同时设置 WISBURG_LIVE_ENABLED=true 和有效 token，才允许同步
 WISBURG_LIVE_ENABLED=true npm run matrix:sync
@@ -292,6 +299,8 @@ WISBURG_LIVE_ENABLED=true npm run matrix:sync -- \
   --detail-calls=480 --report-details=240 --article-details=240 --concurrency=4
 ```
 
+同步随时可以中断，下次从断点接着来；`Ctrl-C` 按一次会收尾后退出，再按一次立即退出。全部调用都失败或参数写错时，退出码为 1。
+
 </details>
 
 <details>
@@ -299,15 +308,17 @@ WISBURG_LIVE_ENABLED=true npm run matrix:sync -- \
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/stream?codes=A,B&focus=A` | **SSE 实时通道**，事件：`hello` `quote` `kline` `flash` `news` `calendar` `quota` `status` `ping` |
-| GET | `/api/health` | 健康检查 |
+| GET | `/api/stream?codes=A,B&focus=A` | **SSE 实时通道**，事件：`hello` `codes` `quote` `kline` `flash` `news` `calendar` `quota` `status` `ping`。`focus` 是正在看图表的品种，不传就没有 `kline` 推送 |
+| POST | `/api/stream/:id/subscribe` | 不断线改订阅 `{"codes":["A"],"focus":"A"}`，`id` 取自 `hello` 里的 `streamId` |
+| GET | `/api/health` | 健康检查，进程活着就是 `200`；`upstream`（`up` `down` `connecting`）和 `matrix`（`ok` `unavailable`）说明各部分状态 |
+| GET | `/api/config` | 前端需要的运行配置 |
 | GET | `/api/report?format=html\|md\|json` | **导出市场日报**。缓存模式忽略 `research=1`，不会调用智堡；其余参数：`flash=`、`news=`、`star=`、`download=1` |
 | GET | `/api/universe` | 品种分类元数据 + 覆盖度 |
 | POST | `/api/scope` | 切换覆盖范围 `{"scope":"core"\|"full"}` |
 | GET | `/api/quota` | 额度快照 |
 | GET | `/api/codes` | 支持的品种列表（走 `quote://codes` 资源，不计工具额度） |
-| GET | `/api/quotes?codes=` | 行情快照 |
-| GET | `/api/kline/:code?count=` | K 线 |
+| GET | `/api/quotes?codes=` | 行情快照；个别品种取不到时返回其余的 |
+| GET | `/api/kline/:code?count=&time=` | K 线，`count` 最多 100；`time`（秒）取更早的一段 |
 | GET | `/api/flash?cursor=` · `/api/flash/search?keyword=` | 快讯 |
 | GET | `/api/news?cursor=` · `/api/news/search?keyword=` · `/api/news/:id` | 资讯 |
 | GET | `/api/calendar` | 财经日历 |
@@ -316,10 +327,22 @@ WISBURG_LIVE_ENABLED=true npm run matrix:sync -- \
 | GET | `/api/companies` | 仅实时连接开启时生成智堡公司分面；关闭时返回空分面 |
 | GET | `/api/research/*` | 缓存模式固定返回 `410 Gone`，不连接智堡 |
 | GET | `/api/matrix/stats` · `/api/matrix/facets` · `/api/matrix/grid` | Matrix 规模、分面与二维聚合 |
-| GET | `/api/matrix/search?q=&topic=&company=&stance=` | 本地全文搜索与多维筛选，不消耗智堡额度 |
+| GET | `/api/matrix/search?q=&topic=&company=&region=&horizon=&stance=` | 本地全文搜索与多维筛选，不消耗智堡额度；`limit` / `offset` 翻页 |
 | GET | `/api/matrix/document/:docKey` | 单条研究；`?content=1` 读取全文时受 Matrix 权限保护 |
 
-错误映射：工具业务错误 → `502`，触发限流 → `429`，协议错误 → `502`。
+出错时统一返回 `{ "ok": false, "error": { "kind", "message" } }`，`message` 可以直接给人看，不会带出上游原文、地址或堆栈：
+
+| 状态码 | `kind` | 含义 |
+|---|---|---|
+| `400` | `bad_request` | 参数不对 |
+| `403` | `forbidden` | 研究矩阵的全文没有公开，需要 `MATRIX_ADMIN_TOKEN` |
+| `404` | `unknown_code` `not_found` | 没有这个品种、内容或接口 |
+| `410` | `retired` | 智堡实时连接已关闭 |
+| `429` | `rate_limit` `busy` | 今天的额度用完；或这个访客查得太快，看 `Retry-After` |
+| `502` | `tool` `protocol` `auth` `upstream` | 上游拒绝、凭证无效或连不上 |
+| `503` | `busy` `unavailable` | 上游限流、在线连接已满，或矩阵数据库不可用 |
+| `504` | `timeout` | 上游超时 |
+| `500` | `internal` | 服务端自己出错，细节只在日志里 |
 
 </details>
 
@@ -328,6 +351,8 @@ WISBURG_LIVE_ENABLED=true npm run matrix:sync -- \
 
 ```
 server/src/
+  index.ts            启动与停止：先占端口，再开始轮询
+  app.ts              组装 Express 应用（路由、跨域、静态文件、报错出口）
   mcp/client.ts       Streamable HTTP MCP 客户端（握手/SSE/会话自愈/推送流）
   mcp/demo.ts         无密钥、无外网依赖的确定性演示数据源
   mcp/jin10.ts        金十类型化门面（8 工具 + 1 资源）
@@ -335,16 +360,22 @@ server/src/
   core/quota.ts       可持久化的北京时间额度账本 + 自适应间隔
   core/scheduler.ts   双通道加权轮询调度器
   core/bus.ts         SSE 扇出中心
-  core/cache.ts       TTL 缓存 + 在途请求合并
+  core/cache.ts       TTL 缓存 + 在途请求合并，条数封顶
+  core/price.ts       用分钟线推动报价、重算涨跌
+  core/feed.ts        快讯和资讯的去重、合并、从内存翻页
+  core/limiter.ts     单个访客的调用上限
+  core/errors.ts      内部错误翻译成对外的说法
   core/universe.ts    33 品种宇宙的地区/资产分类
   matrix/             SQLite 存储、结论/标签抽取、断点同步与命令行
   routes/             REST + SSE 路由
+server/test/          服务端测试（假 MCP 服务器 + 模拟时钟，不连外网）
 web/src/
   components/         Header Sidebar Watchlist Hero Chart FlashFeed
                       NewsPanel CalendarPanel Overview Research ResearchMatrix
-                      CodePicker
-  lib/                api / runtime / useStream / format
+                      Workbench CodePicker ErrorBoundary …
+  lib/                api / useStream / usePages / format / kline / watchlist …
   styles.css          设计系统（双主题 + 双涨跌配色）
+web/tests/            前端测试（Vitest + Testing Library）
 scripts/
   probe.mjs           平台无关的运行实例探针
   start-demo.mjs      Windows/macOS/Linux 通用演示入口
