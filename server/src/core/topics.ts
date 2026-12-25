@@ -239,8 +239,9 @@ const COMPANIES: string[][] = [
   ['台积电', 'TSMC'], ['SK海力士', 'SK Hynix', 'SK hynix'], ['三星', 'Samsung'], ['美光', 'Micron'], ['阿斯麦', 'ASML'],
   ['应用材料', 'Applied Materials'], ['中芯国际', 'SMIC'], ['海光信息'], ['寒武纪'], ['京东方', '京东方面板', '京东方面临'],
   // 消费
-  ['耐克', 'Nike'], ['Lululemon', 'lululemon'], ['阿迪达斯', 'Adidas'], ['星巴克', 'Starbucks'], ['麦当劳', 'McDonald'],
+  ['耐克', 'Nike'], ['Lululemon', 'lululemon'], ['阿迪达斯', 'Adidas'], ['星巴克', 'Starbucks'], ['麦当劳', 'McDonald', 'McDonalds'],
   ['安踏体育', '安踏'], ['李宁'], ['滔搏'], ['宝胜'], ['茅台'], ['五粮液'], ['农夫山泉'], ['蜜雪冰城'],
+  ['新东方'], ['东方甄选'],
   ['菲利普莫里斯', 'Philip Morris'], ['宝洁', 'Procter & Gamble'], ['联合利华', 'Unilever'],
   // 医药生物
   ['康方生物'], ['三生制药'], ['百济神州'], ['恒瑞医药'], ['药明康德'], ['药明生物'], ['信达生物'], ['阿里健康'], ['京东健康'],
@@ -264,17 +265,20 @@ const KNOWN_COMPANIES = new Set(COMPANIES.map(([name]) => name));
 /**
  * 长的先匹配，匹配掉的部分不再参与后面的匹配，“阿里巴巴”就不会再多认出一个“阿里”。
  * 英文名要求前后不是字母或数字：25BP 是 25 个基点，Intelligence、Metals 也不是 Intel 和 Meta。
+ * 全大写的 TESLA、META 照认；全小写的 apple、shell 是普通单词，不认。
  */
 const COMPANY_PATTERNS = COMPANIES.flatMap((names) => names.map((written) => ({ name: names[0]!, written })))
   .sort((a, b) => b.written.length - a.written.length)
   .map(({ name, written }) => ({
     name,
-    pattern: new RegExp((/^[\x21-\x7e]/.test(written) ? '(?<![\\d个]\\s?)' : '') + bounded(written, 'A-Za-z0-9'), 'g'),
+    pattern: /^[\x21-\x7e]/.test(written)
+      ? new RegExp(`(?<![\\d个几数]\\s?)(?:${bounded(written, 'A-Za-z0-9')}|${bounded(written.toUpperCase(), 'A-Za-z0-9')})`, 'g')
+      : new RegExp(bounded(written, 'A-Za-z0-9'), 'g'),
   }));
 
-/** 欧美光伏、欧美团队、加快手术、东京东证、航空客运、略微软化：字和公司名撞在一起，认公司之前先抹掉。 */
+/** 欧美光伏、中美光刻机、欧美团队、加快手术、东京东证、航空客运、略微软化：字和公司名撞在一起，认公司之前先抹掉。 */
 const LOOKALIKE =
-  /光伏|团[队体]|[加尽]快|[东南北]京|航空|软化|晨星三星|三星级|苹果期货|Meta(?:分析(?!师)|-analysis)/gi;
+  /光伏|(?<!其)[中欧]美(?=光)|团[队体]|[加尽]快|[东南北]京|航空|软化|晨星三星|三星级|苹果(?:期货|主?产区|种植)|新季苹果|·阿里(?!巴巴)|阿里(?:·|山|地区)|Meta(?:分析(?!师)|-analysis)/gi;
 
 /** 明显不是公司的前缀词，避免「数据中心：」「减持解析：」被当成公司。 */
 const NOT_COMPANY = new Set([
@@ -288,18 +292,34 @@ const NOT_COMPANY = new Set([
   '亚洲', '亚太', '拉美', '中东', '新兴市场', '发达市场', '香港', '台湾',
   // 资产与行业
   '外汇', '汇率', '利率', '债券', '信用债', '股票', '大宗商品', '商品', '贵金属', '有色金属', '能源', '电力', '煤炭', '钢铁',
-  '化工', '农业', '科技', '人工智能', '新能源', '新能源车', '电动车', '光伏', '储能', '风电', '机器人', '存储', '软件', '硬件',
+  '化工', '农业', '科技', '人工智能', '新能源', '新能源车', '电动车', '光伏', '储能', '风电', '机器人', '人形机器人', '存储', '软件', '硬件', '芯片', '光模块', '云计算', '稀土', '稀土永磁', '碳酸锂', '固态电池', '核电', '商业航天', '医疗器械', '生猪', '游戏',
+  '稳定币', '比特币', '私募信贷', '私募股权', '可转债', '国债', '股指期货', '大类资产',
   '互联网', '医药', '创新药', '消费', '消费电子', '白酒', '家电', '半导体设备', '银行', '保险', '券商', '地产', '房地产', '汽车', '航运', '航空', '公用事业', 'ESG', 'ETF',
   // 数据与事件
   'GDP', 'PPI', 'PMI', 'PCE', '降息', '加息', '财政', '货币政策', '经济', '周报', '月报', '日报', '第三方支付',
   // 机构与人物
-  'IMF', 'OECD', 'WTO', 'IEA', 'EIA', 'BIS', 'OPEC', 'OPEC+', '世界银行', '联合国', '欧盟', '白宫', '国会',
-  '特朗普', '拜登', '贝森特', '耶伦', '拉加德', '植田和男', '马斯克', '巴菲特',
+  'IMF', 'OECD', 'WTO', 'IEA', 'EIA', 'BIS', 'OPEC', 'OPEC+', 'SEC', 'FDA', 'G7', 'G20', '世界银行', '联合国', '欧盟', '国会', '商业银行', '城商行', '农商行', '投行', '大行',
+  '马斯克', '巴菲特', '芒格', '达利欧', '索罗斯', '黄仁勋', '奥特曼',
+  // 消息来源与栏目
+  '外媒', '美媒', '日媒', '韩媒', '英媒', '德媒', '法媒', '俄媒', '港媒', '官媒', '路透', '彭博', '央视', '财新', '第一财经', '金十', '金十数据', '华尔街见闻',
+  '重磅', '独家', '突发', '直播', '头条', '数据', '科创板', '创业板',
   ...TOPICS.flatMap((t) => [t.label, ...t.keywords]),
 ]);
 
 const GENERIC_TAIL =
   /(行业|市场|板块|指数|策略|综述|前瞻|解读|纪要|报告|展望|月报|周报|日报|晨会|经济|楼市|房地产|股市|债市|出口|进口|通胀|汇率|利率|央行|货币政策|财政|关税|贸易|就业|宏观|价格|产业链?|会议|观察|点评|总结|指南|回顾|趋势|配置|分析|要闻|[看读]懂|收益率|巨头|龙头|厂商|车企|券商|概念股|上市公司|[部署委]|(?<!招商)局|法院|组织|(?:委员|协|联合|监|理事)会)$/;
+
+/** 栏目、媒体、题材，和“上市银行”“工业企业”“私募基金”这类一群公司的统称。 */
+const GENERIC_NAME = new RegExp(
+  '(?:快讯|图[说示解表]|速[递览评]|深度|[早午晚收]评|[早晚时]报|精选|盘点|盘[前中后]|日历|时间表|一览|汇总|复盘|专访|访谈|导读|焦点|热点|看点|关注|提示|更新|消息|新闻|媒体|[透华博新同联斯]社' +
+    '|专题|主题|主线|赛道|泡沫|周期|政策|改革|风险|需求|供[给应]|库存|估值|情绪|流动性|机会|逻辑|拐点|复苏|增长|危机|冲突|战争?|大选|选举|制裁|谈判|协议|[降加]息|降准|货币|资本开支' +
+    '|(?:制造|服务|银行|保险|证券|金融|零售|餐饮|旅游|建筑|养殖)业|[央国民外房药矿钢煤]企|(?:工业|中小|小微|民营|国有|外资|中资|出口|科技|上市)企业' +
+    '|(?:上市|民营|中小|大型|地方|外资|中资|股份制|区域|地区|国有)银行|(?:公募|私募|对冲|主权|财富|养老|货币|债券|股票|指数|量化)基金)$|^某|^AI ?[一-鿿]',
+);
+
+/** 名字里不会有这些：官方机构、官员、数据、特朗普，或者根本就是一句话。 */
+const NOT_NAME =
+  /央行|联储(?!证券)|日银|FOMC|财政部|商务部|外交部|白宫|行长|主席|总统|总理|首相|部长|财长|外长|议员|官员|人士|理事|特朗普|拜登|普京|泽连斯基|贝森特|耶伦|拉加德|植田和男|关税|通胀|非农|CPI|GDP|很|为何|为什么|如何|怎[么样]|什么|是否|能否|会不会|谁|多少|来袭/;
 
 /** 英文短语里的这些词说明它是专题而不是公司；业绩电话会的标题一定以公司名开头，不用看这个。 */
 const GENERIC_ENGLISH =
@@ -316,13 +336,16 @@ const INDEX_NAME = /^(?:标普|沪深|日经|中证|上证|纳斯达克|罗素|�
  *  2. 电话会格式「公司名 + 2026年第二季度…」→ 取年份前的部分
  *  3. 冒号前缀「安踏体育：…」→ 短前缀且不在停用词表里才算
  */
-export function extractCompanies(title: string): string[] {
+export function extractCompanies(raw: string): string[] {
+  // 全角的“ＡＭＤ”先变成半角
+  const title = raw.normalize('NFKC');
   const found = matchDictionary(title);
 
   const call = /^(.{2,60}?)\s*20\d{2}\s*(?:年|财年).*(?:季度|财年|业绩|财报|电话会|年报|中报)/.exec(title);
-  const prefix = /^([^：:]{2,60})[：:]/.exec(title);
-  for (const raw of [call?.[1], prefix?.[1]]) {
-    const candidate = raw ? cleanCandidate(raw, title) : null;
+  // “北京时间20:30”“10:1拆股”里的冒号不是在引出下文
+  const prefix = /^([^:]{2,60})(?!(?<=\d):\d):/.exec(title);
+  for (const part of [call?.[1], prefix?.[1]]) {
+    const candidate = part ? cleanCandidate(part, title) : null;
     // 前缀里已经有词典认识的公司（“英伟达与AMD：…”），就不再把整段当成一家新公司
     if (candidate && !matchDictionary(candidate).size) found.add(candidate);
   }
@@ -356,11 +379,13 @@ function cleanCandidate(raw: string, title: string): string | null {
   const call = title.includes('电话会') && /业绩|财报|季度|财年/.test(title);
   if (s.length < 2 || s.length > (english && (call || title.includes('目标价')) ? 48 : 14)) return null;
   if (english && GENERIC_ENGLISH.test(s) && !call) return null;
-  if (NOT_COMPANY.has(s) || INDEX_NAME.test(s)) return null;
   // 纯行业词/纯数字不算公司
-  if (/^[\d\s%.]+$/.test(s)) return null;
-  if (GENERIC_TAIL.test(s)) return null;
-  return s;
+  const generic = (name: string) =>
+    name.length < 2 || NOT_COMPANY.has(name) || INDEX_NAME.test(name) || /^[\d\s%.]+$/.test(name) || [GENERIC_TAIL, GENERIC_NAME, NOT_NAME].some((r) => r.test(name));
+  if (generic(s)) return null;
+  // “招商银行2026年中报”“桥水创始人达利欧”只留前面的公司
+  const name = s.replace(/\s*(?:20\d{2}\s*(?:财?年|[HQ]\d)|创始人|董事长|首席|总裁|秘书长|发言人|CEO).*$/, '');
+  return generic(name) ? null : name;
 }
 
 export interface CompanyFacet {

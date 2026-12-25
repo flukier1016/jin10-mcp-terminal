@@ -201,6 +201,28 @@ test('公司名：字撞在一起的不算，同一系的上市公司各归各',
   }
 });
 
+test('公司名：官方机构、人物、栏目、媒体、题材和统称都不算，数字中间的冒号也不是在引出下文', () => {
+  for (const title of ['日本央行行长植田和男：将继续加息', '美国财长贝森特：关税不会取消', '中国商务部发言人：坚决反对', '特朗普关税2.0：影响评估', '美联储褐皮书：经济活动小幅下降', 'FOMC minutes：多数官员支持降息', '达利欧：警惕债务周期',
+    '快讯：日本央行维持利率不变', '图说：全球半导体周期', '早盘速递：市场情绪回暖', '宏观深度：财政发力的空间', '收评：三大股指缩量调整', '独家：某券商大幅裁员', '外媒：OPEC+考虑推迟增产', '路透：OPEC+或提前增产', '新华社：国常会部署稳增长',
+    '稳定币：美元霸权的新工具', '人形机器人：量产元年', 'AI泡沫：历史会重演吗', '谁在抛售美债：来自TIC的证据', '超级央行周来袭：五大央行议息前瞻', '某公司：拟申请破产',
+    '上市银行2026年中报综述', '制造业2026年第二季度景气调查', '工业企业2026年中报业绩分析', '私募基金2026年三季度持仓分析',
+    '北京时间20:30，美国公布7月CPI', '某公司宣布10:1拆股', '截至15:00：沪指跌0.3%',
+    '中美光刻机竞争格局', '欧美光模块需求高景气', '伊朗最高领袖阿里·哈梅内伊发表讲话', '苹果产区降雨偏多，新季苹果或减产', '收益率上行数BP', 'apple orchards and shell companies']) {
+    assert.deepEqual(extractCompanies(title), [], title);
+  }
+});
+
+test('公司名：全角和全大写照认，后面的报告期和职务去掉，名字和统称有点像的真公司不受影响', () => {
+  for (const [title, name] of [['ＡＭＤ发布新一代加速卡', 'AMD'], ['ＮＶＩＤＩＡ市值突破5万亿美元', '英伟达'], ['TESLA交付量创新高', '特斯拉'], ['META上调资本开支', 'Meta'], ['McDonalds同店销售回升', '麦当劳'], ['新东方甄选发布业绩', '东方甄选'], ['其中美光科技领涨', '美光'],
+    ['招商银行2026年中报：息差企稳', '招商银行'], ['宁波银行2026Q3：不良率下降', '宁波银行'], ['桥水创始人达利欧：警惕债务周期', '桥水'], ['知情人士：英伟达将推新款芯片', '英伟达']]) {
+    assert.deepEqual(extractCompanies(title), [name], title);
+  }
+  assert.deepEqual(tags('topic', '美国ＣＰＩ与ＡＩ资本开支'), ['通胀', 'AI 算力']);
+  for (const name of ['万科企业', '洛阳钼业', '中国铝业', '华夏基金', '上海银行', '美国银行', '沪农商行', '联储证券', '新华保险', '东方资产', '分众传媒', '虎牙直播', '万国数据', '北方稀土', '新松机器人', '巴里克黄金']) {
+    assert.deepEqual(extractCompanies(`${name}：业绩点评`), [name]);
+  }
+});
+
 test('英文电话会标题：长名字、带连字符的名字都认得全，普通英文短语不算公司', () => {
   const names = ['Lockheed Martin', 'Bank of America', 'American Express', 'Texas Instruments', 'Constellation Energy', 'Norfolk Southern', 'Johnson & Johnson', 'Northrop Grumman', 'General Dynamics', 'Booking Holdings', 'Union Pacific', 'Coca-Cola', 'ServiceNow', 'T-Mobile US', 'Wells Fargo', 'Marsh & McLennan', 'Public Service Enterprise Group', 'Cboe Global Markets', "L'Oréal"];
   for (const name of names) assert.deepEqual(extractCompanies(`${name} 2026年第二季度业绩电话会`), [name]);

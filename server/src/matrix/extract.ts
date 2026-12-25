@@ -95,7 +95,7 @@ const REGIONS: Array<[name: string, words: RegExp, topics: string[]]> = [
   ],
   // 华尔街见闻、华尔街日报是消息来源；“拉美国家”“南美国家”不是美国，“越南美国关系”是
   ['美国', /(?<!拉)(?:(?<![南北])美国|美国(?!家))|华尔街(?!见闻|日报)/g, ['fed', 'us', 'ust', 'usd']],
-  ['欧洲', new RegExp(`欧洲|欧元区|欧[盟股债]|[东西南北]欧|英国|(?:德国|法国|意大利|西班牙|荷兰|瑞士)${NOT_BANK}`, 'g'), ['ecb', 'eur', 'gbp']],
+  ['欧洲', new RegExp(`欧洲|欧元区|欧[盟股债]|[东西南北]欧|英国|(?:德国|法国|意大利|西班牙|葡萄牙|荷兰|比利时|奥地利|瑞[士典]|挪威|丹麦|芬兰|波兰|希腊|爱尔兰)${NOT_BANK}`, 'g'), ['ecb', 'eur', 'gbp']],
   [
     '日本',
     // “9月30日本公司”“今日本周数据”“近日本币走强”说的都是某一天；“如今日本”“临近日本大选”才是日本
@@ -135,7 +135,8 @@ const PAIRED = new RegExp(
 export function analyzeResearch(title: string, summary = '', content = ''): MatrixAnalysis {
   // 标签按完整的结论判断，只有存下来给人看的那一份才截短
   const { text: conclusion, max, body } = findConclusion(summary, content);
-  const haystack = `${title}\n${summary}\n${conclusion}\n${body.slice(0, 12_000)}`;
+  // “ＡＩ”“ＣＰＩ”这样的全角字母先变成半角
+  const haystack = `${title}\n${summary}\n${conclusion}\n${body.slice(0, 12_000)}`.normalize('NFKC');
   const tags: MatrixTag[] = [];
 
   for (const topic of TOPICS) {
