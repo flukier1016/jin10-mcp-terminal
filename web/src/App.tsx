@@ -16,7 +16,7 @@ import { ResearchMatrix } from './components/ResearchMatrix';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { useNow, useStream } from './lib/useStream';
 import { api, type UniverseMeta } from './lib/api';
-import { newestKline, toSnapshot, type KlineSnapshot } from './lib/kline';
+import { newestKline, priceDecimals, toSnapshot, type KlineSnapshot } from './lib/kline';
 import { readStored, writeStored } from './lib/storage';
 import { openCode, toggleCode, type Watch } from './lib/watchlist';
 import type { KlineBar } from './types';
@@ -42,11 +42,12 @@ function initialWatch(): Watch {
   let codes = DEFAULT_WATCH;
   try {
     const saved = JSON.parse(readStored(LS_WATCH) ?? 'null') as unknown;
-    if (Array.isArray(saved) && saved.length && saved.every((x) => typeof x === 'string')) codes = saved;
+    // 空列表是用户自己清空的，要照样记住；从没存过才用默认的
+    if (Array.isArray(saved) && saved.every((x) => typeof x === 'string')) codes = saved;
   } catch {
     /* 存储损坏就回退默认 */
   }
-  return { codes, active: codes[0]! };
+  return { codes, active: codes[0] ?? '' };
 }
 
 export default function App() {
@@ -133,6 +134,12 @@ export default function App() {
   const tick = stream.quotes.get(active);
   // 最后一根分钟线的收盘价往往比 get_quote 的快照更新，取两者里较新的那个
   const newest = kline && kline.at > (tick?.at ?? 0) ? kline.bars.at(-1) : tick?.quote;
+  // 主报价和图表坐标轴用同一套小数位，免得同一个价上面四位、下面五位
+  const quote = tick?.quote;
+  const digits = useMemo(
+    () => (quote || kline ? priceDecimals([...(kline?.bars ?? []), ...(quote ? [quote] : [])]) : undefined),
+    [kline?.bars, quote],
+  );
 
   const pick = useCallback((code: string) => setWatch((w) => openCode(w, code)), []);
   const toggle = useCallback((code: string) => setWatch((w) => toggleCode(w, code)), []);
@@ -201,11 +208,12 @@ export default function App() {
 
               <div className="col">
                 <section className="panel" style={{ flex: '1 1 58%' }}>
-                  <Hero code={active} tick={tick} now={now} />
+                  <Hero code={active} tick={tick} now={now} digits={digits} />
                   <Chart
                     code={active}
                     bars={kline?.bars ?? NO_BARS}
                     livePrice={newest && Number(newest.close)}
+                    digits={digits}
                     scheme={scheme}
                     theme={theme}
                     loading={active !== '' && settledCode !== active}

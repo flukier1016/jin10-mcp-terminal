@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '../src/App';
 import type { KlineSeries } from '../src/types';
@@ -164,6 +164,18 @@ describe('自选和当前品种', () => {
     expect(activeCode()).toBe('EURUSD');
   });
 
+  it('自选清空后，下次打开仍是空的，不会变回默认列表', async () => {
+    watch('XAUUSD');
+    const paths = await open();
+    await click(screen.getByRole('button', { name: /从自选移除 XAUUSD/ }));
+    cleanup();
+    await open();
+    expect(watched()).toEqual([]);
+    expect(screen.getByText(/暂无自选/)).toBeTruthy();
+    expect(screen.queryByText('加载 K 线…')).toBeNull();
+    expect(paths()).not.toContain('/kline/');
+  });
+
   it('从总览点一个品种，加进自选并回到终端页', async () => {
     watch('XAUUSD');
     await open();
@@ -211,6 +223,15 @@ describe('K 线', () => {
     expect(candles()).toEqual([10, 11]);
     stream().emit('kline', { code: 'XAUUSD', bars: bars('12', '13'), at: NOW + 60_000 });
     expect(candles()).toEqual([12, 13]);
+  });
+
+  it('主报价和图表坐标轴的小数位一致', async () => {
+    watch('EURUSD');
+    await open({ kline: () => series('EURUSD', '1.13980', '1.13991') });
+    stream().emit('quote', { quote: quote('EURUSD', '1.1399', { ups_price: '-0.0021' }), at: NOW });
+    expect(document.querySelector('.hero-price')!.textContent).toBe('1.13990');
+    expect(screen.getByText('-0.00210')).toBeTruthy();
+    expect(charts.at(-1)!.candle.options.priceFormat).toMatchObject({ precision: 5 });
   });
 
   it('报价比 K 线新时推着最后一根走，K 线更新时以 K 线为准', async () => {

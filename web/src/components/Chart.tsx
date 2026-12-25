@@ -21,6 +21,8 @@ interface Props {
   bars: KlineBar[];
   /** 最新成交价：在两次 K 线拉取之间用它顶住最后一根蜡烛，图表才跟着报价一起跳。 */
   livePrice?: number;
+  /** 坐标轴小数位，和上面的主报价共用一个数；不传就只看 K 线。 */
+  digits?: number;
   scheme: 'cn' | 'western';
   theme: 'dark' | 'light';
   loading: boolean;
@@ -45,7 +47,7 @@ function chartPalette(theme: 'dark' | 'light') {
       };
 }
 
-export function Chart({ code, bars, livePrice, scheme, theme, loading }: Props) {
+export function Chart({ code, bars, livePrice, digits, scheme, theme, loading }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candleRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
@@ -155,12 +157,15 @@ export function Chart({ code, bars, livePrice, scheme, theme, loading }: Props) 
     });
   }, [theme]);
 
+  const precision = digits ?? priceDecimals(bars);
+  useEffect(() => {
+    candleRef.current?.applyOptions({ priceFormat: { type: 'price', precision, minMove: 1 / 10 ** precision } });
+  }, [precision]);
+
   // 蜡烛。没有数据也要装进去：换到取不到 K 线的品种时，得把上一个品种的图清掉
   useEffect(() => {
     const candle = candleRef.current;
     if (!candle) return;
-    const precision = priceDecimals(bars);
-    candle.applyOptions({ priceFormat: { type: 'price', precision, minMove: 1 / 10 ** precision } });
     candle.setData(
       bars.map((b) => ({
         time: (b.time + BJ_SHIFT) as UTCTimestamp,

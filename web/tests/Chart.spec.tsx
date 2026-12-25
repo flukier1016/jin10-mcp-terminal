@@ -68,6 +68,14 @@ describe('K 线图', () => {
     });
   });
 
+  it('小数位和主报价共用一个数；报价多出一位时坐标轴跟着变，最后一根仍停在实时价', () => {
+    const data = bars('1.1398', '1.1399');
+    const view = render(<Chart {...base} code="EURUSD" bars={data} digits={4} livePrice={1.14} />);
+    view.rerender(<Chart {...base} code="EURUSD" bars={data} digits={5} livePrice={1.14} />);
+    expect(chart().candle.options.priceFormat).toMatchObject({ precision: 5 });
+    expect(chart().candle.data.at(-1)!.close).toBe(1.14);
+  });
+
   it('实时价推动最后一根蜡烛，并撑开它的高低点', () => {
     const data = bars('100', '101');
     const view = render(<Chart {...base} bars={data} />);

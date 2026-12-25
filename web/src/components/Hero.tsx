@@ -6,9 +6,11 @@ interface Props {
   code: string;
   tick?: QuoteTick;
   now: number;
+  /** 和下面的图表共用的小数位；不传就按价格量级定。 */
+  digits?: number;
 }
 
-function HeroInner({ code, tick, now }: Props) {
+function HeroInner({ code, tick, now, digits }: Props) {
   const q = tick?.quote;
   const s = sign(q?.ups_percent);
 
@@ -24,26 +26,26 @@ function HeroInner({ code, tick, now }: Props) {
         className={`hero-price ${s}${tick && tick.dir !== 'flat' ? ` tick-${tick.dir}` : ''}`}
         style={{ borderRadius: 8, padding: '0 4px', margin: '0 -4px' }}
       >
-        {q ? fmtPrice(q.close) : '—'}
+        {fmtPrice(q?.close, digits)}
       </div>
 
       <div className={`hero-chg ${s}`}>
-        <span>{q ? fmtDelta(q.ups_price, q.close) : '—'}</span>
-        <span>{q ? fmtPct(q.ups_percent) : '—'}</span>
+        <span>{q ? fmtDelta(q.ups_price, q.close, digits) : '—'}</span>
+        <span>{fmtPct(q?.ups_percent)}</span>
       </div>
 
       <div className="hero-stats">
         <div className="stat">
           <label>今开</label>
-          <b>{fmtPrice(q?.open)}</b>
+          <b>{fmtPrice(q?.open, digits)}</b>
         </div>
         <div className="stat">
           <label>最高</label>
-          <b className="up">{fmtPrice(q?.high)}</b>
+          <b className="up">{fmtPrice(q?.high, digits)}</b>
         </div>
         <div className="stat">
           <label>最低</label>
-          <b className="down">{fmtPrice(q?.low)}</b>
+          <b className="down">{fmtPrice(q?.low, digits)}</b>
         </div>
         <div className="stat">
           <label>成交量</label>

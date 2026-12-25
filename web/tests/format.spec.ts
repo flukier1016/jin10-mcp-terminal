@@ -57,6 +57,22 @@ describe('价格和涨跌', () => {
     expect(fmtPct('--')).toBe('—');
   });
 
+  it('服务端缺数时给的是空串，显示占位符，不当成 0', () => {
+    for (const missing of ['', ' ']) {
+      expect([fmtPrice(missing), fmtPct(missing), fmtDelta(missing, '4026.47'), sign(missing)]).toEqual(['—', '—', '—', 'flat']);
+    }
+  });
+
+  it('取整后是零的，不带正负号', () => {
+    expect([fmtPct('-0.004'), fmtPct('-0.00'), fmtPct(0.004), fmtPct(-0.006)]).toEqual(['0.00%', '0.00%', '0.00%', '-0.01%']);
+    expect(fmtDelta('-0.00001', '1.1399')).toBe('0.0000');
+  });
+
+  it('指定了小数位就按指定的来，和 K 线坐标轴对得上', () => {
+    expect(fmtPrice('1.1399', 5)).toBe('1.13990');
+    expect(fmtDelta('-0.0021', '1.1399', 5)).toBe('-0.00210');
+  });
+
   it('涨跌方向：零和认不出的数都算平', () => {
     expect([sign('0.1'), sign(-3), sign(0), sign('--'), sign(null), sign(undefined)]).toEqual([
       'up',

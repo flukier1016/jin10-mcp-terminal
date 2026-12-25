@@ -8,27 +8,38 @@ export function priceDigits(v: number): number {
   return 5;
 }
 
-export function fmtPrice(v: string | number | null | undefined): string {
-  const n = typeof v === 'string' ? Number(v) : v;
-  if (n === null || n === undefined || !Number.isFinite(n)) return '—';
-  return n.toLocaleString('en-US', {
-    minimumFractionDigits: priceDigits(n),
-    maximumFractionDigits: priceDigits(n),
-  });
+type Numeric = string | number | null | undefined;
+
+/** 服务端缺数时给空字符串（比如新的一场还没拿到今开），而 Number('') 是 0：直接转会把“不知道”显示成“平盘”。 */
+export function toNumber(v: Numeric): number | null {
+  const n = typeof v === 'string' && v.trim() ? Number(v) : v;
+  return typeof n === 'number' && Number.isFinite(n) ? n : null;
 }
 
-export function fmtPct(v: string | number | null | undefined): string {
-  const n = typeof v === 'string' ? Number(v) : v;
-  if (n === null || n === undefined || !Number.isFinite(n)) return '—';
-  return `${n > 0 ? '+' : ''}${n.toFixed(2)}%`;
+/** 正数带加号；按显示的位数取整后是零就不带符号，不写 -0.00。 */
+function signed(n: number, digits: number): string {
+  const text = n.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits });
+  if (!/[1-9]/.test(text)) return text.replace('-', '');
+  return n > 0 ? `+${text}` : text;
+}
+
+/** digits 留空就按价格量级定；和 K 线摆在一起时传同一个数，两边才对得上。 */
+export function fmtPrice(v: Numeric, digits?: number): string {
+  const n = toNumber(v);
+  if (n === null) return '—';
+  const d = digits ?? priceDigits(n);
+  return n.toLocaleString('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
+}
+
+export function fmtPct(v: Numeric): string {
+  const n = toNumber(v);
+  return n === null ? '—' : `${signed(n, 2)}%`;
 }
 
 /** 涨跌额和报价是对着看的，小数位要跟着价格走：4,026.47 旁边是 +8.05，不是 +8.0500。 */
-export function fmtDelta(v: string | number | null | undefined, price: string | number): string {
-  const n = typeof v === 'string' ? Number(v) : v;
-  if (n === null || n === undefined || !Number.isFinite(n)) return '—';
-  const digits = priceDigits(Number(price));
-  return `${n > 0 ? '+' : ''}${n.toLocaleString('en-US', { minimumFractionDigits: digits, maximumFractionDigits: digits })}`;
+export function fmtDelta(v: Numeric, price: string | number, digits = priceDigits(Number(price))): string {
+  const n = toNumber(v);
+  return n === null ? '—' : signed(n, digits);
 }
 
 export function fmtVolume(v: number | null | undefined): string {
@@ -38,10 +49,9 @@ export function fmtVolume(v: number | null | undefined): string {
   return String(v);
 }
 
-export const sign = (v: string | number | null | undefined): 'up' | 'down' | 'flat' => {
-  const n = typeof v === 'string' ? Number(v) : v;
-  if (!Number.isFinite(n as number) || n === 0) return 'flat';
-  return (n as number) > 0 ? 'up' : 'down';
+export const sign = (v: Numeric): 'up' | 'down' | 'flat' => {
+  const n = toNumber(v);
+  return !n ? 'flat' : n > 0 ? 'up' : 'down';
 };
 
 const STAMP =

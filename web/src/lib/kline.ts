@@ -19,8 +19,8 @@ export function newestKline(code: string, sources: Array<KlineSnapshot | null>):
   return usable.sort((a, b) => b.at - a.at)[0] ?? null;
 }
 
-/** 坐标轴该留几位小数：照着报价本身的写法来，1.13990 就是五位。 */
-export function priceDecimals(bars: KlineBar[]): number {
-  const digits = bars.flatMap((b) => [b.open, b.high, b.low, b.close]).map((v) => String(v).split('.')[1]?.length ?? 0);
+/** 该留几位小数：照着报价本身的写法来，1.13990 就是五位。K 线和报价都可以放进来。 */
+export function priceDecimals(prices: Array<Pick<KlineBar, 'open' | 'high' | 'low' | 'close'>>): number {
+  const digits = prices.flatMap((b) => [b.open, b.high, b.low, b.close]).map((v) => String(v).split('.')[1]?.length ?? 0);
   return Math.min(6, Math.max(2, ...digits));
 }
