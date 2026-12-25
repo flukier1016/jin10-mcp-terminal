@@ -85,10 +85,12 @@ test('组内按涨跌幅从高到低排，组与组按平均排；资讯默认�
   const pcts = { XAGUSD: '-0.50', XAUUSD: '1.00', XPTUSD: '3.00', UKOIL: '4.00', USOIL: '5.00', EURUSD: '-1.00' };
   const news = Array.from({ length: 14 }, (_, i) => ({ id: String(i), title: `资讯${i}`, introduction: '', time: '2026-12-25 14:00', url: '' }));
   const over = { quotes: Object.entries(pcts).map(([code, pct]) => quote(code, pct)), news };
-  const { data } = report(t, over);
+  const { data, html } = report(t, over);
   const order = data.assets.map((g) => g.rows.map((r) => r.code));
   assert.deepEqual(order, [['USOIL', 'UKOIL'], ['XPTUSD', 'XAUUSD', 'XAGUSD'], ['EURUSD']]);
   assert.deepEqual(data.assets.map((g) => [g.up, g.down]), [[2, 0], [2, 1], [0, 1]]);
+  const bars = [...html.matchAll(/bar-up" style="width:([\d.]+)%"><\/span><span class="bar-down" style="width:([\d.]+)%/g)].map((m) => [m[1], m[2]].map((n) => Math.round(n)));
+  assert.deepEqual(bars.slice(-3), [[100, 0], [67, 33], [0, 100]], '分布条左边是涨，右边是跌');
   assert.equal(data.news.length, 10);
   t.mock.timers.reset();
   assert.equal(report(t, over, { newsLimit: 12 }).data.news.length, 12);

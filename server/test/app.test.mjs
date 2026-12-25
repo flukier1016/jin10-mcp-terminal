@@ -521,9 +521,11 @@ test('主题页：两个分类里恰好同号的两篇都在，同一篇出现�
 });
 
 test('主题页：自己给了关键词，就不配上路径里那个主题的名字和报价', async (t) => {
-  const { get } = await site(t, { reply: () => page([]), research: () => REPORTS });
+  const { get, scheduler } = await site(t, { reply: () => page([]), research: () => REPORTS });
+  scheduler.quotes.set('XAUUSD', { at: 7, seededAt: 7, quote: { code: 'XAUUSD', name: '现货黄金', close: '4026.47' } });
   const [gold, tesla] = [(await get('/api/topic/gold')).data, (await get('/api/topic/gold?q=特斯拉')).data];
   assert.deepEqual([gold.label, gold.code, gold.keyword], ['黄金', 'XAUUSD', '黄金']);
+  assert.deepEqual([gold.quote.close, gold.quote._at], ['4026.47', 7], '顶上带着这个品种的最新价和取到的时间');
   assert.deepEqual([tesla.label, tesla.code, tesla.keyword, tesla.quote], ['特斯拉', undefined, '特斯拉', null]);
 });
 

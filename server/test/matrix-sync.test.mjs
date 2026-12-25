@@ -586,6 +586,23 @@ test('别的都取得到、唯独一篇总超时：试三次后先放下，而�
   assert.deepEqual([matrix.stats().complete, matrix.countPending('report')], [12, 0]);
 });
 
+test('一篇总超时，每天又都取到限流为止：它的失败照样算数，试三次就先放下', async (t) => {
+  const asked = [];
+  let left = 0;
+  const { details } = withDocuments(t, 60, async (id) => {
+    asked.push(id);
+    if (left-- <= 0) throw new McpRateLimitError('get-report-detail', '今日调用次数已达上限');
+    if (id === asked[0]) throw timeout();
+    return detail(id);
+  });
+  for (let day = 0; day < 6; day++) {
+    left = 6;
+    await details();
+    t.mock.timers.tick(86_400_000);
+  }
+  assert.equal(asked.filter((id) => id === asked[0]).length, 3);
+});
+
 test('试过三次的先放一周再试，之后每周一次；套餐升级、正文上架以后能自己补上', async (t) => {
   const asked = [];
   let ready = false;
@@ -596,8 +613,11 @@ test('试过三次的先放一周再试，之后每周一次；套餐升级、�
   });
   const tries = () => asked.filter((id) => id === '1').length;
   const days = async (n) => { for (let i = 0; i < n; i++) { await details(); t.mock.timers.tick(86_400_000); } };
-  await days(6);
-  assert.equal(tries(), 3);
+  const status = () => matrix.stats().lastRun.status;
+  await days(3);
+  assert.equal(status(), 'partial', '这一次还是有一篇没取到');
+  await days(3);
+  assert.deepEqual([tries(), status()], [3, 'complete']);
   assert.equal(matrix.countPending('report'), 0, '放着的这一周不算没做完');
   await days(8);
   assert.equal(tries(), 4);
@@ -639,6 +659,16 @@ test('整类研报都取不到正文（比如不在套餐里）：只跳过这�
   add('report:archive', 40);
   await details();
   assert.ok(asked.length <= 13 + 4 + 4, `整个接口坏了还试了 ${asked.length} 次`);
+});
+
+test('整类取不到时，验证用的那一篇偏偏赶上超时：换一篇再验，不会就此把整类挨个试过去', async (t) => {
+  const asked = [];
+  const { details } = withDocuments(t, 60, async (id) => {
+    asked.push(id);
+    throw asked.length === 13 ? timeout() : new McpToolError('get-report-detail', '您的会员等级不支持查看该内容');
+  });
+  await details();
+  assert.ok(asked.length >= 14 && asked.length <= 16, `一共试了 ${asked.length} 次`);
 });
 
 test('新稿当天都还没有正文：拿更早的一篇验过没问题，就接着往下取，不当成整类都坏了', async (t) => {

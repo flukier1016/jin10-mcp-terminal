@@ -179,6 +179,34 @@ test('在途请求没回来时又被催：等它回来接着跑，同一时刻�
   assert.equal(peak, 1);
 });
 
+test('正在读品种列表时又通知“变了”：读完这一遍马上再读，不会等到六小时后；这一遍失败了就先退避', async (t) => {
+  for (const fails of [false, true]) {
+    let list = [{ code: 'XAUUSD', name: '现货黄金' }];
+    const s = await sim(t, {
+      reply: async (tool) => {
+        if (tool !== 'codes') return undefined;
+        const answer = list;
+        await new Promise((resolve) => setTimeout(resolve, 3_000));
+        if (fails) throw offline();
+        return answer;
+      },
+    });
+    await s.advance(1_000);
+    list = [...list, { code: 'NEW', name: '新上的品种' }];
+    s.scheduler.refreshCodes();
+    await s.advance(10_000);
+    assert.equal(s.count('codes'), fails ? 1 : 2);
+    if (!fails) assert.equal(s.scheduler.codes.length, 2);
+    s.stop();
+  }
+});
+
+test('刚启动时每条通道只跑一遍，不多花额度', async (t) => {
+  const s = await sim(t);
+  await s.advance(MIN);
+  for (const tool of ['codes', 'list_calendar', 'list_news', 'list_flash']) assert.equal(s.count(tool), 1, tool);
+});
+
 test('几个人看不同的品种，图表轮流刷新，不会只顾第一个', async (t) => {
   const s = await sim(t);
   await s.advance(2 * MIN);
