@@ -50,6 +50,15 @@ test('正文里有上万个空行、空格或没闭合的括号时，抽取不�
     const spent = performance.now() - started;
     assert.ok(spent < 800, `${JSON.stringify(junk)} 用了 ${spent.toFixed(0)} 毫秒`);
   }
+  // 没写完的标签后面跟着一大片空白
+  for (const open of ['<p style=', '<a href="x"', '<b', '<img src=', '</u', '<!-- ']) {
+    for (const blank of ['\n', ' ', '\t']) {
+      const started = performance.now();
+      cleanResearchText(`${open}${blank.repeat(60_000)}`);
+      const spent = performance.now() - started;
+      assert.ok(spent < 800, `${open}后面跟着${JSON.stringify(blank)}，用了 ${spent.toFixed(0)} 毫秒`);
+    }
+  }
   // 打标签的词后面跟着一大片空白或数字，判断也不能越来越慢
   for (const word of ['美元', '人民币', '美', '美国', '国内', '央行', '日经', '未来']) {
     for (const junk of [' ', '1', '一', '年']) {
