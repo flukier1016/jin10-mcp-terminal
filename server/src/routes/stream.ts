@@ -3,6 +3,7 @@ import type { StreamBus } from '../core/bus.js';
 import type { Scheduler } from '../core/scheduler.js';
 import { parseCodes } from '../core/universe.js';
 import { config } from '../config.js';
+import { visitorOf } from './http.js';
 
 /**
  * SSE 实时通道：`GET /api/stream?codes=A,B,C&focus=A`
@@ -15,7 +16,8 @@ export function createStreamRouter(bus: StreamBus, scheduler: Scheduler): Router
   const router = Router();
 
   router.get('/stream', (req, res) => {
-    if (bus.full) {
+    const visitor = visitorOf(req);
+    if (!bus.accepts(visitor)) {
       return res
         .status(503)
         .set('Retry-After', '30')
@@ -31,9 +33,11 @@ export function createStreamRouter(bus: StreamBus, scheduler: Scheduler): Router
       Connection: 'keep-alive',
       'X-Accel-Buffering': 'no', // 关掉反代缓冲，否则事件会被攒住
     });
+    // 监控和预检常用 HEAD，它只要响应头；不结束的话会一直挂着，还占一个名额
+    if (req.method === 'HEAD') return void res.end();
     res.write(': connected\n\n');
 
-    const id = bus.add(res, watch, focus);
+    const id = bus.add(res, watch, focus, visitor);
     res.on('close', () => bus.remove(id));
     res.on('error', () => bus.remove(id));
 

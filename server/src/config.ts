@@ -140,15 +140,15 @@ export const config = {
   universe: UNIVERSE_CODES,
 
   /**
-   * 各轮询任务的间隔上下限（毫秒）。调度器在此区间内按剩余额度自适应，
-   * 24/7 模式下稳态值会落在 64 秒附近。
+   * 各轮询任务最快多久一次（毫秒）。平时由调度器按剩余额度算间隔，24 小时模式下稳定在 64 秒附近；
+   * 这里只防止额度有富余时刷得过快。
    */
   poll: {
-    quote: { min: 30_000, max: 300_000 },
-    kline: { min: 30_000, max: 300_000 },
-    flash: { min: 30_000, max: 300_000 },
-    news: { min: 60_000, max: 900_000 },
-    calendar: { min: 300_000, max: 3_600_000 },
+    quote: { min: 30_000 },
+    kline: { min: 30_000 },
+    flash: { min: 30_000 },
+    news: { min: 60_000 },
+    calendar: { min: 300_000 },
   },
 } as const;
 

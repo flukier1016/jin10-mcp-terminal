@@ -4,7 +4,7 @@ import net from 'node:net';
 import test from 'node:test';
 import express from 'express';
 
-import { MAX_CLIENTS, StreamBus } from '../dist/core/bus.js';
+import { MAX_CLIENTS, MAX_PER_VISITOR, StreamBus } from '../dist/core/bus.js';
 import { createStreamRouter } from '../dist/routes/stream.js';
 import { listen, openStream, until } from '../test-support/http.mjs';
 
@@ -127,9 +127,28 @@ test('不收数据的僵尸连接积压到上限就断开，别人照常收', as
 
 test('在线人数到上限后礼貌拒绝，并告诉对方多久再试', async (t) => {
   const { bus, base } = await setup(t);
-  for (let i = 0; i < MAX_CLIENTS; i++) bus.add({ write() {}, writableLength: 0 }, [], null);
+  for (let i = 0; i < MAX_CLIENTS; i++) bus.add({ write() {}, writableLength: 0 }, [], null, `visitor-${i}`);
   const res = await fetch(`${base}/api/stream`);
   assert.equal(res.status, 503);
   assert.equal(res.headers.get('retry-after'), '30');
   assert.equal((await res.json()).error.kind, 'busy');
+});
+
+test('一个访客占不满全部名额：他自己到上限就拒绝，别人照常连得上', async (t) => {
+  const { bus, base, open } = await setup(t);
+  for (let i = 0; i < MAX_PER_VISITOR - 1; i++) bus.add({ write() {}, writableLength: 0 }, [], null, '127.0.0.1');
+  const last = await open('');
+  assert.equal(last.res.status, 200);
+  assert.equal((await fetch(`${base}/api/stream`)).status, 503);
+  assert.equal(bus.accepts('10.0.0.1'), true);
+  await last.close();
+  await until(() => bus.accepts('127.0.0.1'));
+});
+
+test('HEAD 只回响应头就结束，不会挂着占一个名额', async (t) => {
+  const { bus, base } = await setup(t);
+  const res = await fetch(`${base}/api/stream`, { method: 'HEAD', signal: AbortSignal.timeout(2_000) });
+  assert.equal(res.status, 200);
+  assert.match(res.headers.get('content-type'), /^text\/event-stream/);
+  assert.equal(bus.size, 0);
 });

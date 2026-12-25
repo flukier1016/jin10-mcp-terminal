@@ -8,10 +8,13 @@ interface Subscriber {
   codes: Set<string>;
   /** 当前前台聚焦的品种，享受更高轮询权重。 */
   focus: string | null;
+  visitor: string;
 }
 
 /** 同时在线的上限。再多就拒绝，避免有人开一堆空连接把内存占满。 */
 export const MAX_CLIENTS = 500;
+/** 同一个访客的上限。没有这条，一个人就能把上面的名额占满，别人全都连不上；定得宽是因为一间办公室常共用一个地址。 */
+export const MAX_PER_VISITOR = 100;
 
 /**
  * 单个连接最多允许积压的字节数。
@@ -35,8 +38,12 @@ export class StreamBus {
     return this.subs.size;
   }
 
-  get full(): boolean {
-    return this.subs.size >= MAX_CLIENTS;
+  /** 还能不能再接这个访客的一条连接。 */
+  accepts(visitor: string): boolean {
+    if (this.subs.size >= MAX_CLIENTS) return false;
+    let mine = 0;
+    for (const sub of this.subs.values()) if (sub.visitor === visitor) mine++;
+    return mine < MAX_PER_VISITOR;
   }
 
   /** 所有在线客户端订阅的品种并集。 */
@@ -64,9 +71,9 @@ export class StreamBus {
   }
 
   /** 返回的 id 是随机串：它是改订阅的唯一凭据，猜得到的话谁都能改别人的。 */
-  add(res: Response, codes: string[], focus: string | null): string {
+  add(res: Response, codes: string[], focus: string | null, visitor = ''): string {
     const id = randomUUID();
-    this.subs.set(id, { id, res, codes: new Set(codes), focus });
+    this.subs.set(id, { id, res, codes: new Set(codes), focus, visitor });
     this.notify();
     return id;
   }
