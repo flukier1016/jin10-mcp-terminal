@@ -29,6 +29,16 @@ export function msUntilBeijingMidnight(now = Date.now()): number {
   return DAY_MS - (shifted % DAY_MS);
 }
 
+/** 一天的账。 */
+interface Book {
+  day: string;
+  counts: Map<string, number>;
+  synced: Record<string, number>;
+  presumedShare: number;
+  blocked: Map<string, number>;
+  refusals: Map<string, number>;
+}
+
 export class QuotaLedger {
   private day = beijingDayKey();
   private counts = new Map<string, number>();
@@ -48,6 +58,8 @@ export class QuotaLedger {
   /** 工具 → 上次探通的时间。账本文件里比这更早的封停已经不作数。 */
   private reopened = new Map<string, number>();
   private persistenceError: string | null = null;
+  /** 刚翻过去那一天的账。系统时钟偶尔会跳到别的日子又跳回来，那时要接着原来的记，不能从零开始。 */
+  private lastBook: Book | null = null;
 
   /**
    * @param demandRatio 访客临时触发的调用（翻历史 K 线、加载更多等）最多能动用剩余额度的多少。
@@ -82,15 +94,17 @@ export class QuotaLedger {
 
   private roll(): void {
     const today = beijingDayKey();
-    if (today !== this.day) {
-      this.day = today;
-      this.counts.clear();
-      this.synced = {};
-      this.presumedShare = 0;
-      this.blocked.clear();
-      this.refusals.clear();
-      this.persist();
-    }
+    if (today === this.day) return;
+    const { day, counts, synced, presumedShare, blocked, refusals, lastBook } = this;
+    const back = lastBook?.day === today ? lastBook : null;
+    this.lastBook = { day, counts, synced, presumedShare, blocked, refusals };
+    this.day = today;
+    this.counts = back?.counts ?? new Map();
+    this.synced = back?.synced ?? {};
+    this.presumedShare = back?.presumedShare ?? 0;
+    this.blocked = back?.blocked ?? new Map();
+    this.refusals = back?.refusals ?? new Map();
+    this.persist();
   }
 
   used(tool: string): number {
@@ -225,7 +239,8 @@ export class QuotaLedger {
     try {
       fs.mkdirSync(path.dirname(this.stateFile), { recursive: true });
       const saved = this.absorb();
-      if (!saved) return false;
+      // 写着将来的日子（系统时钟跳过），或者没有次数，都等于不知道今天用了多少
+      if (!saved?.counts || saved.day! > this.day) return false;
       if (saved.day === this.day && Number.isFinite(saved.presumedShare)) {
         this.presumedShare = Math.min(1, Math.max(0, saved.presumedShare!));
       }

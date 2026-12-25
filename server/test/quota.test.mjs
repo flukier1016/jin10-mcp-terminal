@@ -294,6 +294,33 @@ test('重启后接着当天的计数和封停时间', (t) => {
   assert.equal(new QuotaLedger(100, 0.1, 24, file, 0.3).used('get_kline'), 0, '隔天的旧账作废');
 });
 
+test('系统时钟跳到明天又跳回来：接着今天的账记，不会当成一次没用过再加速跑', (t) => {
+  at(t, beijing(18));
+  const file = tempFile(t);
+  const ledger = new QuotaLedger(1500, 0.1, 24, file);
+  spend(ledger, 'get_quote', 200);
+  ledger.markExhausted('get_news');
+  t.mock.timers.setTime(beijing(42));
+  assert.equal(ledger.used('get_quote'), 0, '到了明天是新的一天');
+  ledger.record('get_quote');
+  t.mock.timers.setTime(beijing(18, 1));
+  assert.equal(ledger.used('get_quote'), 200);
+  assert.equal(ledger.isBlocked('get_news'), true);
+  assert.equal(new QuotaLedger(1500, 0.1, 24, file).used('get_quote'), 200, '写进文件的也是今天的');
+});
+
+test('账本写着将来的日子，或者没有次数：等于不知道用了多少，按已经过去的时间预记', (t) => {
+  at(t, beijing(18));
+  const pace = (file) => new QuotaLedger(1500, 0.1, 24, file).suggestIntervalMs('get_quote', FASTEST);
+  assert.equal(pace(tempFile(t)), 64_000);
+  for (const odd of [{ day: '2099-01-01', counts: { get_quote: 1300 } }, { day: '2026-12-25', counts: null }]) {
+    const file = tempFile(t);
+    fs.mkdirSync(path.dirname(file));
+    fs.writeFileSync(file, JSON.stringify({ version: 1, blocked: [], ...odd }));
+    assert.equal(pace(file), 64_000, JSON.stringify(odd));
+  }
+});
+
 test('能读旧版本写下的状态文件', (t) => {
   at(t, beijing(9));
   const file = tempFile(t);
