@@ -79,7 +79,7 @@ export function createApp({ jin10, ledger, scheduler, bus, matrix, wisburg, webD
           throw new HttpError(410, 'retired', '智堡实时连接已关闭；历史缓存请使用 /api/matrix');
         },
   );
-  app.use('/api', createApiRouter({ jin10, scheduler, guard, log, wisburg: wisburg !== null, matrix: matrix !== null }));
+  app.use('/api', createApiRouter({ jin10, scheduler, guard, wisburg: wisburg !== null, matrix: matrix !== null }));
   app.use('/api', () => {
     throw notFound('没有这个接口');
   });

@@ -131,6 +131,8 @@ export const config = {
     sustainHours: parseNumber(process.env.SUSTAIN_HOURS, 24, { min: 0.25, max: 168 }),
     /** 24/7 模式：没有任何浏览器连着也继续刷新，保证随时打开都是新的。 */
     pollWhenIdle: parseBoolean(process.env.POLL_WHEN_IDLE, true),
+    /** 平时的覆盖范围：full 是全部品种，core 只盯核心的 9 个。页面上的按钮只能临时改。 */
+    scope: process.env.COVERAGE_SCOPE?.trim().toLowerCase() === 'core' ? ('core' as const) : ('full' as const),
     /** 是否始终覆盖总览宇宙（而不是只覆盖当前订阅）。 */
     alwaysOnUniverse: parseBoolean(process.env.ALWAYS_ON_UNIVERSE, true),
     /** 前台聚焦品种的额外权重倍数。 */

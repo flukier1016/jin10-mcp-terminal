@@ -190,7 +190,9 @@ export class Scheduler {
    * 覆盖范围。core = 只轮询核心 9 品种（每个约 5 分钟刷新一次，24/7），
    * full = 覆盖全部 33 个品种（核心约 10 分钟，长尾更慢）。
    */
-  scope: Scope = 'full';
+  scope: Scope = config.quota.scope;
+  /** 是哪个访客临时改了范围，和最近一次见到他是什么时候。 */
+  private scopeChanged: { by: string; seenAt: number } | null = null;
 
   constructor(
     private readonly jin10: Jin10Service,
@@ -215,7 +217,10 @@ export class Scheduler {
     }
 
     this.intervals.push(
-      setInterval(() => this.broadcastQuota(), 5_000),
+      setInterval(() => {
+        this.reviewScope();
+        this.broadcastQuota();
+      }, 5_000),
       // 心跳，防止中间层掐断闲置的 SSE 连接
       setInterval(() => this.bus.broadcast({ type: 'ping', at: Date.now() }), 25_000),
     );
@@ -302,10 +307,38 @@ export class Scheduler {
   /** 有人来、有人走、有人换品种。进出本身不动用额度；有该补的内置品种就马上补，新打开的图表另走 `openChart`。 */
   private onAudienceChange(): void {
     if (this.stopped) return;
+    this.reviewScope();
     this.charts = new Map([...this.bus.charts()].filter(([code]) => this.pollable(code)));
     this.watched.update(this.charts.keys());
     this.guests.update(this.bus.subscribedCodes().filter((c) => !isOurs(c)));
     if (!this.idle()) this.kick('quote');
+  }
+
+  /**
+   * 临时改覆盖范围，返回不能改的原因；改成了返回 null。
+   *
+   * 轮询是大家共用的：一个人切到核心，别人看着的二十几个品种就不再更新了。所以只有他一个人开着页面时才行。
+   */
+  setScope(scope: Scope, visitor: string): string | null {
+    if (scope !== config.quota.scope) {
+      const here = this.bus.visitors();
+      if (!here.has(visitor)) return '要开着页面才能切换覆盖范围';
+      if (here.size > 1) return '还有别人在看，现在不能切换覆盖范围';
+    }
+    this.scope = scope;
+    this.scopeChanged = scope === config.quota.scope ? null : { by: visitor, seenAt: Date.now() };
+    return null;
+  }
+
+  /** 别人一打开页面，或他走开一分钟以上（换图时断开重连只隔一眨眼），范围就恢复成平时的。 */
+  private reviewScope(): void {
+    const changed = this.scopeChanged;
+    if (!changed) return;
+    const here = this.bus.visitors();
+    if (here.delete(changed.by)) changed.seenAt = Date.now();
+    if (!here.size && ageOf(changed.seenAt) < MINUTE) return;
+    this.scope = config.quota.scope;
+    this.scopeChanged = null;
   }
 
   // ── 上游状态 ───────────────────────────────────────────────────

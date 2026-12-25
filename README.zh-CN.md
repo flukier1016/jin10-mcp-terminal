@@ -83,12 +83,14 @@ flowchart LR
 2700 次/天 ÷ 288 次（5 分钟刷新一个品种所需） ≈ 9
 ```
 
-**24 小时不间断 + 5 分钟刷新，最多只能覆盖 9 个品种。** 所以提供两档，随时可切：
+**24 小时不间断 + 5 分钟刷新，最多只能覆盖 9 个品种。** 所以提供两档，平时用哪一档由 `COVERAGE_SCOPE` 定：
 
 | 档位 | 覆盖 | 核心品种刷新 | 长尾刷新 |
 |---|---|---|---|
 | **核心** | 9 个宏观锚 | **约 4.4 分钟** | 不覆盖 |
 | **全部**（默认） | 33 个品种 | 约 10 分钟 | 约 30 分钟 |
+
+总览里的按钮可以临时切换。轮询是大家共用的，所以只有你一个人开着页面时才能切，别人一打开页面就恢复。
 
 以上是没人看图表时的数字。有人打开图表时，K 线通道先紧着图表用，总览的刷新周期大约翻倍；关掉图表就恢复。
 
@@ -227,6 +229,7 @@ railway up                                          # 数据到位后再部署
 | `SUSTAIN_HOURS` | | 默认 `24`（额度铺满 24 小时 = 64 秒/次）。调小是先快后慢，同样撑得到零点；调大是少用，`48` 每天只用一半，适合同一个 Token 还要留给别处 |
 | `POLL_WHEN_IDLE` | | 默认 `true`（无人访问也持续刷新） |
 | `ALWAYS_ON_UNIVERSE` | | 默认 `true`（始终覆盖 33 个品种） |
+| `COVERAGE_SCOPE` | | 默认 `full`；填 `core` 平时就只盯核心的 9 个品种，刷新更快 |
 | `DAILY_TOOL_LIMIT` | | 默认 `1500` |
 | `QUOTA_RESERVE_RATIO` | | 默认 `0.1`（10% 安全垫） |
 | `QUOTA_ON_DEMAND_RATIO` | | 默认 `0.3`（访客手动查询最多动用剩余额度的三成） |
@@ -321,7 +324,7 @@ WISBURG_LIVE_ENABLED=true npm run matrix:sync -- \
 | GET | `/api/config` | 前端需要的运行配置 |
 | GET | `/api/report?format=html\|md\|json` | **导出市场日报**。缓存模式忽略 `research=1`，不会调用智堡；其余参数：`flash=`、`news=`、`star=`、`download=1` |
 | GET | `/api/universe` | 品种分类元数据 + 覆盖度 |
-| POST | `/api/scope` | 切换覆盖范围 `{"scope":"core"\|"full"}` |
+| POST | `/api/scope` | 临时切换覆盖范围 `{"scope":"core"\|"full"}`，只有一个人开着页面时才行，否则返回 409 |
 | GET | `/api/quota` | 额度快照 |
 | GET | `/api/codes` | 支持的品种列表（走 `quote://codes` 资源，不计工具额度） |
 | GET | `/api/quotes?codes=` | 行情快照；个别品种取不到时返回其余的 |

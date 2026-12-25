@@ -333,13 +333,29 @@ test('上游断开时健康检查仍是 200（否则平台会反复重启），�
   assert.doesNotMatch(text, /10\.0\.0\.7/);
 });
 
-test('覆盖范围可以切换，元数据齐全', async (t) => {
-  const { get, scheduler, logs } = await site(t);
-  const post = (scope) => get('/api/scope', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ scope }) });
-  assert.equal((await post('core')).data.scope, 'core');
-  await post('core');
-  assert.equal(scheduler.scope, 'core');
-  assert.equal(logs.length, 1);
+test('覆盖范围：只有自己一个人开着页面时才能切到核心，别人一打开页面就恢复全部', async (t) => {
+  const { base, get, scheduler } = await site(t, { poll: true });
+  const post = (scope, ip) => get('/api/scope', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...from(ip).headers }, body: JSON.stringify({ scope }),
+  });
+  const outcome = async (...args) => { const { status, error, data } = await post(...args); return [status, error?.message ?? data.scope]; };
+  assert.deepEqual(await outcome('core', '1.1.1.1'), [409, '要开着页面才能切换覆盖范围']);
+
+  const mine = await openStream(`${base}/api/stream`, from('1.1.1.1').headers);
+  assert.deepEqual(await outcome('core', '1.1.1.1'), [200, 'core']);
+  assert.deepEqual(await outcome('core', '2.2.2.2'), [409, '要开着页面才能切换覆盖范围']);
+  const other = await openStream(`${base}/api/stream`, from('2.2.2.2').headers);
+  await other.until((events) => events.some((e) => e.type === 'hello'));
+  assert.equal(other.of('hello')[0].coverage.scope, 'full');
+  assert.deepEqual(await outcome('core', '1.1.1.1'), [409, '还有别人在看，现在不能切换覆盖范围']);
+  assert.deepEqual(await outcome('full', '1.1.1.1'), [200, 'full']);
+  assert.equal(scheduler.scope, 'full');
+  await mine.close();
+  await other.close();
+});
+
+test('元数据齐全', async (t) => {
+  const { get } = await site(t);
   const { data } = await get('/api/universe');
   assert.equal(data.instruments.length, UNIVERSE.length);
   assert.deepEqual(data.sources, { jin10: true, wisburg: false, demo: false });

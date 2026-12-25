@@ -628,6 +628,30 @@ test('核心档位下单独查圈外的品种：一分钟内复用，再久就�
   assert.equal(asked() - before, 2);
 });
 
+test('临时切到核心：换图时断开重连不受影响；本人走开一分钟，或只剩别人在看，就恢复全部', async (t) => {
+  const s = await sim(t, { start: beijing(9) });
+  await s.advance(5 * MIN);
+  const { scheduler } = s;
+  let page = s.connect(['XAUUSD'], 'XAUUSD', '甲');
+  assert.equal(scheduler.setScope('core', '甲'), null);
+  await s.advance(10 * MIN);
+  page.close();
+  await s.advance(20_000);
+  page = s.connect(['XAUUSD'], 'XAGUSD', '甲');
+  await s.advance(10 * MIN);
+  assert.equal(scheduler.coverage().scope, 'core');
+
+  page.close();
+  await s.advance(70_000);
+  assert.equal(scheduler.coverage().scope, 'full');
+
+  page = s.connect(['XAUUSD'], null, '甲');
+  scheduler.setScope('core', '甲');
+  page.close();
+  s.connect(['XAUUSD'], null, '乙');
+  assert.equal(scheduler.scope, 'full');
+});
+
 test('没人看就停的模式：停了之后单独查一个品种也要现取，手上的可能是几小时前的', async (t) => {
   config.quota.pollWhenIdle = false;
   t.after(() => { config.quota.pollWhenIdle = true; });

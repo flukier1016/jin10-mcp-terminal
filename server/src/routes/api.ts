@@ -4,7 +4,7 @@ import type { Scheduler } from '../core/scheduler.js';
 import { TtlCache } from '../core/cache.js';
 import { ASSET_LABEL, CORE_CODES, REGION_LABEL, UNIVERSE, parseCodes } from '../core/universe.js';
 import { config } from '../config.js';
-import { HttpError, badRequest, charged, cursorOf, idOf, intOf, keywordOf, ok, oneOf, type Guard } from './http.js';
+import { HttpError, badRequest, charged, cursorOf, idOf, intOf, keywordOf, ok, oneOf, visitorOf, type Guard } from './http.js';
 
 /** 按需接口的缓存时长 —— 直接决定同样的浏览行为要烧掉多少额度。 */
 const TTL = {
@@ -23,13 +23,12 @@ export interface ApiDeps {
   jin10: Jin10Service;
   scheduler: Scheduler;
   guard: Guard;
-  log: (msg: string) => void;
   /** 智堡实时研究、本地研究矩阵是否可用。 */
   wisburg: boolean;
   matrix: boolean;
 }
 
-export function createApiRouter({ jin10, scheduler, guard, log, wisburg, matrix }: ApiDeps): Router {
+export function createApiRouter({ jin10, scheduler, guard, wisburg, matrix }: ApiDeps): Router {
   const router = Router();
   const cache = new TtlCache();
 
@@ -79,15 +78,15 @@ export function createApiRouter({ jin10, scheduler, guard, log, wisburg, matrix 
   });
 
   /**
-   * 切换覆盖范围，对所有访客生效。
+   * 临时切换覆盖范围，只有一个人开着页面时才行，见 setScope。
    * core = 只盯核心 9 品种，每个约 5 分钟刷新（24/7 额度下的理论上限）
    * full = 覆盖全部 33 品种，核心更快、长尾更慢
    */
   router.post('/scope', (req, res) => {
     const scope = oneOf((req.body as { scope?: unknown } | undefined)?.scope, ['', 'core', 'full'], '', 'scope');
     if (!scope) throw badRequest('scope 只能是 core、full');
-    if (scope !== scheduler.scope) log(`覆盖范围切换为 ${scope}`);
-    scheduler.scope = scope;
+    const refused = scheduler.setScope(scope, visitorOf(req));
+    if (refused) throw new HttpError(409, 'conflict', refused);
     res.json(ok(scheduler.coverage()));
   });
 

@@ -46,6 +46,11 @@ export class StreamBus {
     return mine < MAX_PER_VISITOR;
   }
 
+  /** 现在开着页面的是哪些访客。 */
+  visitors(): Set<string> {
+    return new Set([...this.subs.values()].map((sub) => sub.visitor));
+  }
+
   /** 所有在线客户端订阅的品种并集。 */
   subscribedCodes(): string[] {
     const set = new Set<string>();
