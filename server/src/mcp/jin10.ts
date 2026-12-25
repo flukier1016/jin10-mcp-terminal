@@ -1,8 +1,9 @@
-import { McpRateLimitError } from './client.js';
+import { McpRateLimitError, McpToolError, type ToolCallOptions } from './client.js';
 import type { QuotaLedger } from '../core/quota.js';
 import type {
   CalendarEvent,
   FlashItem,
+  KlineBar,
   KlineSeries,
   NewsDetail,
   NewsItem,
@@ -13,7 +14,7 @@ import type {
 
 /** 生产 MCP 客户端和本地演示客户端共同遵循的最小数据接口。 */
 export interface Jin10Client {
-  callTool<T>(name: string, args?: Record<string, unknown>): Promise<T>;
+  callTool<T>(name: string, args?: Record<string, unknown>, options?: ToolCallOptions): Promise<T>;
   readResource<T>(uri: string): Promise<T>;
 }
 
@@ -31,11 +32,22 @@ export const TOOLS = [
 
 export type Jin10Tool = (typeof TOOLS)[number];
 
+/** 调度器自己会定时轮询的工具；访客临时触发的调用在这些工具上只能用一部分额度。 */
+const POLLED: ReadonlySet<Jin10Tool> = new Set(['get_quote', 'get_kline', 'list_flash', 'list_news', 'list_calendar']);
+
+/** 一次取数的来由：onDemand 表示由某个访客的操作直接触发，而不是常驻轮询。 */
+export interface FetchOptions {
+  onDemand?: boolean;
+}
+
 /**
  * 金十数据的类型化门面。
  *
  * 每次 tools/call 都先过额度账本：本地额度耗尽直接拒绝（不浪费一次真实调用），
- * 服务端回限流则把该工具封到次日北京时间零点。
+ * 服务端回限流则把该工具停一段时间。
+ *
+ * 上游数据在这里统一清洗一遍：缺字段、空值、乱序、重复都在进入缓存和推送之前处理掉，
+ * 一条坏数据不应该让图表报错，更不应该让整个页面打不开。
  */
 export class Jin10Service {
   constructor(
@@ -43,13 +55,20 @@ export class Jin10Service {
     private readonly ledger: QuotaLedger,
   ) {}
 
-  private async call<T>(tool: Jin10Tool, args: Record<string, unknown> = {}): Promise<T> {
-    if (!this.ledger.canSpend(tool)) {
-      throw new McpRateLimitError(tool, `本地额度保护：今日 ${tool} 剩余调用次数不足，明日北京时间零点重置`);
+  private async call(tool: Jin10Tool, args: Record<string, unknown>, options: FetchOptions = {}): Promise<unknown> {
+    const onDemand = Boolean(options.onDemand) && POLLED.has(tool);
+    if (!this.ledger.canSpend(tool, onDemand)) {
+      throw new McpRateLimitError(
+        tool,
+        this.ledger.canSpend(tool)
+          ? `${tool} 今天留给手动查询的额度已用完，常规刷新不受影响`
+          : `本地额度保护：今日 ${tool} 剩余调用次数不足，北京时间零点重置`,
+      );
     }
-    this.ledger.record(tool);
+    const count = () => this.ledger.record(tool, onDemand);
+    count();
     try {
-      return await this.mcp.callTool<T>(tool, args);
+      return await this.mcp.callTool<unknown>(tool, args, { onResend: count });
     } catch (err) {
       if (err instanceof McpRateLimitError) this.ledger.markExhausted(tool);
       throw err;
@@ -58,47 +77,134 @@ export class Jin10Service {
 
   /** 资源读取不计入工具限流。 */
   async quoteCodes(): Promise<QuoteCode[]> {
-    return this.mcp.readResource<QuoteCode[]>('quote://codes');
+    const raw = await this.mcp.readResource<unknown>('quote://codes');
+    return listOf(raw)
+      .map((c) => ({ code: str(c.code).toUpperCase(), name: str(c.name) || str(c.code) }))
+      .filter((c) => c.code);
   }
 
-  getQuote(code: string): Promise<Quote> {
-    return this.call<Quote>('get_quote', { code });
+  async getQuote(code: string, options?: FetchOptions): Promise<Quote> {
+    const raw = record(await this.call('get_quote', { code }, options));
+    if (!raw || !isPrice(raw.close)) throw new McpToolError('get_quote', `上游没有返回 ${code} 的有效报价`);
+    return {
+      // 以请求的代码为准：推送按代码过滤，上游大小写或别名不一致时会一条都发不出去
+      code,
+      name: str(raw.name) || code,
+      time: str(raw.time),
+      open: str(raw.open),
+      close: str(raw.close),
+      high: str(raw.high),
+      low: str(raw.low),
+      volume: Number(raw.volume) || 0,
+      ups_price: str(raw.ups_price),
+      ups_percent: str(raw.ups_percent),
+    };
   }
 
-  /** K 线原始返回是时间倒序，这里统一转成升序方便直接喂图表。 */
-  async getKline(code: string, opts: { time?: number; count?: number } = {}): Promise<KlineSeries> {
+  /** K 线原始返回是时间倒序，这里统一成升序、每分钟一根，方便直接喂图表。 */
+  async getKline(
+    code: string,
+    opts: { time?: number; count?: number } = {},
+    options?: FetchOptions,
+  ): Promise<KlineSeries> {
     const args: Record<string, unknown> = { code };
     if (opts.time !== undefined) args.time = opts.time;
     if (opts.count !== undefined) args.count = Math.min(100, Math.max(1, Math.trunc(opts.count)));
-    const series = await this.call<KlineSeries>('get_kline', args);
-    const klines = [...(series.klines ?? [])].sort((a, b) => a.time - b.time);
-    return { ...series, klines };
+    const raw = record(await this.call('get_kline', args, options));
+    if (!raw) throw new McpToolError('get_kline', `上游没有返回 ${code} 的 K 线`);
+
+    // 图表库遇到重复时间或非数字价格会直接抛错，所以同一分钟只留最后一根
+    const byTime = new Map<number, KlineBar>();
+    for (const b of listOf(raw.klines)) {
+      const time = Number(b.time);
+      if (!Number.isInteger(time) || time <= 0 || ![b.open, b.high, b.low, b.close].every(isPrice)) continue;
+      byTime.set(time, {
+        time,
+        open: str(b.open),
+        high: str(b.high),
+        low: str(b.low),
+        close: str(b.close),
+        volume: Number(b.volume) || 0,
+      });
+    }
+    return { code, name: str(raw.name) || code, klines: [...byTime.values()].sort((a, b) => a.time - b.time) };
   }
 
-  listFlash(cursor?: string): Promise<Paged<FlashItem>> {
-    return this.call<Paged<FlashItem>>('list_flash', cursor ? { cursor } : {});
+  async listFlash(cursor?: string, options?: FetchOptions): Promise<Paged<FlashItem>> {
+    return pageOf(await this.call('list_flash', cursor ? { cursor } : {}, options), toFlash);
   }
 
   /** search_flash 最多 150 条且不支持翻页，服务端不返回分页字段时补齐。 */
   async searchFlash(keyword: string): Promise<Paged<FlashItem>> {
-    const data = await this.call<Paged<FlashItem> | FlashItem[]>('search_flash', { keyword });
-    if (Array.isArray(data)) return { items: data, next_cursor: null, has_more: false };
-    return { items: data.items ?? [], next_cursor: data.next_cursor ?? null, has_more: data.has_more ?? false };
+    return pageOf(await this.call('search_flash', { keyword }), toFlash);
   }
 
-  listNews(cursor?: string): Promise<Paged<NewsItem>> {
-    return this.call<Paged<NewsItem>>('list_news', cursor ? { cursor } : {});
+  async listNews(cursor?: string, options?: FetchOptions): Promise<Paged<NewsItem>> {
+    return pageOf(await this.call('list_news', cursor ? { cursor } : {}, options), toNews);
   }
 
-  searchNews(keyword: string, cursor?: string): Promise<Paged<NewsItem>> {
-    return this.call<Paged<NewsItem>>('search_news', cursor ? { keyword, cursor } : { keyword });
+  async searchNews(keyword: string, cursor?: string): Promise<Paged<NewsItem>> {
+    return pageOf(await this.call('search_news', cursor ? { keyword, cursor } : { keyword }), toNews);
   }
 
-  getNews(id: string): Promise<NewsDetail> {
-    return this.call<NewsDetail>('get_news', { id });
+  async getNews(id: string): Promise<NewsDetail> {
+    const raw = record(await this.call('get_news', { id }));
+    const item = raw && toNews({ ...raw, id: str(raw.id) || id });
+    if (!item) throw new McpToolError('get_news', '上游没有返回这篇资讯');
+    return { ...item, content: str(raw.content) };
   }
 
-  listCalendar(): Promise<CalendarEvent[]> {
-    return this.call<CalendarEvent[]>('list_calendar', {});
+  async listCalendar(options?: FetchOptions): Promise<CalendarEvent[]> {
+    const raw = await this.call('list_calendar', {}, options);
+    return listOf(Array.isArray(raw) ? raw : record(raw)?.items)
+      .filter((e) => str(e.title))
+      .map((e) => ({
+        pub_time: str(e.pub_time),
+        star: Math.min(5, Math.max(0, Math.trunc(Number(e.star)) || 0)),
+        title: str(e.title),
+        previous: figure(e.previous),
+        consensus: figure(e.consensus),
+        actual: figure(e.actual),
+        revised: figure(e.revised),
+        affect_txt: str(e.affect_txt),
+      }));
   }
+}
+
+// ── 上游数据清洗 ────────────────────────────────────────────────
+
+type Raw = Record<string, unknown>;
+
+const record = (v: unknown): Raw | null => (typeof v === 'object' && v !== null && !Array.isArray(v) ? (v as Raw) : null);
+const listOf = (v: unknown): Raw[] => (Array.isArray(v) ? v.map(record).filter((x) => x !== null) : []);
+const str = (v: unknown): string => (typeof v === 'string' ? v.trim() : typeof v === 'number' ? String(v) : '');
+/** 日历数值：没公布是 null，空字符串也算没公布。 */
+const figure = (v: unknown): string | null => str(v) || null;
+const isPrice = (v: unknown): boolean => str(v) !== '' && Number.isFinite(Number(str(v)));
+
+function toFlash(raw: Raw): FlashItem | null {
+  const content = str(raw.content) || str(raw.title);
+  if (!content) return null;
+  const id = str(raw.id);
+  const title = str(raw.title);
+  return { ...(id ? { id } : {}), ...(title ? { title } : {}), content, time: str(raw.time), url: str(raw.url) };
+}
+
+function toNews(raw: Raw): NewsItem | null {
+  const id = str(raw.id);
+  const title = str(raw.title);
+  if (!id || !title) return null;
+  return { id, title, introduction: str(raw.introduction), time: str(raw.time), url: str(raw.url) };
+}
+
+/** 有的工具直接返回数组，有的带分页信封；没有游标就不能再翻，不管上游怎么写 has_more。 */
+function pageOf<T>(raw: unknown, convert: (item: Raw) => T | null): Paged<T> {
+  const page = Array.isArray(raw) ? { items: raw } : (record(raw) ?? {});
+  const { items, next_cursor: cursor, has_more: more } = page as { items?: unknown; next_cursor?: unknown; has_more?: unknown };
+  const next = typeof cursor === 'number' || (typeof cursor === 'string' && cursor) ? cursor : null;
+  return {
+    items: listOf(items).map(convert).filter((x) => x !== null),
+    next_cursor: next,
+    has_more: next !== null && more !== false,
+  };
 }

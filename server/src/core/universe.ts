@@ -115,3 +115,15 @@ export const INSTRUMENT_BY_CODE = new Map(UNIVERSE.map((i) => [i.code, i]));
 export function weightOf(code: string): number {
   return INSTRUMENT_BY_CODE.get(code)?.weight ?? 1;
 }
+
+const CODE_PATTERN = /^[A-Z0-9][A-Z0-9._-]{0,19}$/;
+
+/**
+ * 解析外部传入的品种代码（逗号分隔的字符串，或数组）：统一大写、去重、丢掉格式不对的，最多取 max 个。
+ * 每个没见过的代码都意味着一次真实调用，所以不能照单全收。
+ */
+export function parseCodes(raw: unknown, max = 60): string[] {
+  const parts = Array.isArray(raw) ? raw.flat() : [raw];
+  const codes = parts.flatMap((p) => (typeof p === 'string' ? p.split(',') : []));
+  return [...new Set(codes.map((c) => c.trim().toUpperCase()).filter((c) => CODE_PATTERN.test(c)))].slice(0, max);
+}

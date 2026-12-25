@@ -13,6 +13,13 @@ export class TtlCache {
   private store = new Map<string, Entry<unknown>>();
   private inflight = new Map<string, Promise<unknown>>();
 
+  /** @param maxEntries 键里带用户输入（关键词、游标），条数必须封顶，否则内存会一直涨。 */
+  constructor(private readonly maxEntries = 500) {}
+
+  get size(): number {
+    return this.store.size;
+  }
+
   get<T>(key: string): T | undefined {
     const hit = this.store.get(key);
     if (!hit) return undefined;
@@ -24,8 +31,9 @@ export class TtlCache {
   }
 
   set<T>(key: string, value: T, ttlMs: number): void {
+    this.store.delete(key); // 重新写入的排到最后，淘汰时才是真正的“最旧先走”
     this.store.set(key, { value, expires: Date.now() + ttlMs });
-    if (this.store.size > 500) this.evict();
+    if (this.store.size > this.maxEntries) this.evict();
   }
 
   async wrap<T>(key: string, ttlMs: number, fn: () => Promise<T>): Promise<T> {
@@ -46,8 +54,13 @@ export class TtlCache {
     return p;
   }
 
+  /** 先清过期的；还是太多，就按写入顺序淘汰最早的。 */
   private evict(): void {
     const now = Date.now();
     for (const [k, v] of this.store) if (v.expires < now) this.store.delete(k);
+    for (const k of this.store.keys()) {
+      if (this.store.size <= this.maxEntries) break;
+      this.store.delete(k);
+    }
   }
 }

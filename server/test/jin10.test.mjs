@@ -1,0 +1,163 @@
+import '../test-support/env.mjs';
+import assert from 'node:assert/strict';
+import test from 'node:test';
+
+import { QuotaLedger } from '../dist/core/quota.js';
+import { parseTime } from '../dist/core/time.js';
+import { flashKey, mergeLatest } from '../dist/core/feed.js';
+import { parseCodes } from '../dist/core/universe.js';
+import { toPublicError } from '../dist/core/errors.js';
+import { Jin10Service } from '../dist/mcp/jin10.js';
+import { McpAuthError, McpClient, McpProtocolError, McpRateLimitError, McpToolError, McpTransportError } from '../dist/mcp/client.js';
+import { envelope, startFakeMcp, toolError } from '../test-support/fake-mcp.mjs';
+
+/** 只替换上游答复，账本和清洗都用真的。 */
+function service(reply, options = {}) {
+  const ledger = new QuotaLedger(options.limit ?? 1500, 0, 24, undefined, options.demandRatio ?? 1);
+  const asked = [];
+  const client = {
+    async callTool(tool, args) {
+      asked.push({ tool, args });
+      return typeof reply === 'function' ? reply(tool, args) : reply;
+    },
+    readResource: async () => reply,
+  };
+  return { jin10: new Jin10Service(client, ledger), ledger, asked };
+}
+
+test('报价：缺字段补空、数字转字符串，代码以请求为准', async () => {
+  const { jin10 } = service({ code: 'xauusd ', name: '', close: 4026.4, open: '4000', volume: '12', time: null });
+  assert.deepEqual(await jin10.getQuote('XAUUSD'), {
+    code: 'XAUUSD', name: 'XAUUSD', time: '', open: '4000', close: '4026.4', high: '', low: '', volume: 12, ups_price: '', ups_percent: '',
+  });
+});
+
+test('报价没有有效的最新价时按取不到处理，不让 NaN 流到界面上', async () => {
+  for (const bad of [null, undefined, [], 'text', {}, { close: '' }, { close: '--' }, { close: null }]) {
+    await assert.rejects(service(bad).jin10.getQuote('XAUUSD'), McpToolError, JSON.stringify(bad));
+  }
+});
+
+test('K 线：倒序转升序，重复时间只留一根，坏数据剔除', async () => {
+  const bar = (time, close = '1') => ({ time, open: '1', high: '1', low: '1', close, volume: 1 });
+  const { jin10, asked } = service({
+    name: '黄金',
+    klines: [bar(180, '3'), bar(120, '旧'), bar(120, '2'), null, bar(60), { ...bar(240), high: 'NaN' }, bar(null), bar('300', '5')],
+  });
+  const series = await jin10.getKline('XAUUSD', { count: 500.7 });
+  assert.deepEqual(series.klines.map((b) => [b.time, b.close]), [[60, '1'], [120, '2'], [180, '3'], [300, '5']]);
+  assert.equal(asked[0].args.count, 100);
+  assert.deepEqual((await service({ name: 'x' }).jin10.getKline('XAUUSD')).klines, []);
+  await assert.rejects(service(null).jin10.getKline('XAUUSD'), McpToolError);
+});
+
+test('列表：数组和分页信封都认；没有游标就不能再翻页', async () => {
+  const item = { content: '内容', time: '2026-12-25 10:00:00', url: '' };
+  assert.deepEqual(await service([item]).jin10.searchFlash('x'), { items: [item], next_cursor: null, has_more: false });
+  assert.deepEqual(await service({ items: [item], next_cursor: 123, has_more: true }).jin10.listFlash(), { items: [item], next_cursor: 123, has_more: true });
+  assert.equal((await service({ items: [item], next_cursor: null, has_more: true }).jin10.listFlash()).has_more, false);
+  assert.equal((await service({ items: [item], next_cursor: 'abc' }).jin10.listFlash()).has_more, true);
+  assert.deepEqual(await service(undefined).jin10.listFlash(), { items: [], next_cursor: null, has_more: false });
+});
+
+test('快讯和资讯：没有正文或标题的丢掉，编号统一成字符串', async () => {
+  const flashes = await service({ items: [{ content: ' ', title: '只有标题' }, { content: '' }, null, { content: '正常', id: 7 }] }).jin10.listFlash();
+  assert.deepEqual(flashes.items.map((i) => [i.content, i.id]), [['只有标题', undefined], ['正常', '7']]);
+  const news = await service({ items: [{ id: 1, title: 'A' }, { id: 2 }, { title: '没有编号' }] }).jin10.listNews();
+  assert.deepEqual(news.items, [{ id: '1', title: 'A', introduction: '', time: '', url: '' }]);
+});
+
+test('日历：不是数组也不报错，没公布的数值统一是 null', async () => {
+  const raw = { title: 'CPI', pub_time: '2026-12-25 21:30', star: '9', previous: 3.2, consensus: '', actual: undefined, revised: '-', affect_txt: null };
+  const expected = [{ title: 'CPI', pub_time: '2026-12-25 21:30', star: 5, previous: '3.2', consensus: null, actual: null, revised: '-', affect_txt: '' }];
+  assert.deepEqual(await service([raw, { title: '' }]).jin10.listCalendar(), expected);
+  assert.deepEqual(await service({ items: [raw] }).jin10.listCalendar(), expected);
+  for (const junk of [null, undefined, 'x', {}]) assert.deepEqual(await service(junk).jin10.listCalendar(), []);
+});
+
+test('资讯详情：上游没给就报错；列表里没带编号时用请求的编号', async () => {
+  assert.equal((await service({ title: 'A', content: '正文' }).jin10.getNews('42')).id, '42');
+  await assert.rejects(service(null).jin10.getNews('42'), McpToolError);
+});
+
+test('账本：每次调用记一次；重发补记；本地额度不足时不碰上游', async (t) => {
+  let n = 0;
+  const fake = await startFakeMcp({ answer: (rpc) => (rpc.method === 'tools/call' ? (++n === 1 ? { status: 502 } : envelope({ close: '1' })) : undefined) });
+  const mcp = new McpClient({ url: fake.url, token: 't', protocolVersion: '2025-11-25', retryDelayMs: 1 });
+  t.after(async () => { await mcp.close(); await fake.close(); });
+  const ledger = new QuotaLedger(3, 0, 24);
+  const jin10 = new Jin10Service(mcp, ledger);
+  await jin10.getQuote('XAUUSD');
+  assert.equal(ledger.used('get_quote'), 2, '网关 502 之后重发了一次，上游可能两次都计了数');
+  await jin10.getQuote('XAUUSD');
+  await assert.rejects(jin10.getQuote('XAUUSD'), McpRateLimitError);
+  assert.equal(fake.count('tools/call'), 3);
+});
+
+test('上游回限流后，这个工具先停下来，其他工具不受影响', async (t) => {
+  const fake = await startFakeMcp({ answer: (rpc) => (rpc.method === 'tools/call' ? toolError('今日该工具调用次数已达上限') : undefined) });
+  const mcp = new McpClient({ url: fake.url, token: 't', protocolVersion: '2025-11-25' });
+  t.after(async () => { await mcp.close(); await fake.close(); });
+  const ledger = new QuotaLedger(1500, 0.1, 24);
+  const jin10 = new Jin10Service(mcp, ledger);
+  await assert.rejects(jin10.getQuote('XAUUSD'), McpRateLimitError);
+  await assert.rejects(jin10.getQuote('XAUUSD'), McpRateLimitError);
+  assert.equal(fake.count('tools/call'), 1);
+  assert.equal(ledger.canSpend('get_kline'), true);
+});
+
+test('时间：带时区的按原样，不带时区的一律当北京时间，和机器时区无关', () => {
+  const expected = Date.UTC(2026, 6, 23, 4, 34, 56);
+  for (const raw of ['2026-07-23T12:34:56+08:00', '2026-07-23T04:34:56Z', '2026-07-23 12:34:56', '2026-07-23T12:34:56', ' 2026-7-23 12:34:56.789 ']) {
+    assert.equal(parseTime(raw), expected, raw);
+  }
+  assert.equal(parseTime('2026-07-23 12:34'), Date.UTC(2026, 6, 23, 4, 34));
+  assert.equal(parseTime('2026-07-23'), Date.UTC(2026, 6, 22, 16));
+  for (const junk of ['', '待定', '2026-13-40 99:99', null, undefined, 5]) assert.ok(Number.isNaN(parseTime(junk)), String(junk));
+});
+
+test('快讯去重键：空编号和空链接不能让不同的快讯撞在一起', () => {
+  const a = { content: '甲', time: '2026-12-25 10:00:00', url: '' };
+  const b = { content: '乙', time: '2026-12-25 10:00:00', url: '' };
+  assert.notEqual(flashKey(a), flashKey(b));
+  assert.equal(flashKey({ ...a, url: 'https://x/1' }), 'https://x/1');
+  assert.equal(flashKey({ ...a, id: '9', url: 'https://x/1' }), '9');
+});
+
+test('缓冲区按时间从新到旧，超量丢最旧的，时间认不出的垫底', () => {
+  const item = (time) => ({ time });
+  const buffer = [item('2026-12-25 10:03'), item('2026-12-25 10:01')];
+  mergeLatest(buffer, [item('2026-12-25 10:02'), item('待定'), item('2026-12-25T10:04:00+08:00')], 4);
+  assert.deepEqual(buffer.map((i) => i.time.slice(-8)), ['00+08:00', '25 10:03', '25 10:02', '25 10:01']);
+});
+
+test('品种代码：大小写、空格、重复、超量、注入都能处理', () => {
+  assert.deepEqual(parseCodes(' xauusd, XAUUSD ,usoil,,'), ['XAUUSD', 'USOIL']);
+  assert.deepEqual(parseCodes(['eurusd', 'a,b']), ['EURUSD', 'A', 'B']);
+  assert.deepEqual(parseCodes('<script>,../../etc,A B,ＸＡＵ,' + 'X'.repeat(21)), []);
+  for (const junk of [undefined, null, 5, {}, [{}]]) assert.deepEqual(parseCodes(junk), []);
+  assert.equal(parseCodes(Array.from({ length: 500 }, (_, i) => `C${i}`).join(',')).length, 60);
+});
+
+test('对外的错误说人话、分状态码，绝不带出上游正文和地址', () => {
+  const secret = 'https://mcp.internal/mcp token=abc123 at Object.<anonymous> (/srv/app.js:1:1)';
+  const cases = [
+    [new McpTransportError('http', `get_quote HTTP 500: ${secret}`, { status: 500 }), 502, 'upstream'],
+    [new McpTransportError('unreachable', secret), 502, 'upstream'],
+    [new McpTransportError('timeout', secret), 504, 'timeout'],
+    [new McpTransportError('http', secret, { status: 429, retryAfterMs: 1_500 }), 503, 'busy'],
+    [new McpAuthError(401), 502, 'auth'],
+    [new McpProtocolError({ code: -32602, message: secret }), 502, 'protocol'],
+    [new TypeError(secret), 500, 'internal'],
+    [secret, 500, 'internal'],
+  ];
+  for (const [err, status, kind] of cases) {
+    const out = toPublicError(err);
+    assert.deepEqual([out.status, out.kind], [status, kind]);
+    assert.doesNotMatch(JSON.stringify(out), /internal\/mcp|abc123|app\.js/);
+    assert.match(out.message, /^[\u4e00-\u9fa5，]+$/);
+  }
+  assert.equal(toPublicError(cases[3][0]).retryAfterSec, 2);
+  assert.deepEqual(toPublicError(new McpToolError('get_quote', '品种不存在')), { status: 502, kind: 'tool', tool: 'get_quote', message: '品种不存在' });
+  assert.equal(toPublicError(new McpToolError('x', '长'.repeat(5_000))).message.length, 201);
+});
