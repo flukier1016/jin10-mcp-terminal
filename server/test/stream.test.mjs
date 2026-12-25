@@ -93,6 +93,7 @@ test('关掉页面后立刻退订', async (t) => {
 
 test('凭 streamId 可以不断线改订阅；猜编号改不了别人的', async (t) => {
   const { bus, base, open, scheduler, guarded } = await setup(t);
+  scheduler.klines.set('USOIL', { name: 'WTI原油', bars: [], at: 14 });
   const page = await open('?codes=XAUUSD');
   await page.until((e) => e.length > 0);
   const subscribe = (id, body) => fetch(`${base}/api/stream/${id}/subscribe`, {
@@ -103,6 +104,8 @@ test('凭 streamId 可以不断线改订阅；猜编号改不了别人的', asyn
   assert.deepEqual(bus.subscribedCodes(), ['USOIL']);
   assert.deepEqual([...bus.focusedCodes()], ['USOIL']);
   assert.deepEqual([scheduler.opened, guarded.length], [['USOIL'], 1], '换图表也算在这个访客头上');
+  await page.until(() => page.of('kline').some((e) => e.code === 'USOIL' && e.at === 14));
+  assert.equal(page.of('quote').at(-1).at, 12, '新订阅的品种手上有报价就马上给，不用等下一轮');
 
   for (const guess of ['1', '0', 'nope']) {
     const res = await subscribe(guess, { codes: ['XAGUSD'] });

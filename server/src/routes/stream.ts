@@ -15,6 +15,16 @@ import { badRequest, visitorOf, type Guard } from './http.js';
 export function createStreamRouter(bus: StreamBus, scheduler: Scheduler, guard: Guard): Router {
   const router = Router();
 
+  /** 手上已有的报价和 K 线先给一份，不用等下一轮轮询：长尾品种一轮要半小时。 */
+  const backfill = (id: string, codes: string[], focus: string | null): void => {
+    for (const code of codes) {
+      const snap = scheduler.quotes.get(code);
+      if (snap) bus.sendTo(id, { type: 'quote', quote: snap.quote, at: snap.at });
+    }
+    const chart = focus ? scheduler.klines.get(focus) : undefined;
+    if (chart) bus.sendTo(id, { type: 'kline', code: focus!, ...chart });
+  };
+
   router.get('/stream', (req, res) => {
     const visitor = visitorOf(req);
     if (!bus.accepts(visitor)) {
@@ -52,15 +62,7 @@ export function createStreamRouter(bus: StreamBus, scheduler: Scheduler, guard: 
     });
     bus.sendTo(id, { type: 'status', ...scheduler.status.upstream });
 
-    // 首屏回填
-    for (const code of watch) {
-      const snap = scheduler.quotes.get(code);
-      if (snap) bus.sendTo(id, { type: 'quote', quote: snap.quote, at: snap.at });
-    }
-    const kl = focus ? scheduler.klines.get(focus) : undefined;
-    if (kl) {
-      bus.sendTo(id, { type: 'kline', code: focus!, name: kl.name, bars: kl.bars, at: kl.at });
-    }
+    backfill(id, watch, focus);
     if (scheduler.flashes.length) {
       bus.sendTo(id, { type: 'flash', items: scheduler.latestFlash(40), at: Date.now() });
     }
@@ -77,11 +79,13 @@ export function createStreamRouter(bus: StreamBus, scheduler: Scheduler, guard: 
     const body = req.body as { codes?: unknown; focus?: unknown } | undefined;
     // 漏传和清空是两回事：请求体丢了的话，照着空的改会让页面从此收不到报价
     if (body?.codes === undefined) throw badRequest('缺少 codes；要清空订阅请传空数组');
+    const codes = parseCodes(body.codes);
     const focus = parseCodes(body.focus, 1)[0] ?? null;
-    if (!bus.update(req.params.id, parseCodes(body.codes), focus)) {
+    if (!bus.update(req.params.id, codes, focus)) {
       return res.status(404).json({ ok: false, error: { kind: 'not_found', message: '连接已断开，请重新建立' } });
     }
     if (focus) scheduler.openChart(focus, () => guard(req));
+    backfill(req.params.id, codes, focus);
     res.json({ ok: true });
   });
 
