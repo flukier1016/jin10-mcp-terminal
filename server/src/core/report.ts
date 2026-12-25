@@ -3,6 +3,7 @@ import { ASSET_LABEL, INSTRUMENT_BY_CODE, REGION_LABEL, UNIVERSE, type AssetClas
 import type { CalendarEvent, FlashItem, NewsItem } from '../types.js';
 import type { WisburgItem } from '../mcp/wisburg.js';
 import { HTML_TAG } from './html.js';
+import { clip } from './text.js';
 import { parseTime } from './time.js';
 
 /**
@@ -216,6 +217,10 @@ const affectClass = (text: string): string => (/利多|利好/.test(text) ? 'up'
 
 const bull = (d: ReportData): string => (d.breadth.total ? `${d.breadth.bullPct.toFixed(0)}%` : '—');
 
+/** 资讯流的摘要在报告里最多写这么多字，Markdown 和 HTML 一样长。 */
+const SUMMARY_LENGTH = 240;
+const summaryOf = (item: WisburgItem): string => clip(plain(item.summary ?? ''), SUMMARY_LENGTH);
+
 /** 智堡那边一条都没有，就当这份报告里没有它。 */
 const researchOf = ({ research: r }: ReportData): ReportData['research'] =>
   r && r.daily.length + r.feed.length + r.missing.length > 0 ? r : undefined;
@@ -376,7 +381,7 @@ export function renderMarkdown(d: ReportData): string {
       L.push('');
       for (const i of research.feed) {
         L.push(`- **${escapeMd(plain(i.title))}**　\`${when(i.time, d)}\``);
-        if (i.summary) L.push(`  ${md(plain(i.summary).slice(0, 220))}`);
+        if (i.summary) L.push(`  ${md(summaryOf(i))}`);
       }
       L.push('');
     }
@@ -611,7 +616,7 @@ ${
 }
 ${
   research.feed.length
-    ? `<h3>投研资讯流</h3><ul>${research.feed.map((i) => `<li><time>${when(i.time, d)}</time><b>${text(i.title)}</b>${i.summary ? `<p>${esc(plain(i.summary).slice(0, 260))}</p>` : ''}</li>`).join('')}</ul>`
+    ? `<h3>投研资讯流</h3><ul>${research.feed.map((i) => `<li><time>${when(i.time, d)}</time><b>${text(i.title)}</b>${i.summary ? `<p>${esc(summaryOf(i))}</p>` : ''}</li>`).join('')}</ul>`
     : ''
 }
 ${research.missing.length ? `<p class="dim">${esc(research.missing.join('、'))}这次没有取到，可稍后重新导出。</p>` : ''}`

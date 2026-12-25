@@ -39,6 +39,30 @@ test('上游给出认不出的时间：显示占位，整份报告照样生成',
   }
 });
 
+test('资讯流的摘要太长就截短并加省略号，两种格式一样长，不切坏 emoji；短的一个字不动', (t) => {
+  const item = (summary) => ({ id: '1', title: '研报', time: '2026-12-25T09:00:00+08:00', summary });
+  const shown = (summary) => {
+    const { md, html } = report(t, { research: { daily: [], feed: [item(summary)], missing: [] } });
+    t.mock.timers.reset();
+    const lines = md.split('\n');
+    const [fromMd, fromHtml] = [lines[lines.findIndex((line) => line.includes('**研报**')) + 1].trim(), /<b>研报<\/b><p>(.*?)<\/p>/.exec(html)[1]];
+    assert.equal(fromMd, fromHtml);
+    return fromMd;
+  };
+  const long = '收益率曲线陡峭化，市场预期年内降息两次。'.repeat(30);
+  const cut = shown(long);
+  assert.ok(cut.endsWith('…') && long.startsWith(cut.slice(0, -1)));
+  assert.ok(cut.length > 200 && cut.length <= 241, String(cut.length));
+  for (const short of ['短的摘要原样写出来。', '满'.repeat(240)]) assert.equal(shown(short), short);
+  // 不管切在哪个位置，国旗、带肤色的手势、全家福都是完整的一个
+  for (const emoji of ['🚀', '🇨🇳', '👍🏽', '👨‍👩‍👧']) {
+    for (let shift = 0; shift < emoji.length; shift++) {
+      const rest = shown('一'.repeat(shift) + emoji.repeat(200)).slice(shift, -1);
+      assert.equal(rest.split(emoji).join(''), '', `${emoji} 前面有 ${shift} 个字`);
+    }
+  }
+});
+
 test('一个报价都没有时写“—”，不写成 0% 或 0.00%', (t) => {
   const { html, md, data } = report(t, { quotes: [] });
   assert.equal(data.breadth.total, 0);

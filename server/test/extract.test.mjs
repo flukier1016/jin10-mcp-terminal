@@ -31,6 +31,8 @@ test('短文没有小节标题时，公开的结论最多给一半，并且停�
 
   assert.equal(extractConclusion('', '略'), '', '短到截完什么都不剩，就留空，不写一个孤零零的省略号');
 
+  for (const shift of [0, 1]) assert.ok(extractConclusion('一'.repeat(shift) + '🚀'.repeat(900), '').isWellFormed(), '一句标点都没有时硬截，也不能把 emoji 切成两半');
+
   const summary = '这是列表里本来就公开的摘要，足够长，可以直接当结论使用。';
   assert.equal(extractConclusion(summary, '正文很短。'), summary);
   const section = '收益率曲线陡峭化，市场预期年内降息两次。'.repeat(8);

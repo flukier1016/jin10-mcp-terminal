@@ -1,4 +1,5 @@
 import { HTML_TAG } from '../core/html.js';
+import { firstChars } from '../core/text.js';
 import { FOREIGN, TOPICS, TOPIC_BY_KEY, extractCompanies, topicHits } from '../core/topics.js';
 
 export interface MatrixTag {
@@ -261,7 +262,7 @@ function dedupeTags(tags: MatrixTag[]): MatrixTag[] {
 /** 截到 max 个字以内：优先停在句末，其次停在逗号，前面三分之一里才有标点的就硬截。 */
 function truncate(value: string, max: number): string {
   if (value.length <= max) return value;
-  const head = value.slice(0, max);
+  const head = firstChars(value, max);
   const stop = [/[。！？；\n]|[.!?;](?=\s)/g, /[，、,]/g]
     .map((marks) => [...head.matchAll(marks)].at(-1)?.index ?? 0)
     .find((at) => at >= max / 3);
