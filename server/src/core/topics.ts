@@ -28,7 +28,7 @@ const NUMERAL = '(?<!周|星期|礼拜)[一二两三四五六七八九十]';
  * “2026日股展望”“本周日经225”“周三日股高开”不算日期。
  */
 const NOT_DATE =
-  `(?<!(?:(?<!\\d)\\d{1,2}|${NUMERAL}|[几数今昨明当近每单首次同即翌隔作易假节]|(?<![本上下])周|星期|礼拜)\\s?)`;
+  `(?<!(?:(?<!\\d)\\d{1,2}|${NUMERAL}|[几数今昨明当近每单首次同即翌隔作易假节]|(?<!日)本|(?<![本上下])周|星期|礼拜)\\s?)`;
 
 /**
  * 外国和地区。单写“央行”“国内”默认指中国，前面紧跟着这些的不是。
@@ -57,6 +57,9 @@ const currency = (name: string, not = '', also = '') =>
     'gi',
   );
 
+/** “沪指出现回落”“道指引领反弹”说的是指数，“沪指出”“通道指标”“采纳指引”只是字撞在一起。 */
+const INDEX_TAIL = '(?![标南导挥示]|[出引定明](?![现领格显]))';
+
 export const TOPIC_GROUP_LABEL: Record<TopicGroup, string> = {
   commodity: '大宗商品',
   fx: '外汇',
@@ -69,16 +72,20 @@ export const TOPICS: Topic[] = [
   // 大宗商品
   {
     key: 'gold', label: '黄金', group: 'commodity', code: 'XAUUSD', keywords: ['黄金', '金价'],
-    // “黄金周”“黄金时段”和“资金价格”“租金价格”都不是在说黄金
-    match: /黄金(?!周|档|坑|时[代段间期刻]|[地路]段|分割|十年|年代|窗口|赛道|发展)|金价(?![格值])/g,
+    // “黄金周”“黄金交叉”和“资金价格”“现金价差”都不是在说黄金，“沪金融局”“伦敦金属”也不是
+    match: /黄金(?!周|档|坑|交叉|时[代段间期刻]|[地路]段|分割|十年|年代|窗口|赛道|发展)|金价(?![格值差])|(?:沪|伦敦|COMEX ?期?)金(?![融属])/gi,
   },
-  { key: 'silver', label: '白银', group: 'commodity', code: 'XAGUSD', keywords: ['白银'] },
+  {
+    key: 'silver', label: '白银', group: 'commodity', code: 'XAGUSD', keywords: ['白银'],
+    // “白银市”是一座城市，“沪银行业”“伦敦银行间”说的是银行
+    match: /白银(?!市(?![场值]))|银价|(?:沪|伦敦|COMEX ?期?)银(?![行监保])/gi,
+  },
   {
     key: 'oil', label: '原油', group: 'commodity', code: 'USOIL', keywords: ['原油', '油价', '欧佩克'],
-    // “棕榈油价格”“食用油价格”不是油价
-    match: /原油|油价(?!格)|欧佩克/g,
+    // “棕榈油价差”“食用油价格”不是油价，“中美油气合作”也不是美油
+    match: /原油|(?<![豆榈菜棕籽用生榄])油价(?!格)|欧佩克|布伦特|[美布]油(?![气田企])|(?<![A-Za-z])(?:OPEC|WTI)(?![A-Za-z])/gi,
   },
-  { key: 'gas', label: '天然气', group: 'commodity', code: 'NGAS', keywords: ['天然气'] },
+  { key: 'gas', label: '天然气', group: 'commodity', code: 'NGAS', keywords: ['天然气', 'LNG'] },
   {
     key: 'copper', label: '铜', group: 'commodity', code: 'COPPER', keywords: ['铜价', '铜'],
     match: /铜价|(?<!青)铜(?![价锣牌仁])/g,
@@ -103,11 +110,12 @@ export const TOPICS: Topic[] = [
   { key: 'gbp', label: '英镑', group: 'fx', code: 'GBPUSD', keywords: ['英镑'], match: currency('英镑', '', '|GBPUSD') },
 
   // 利率与央行
-  { key: 'fed', label: '美联储', group: 'rates', keywords: ['美联储', 'FOMC', '鲍威尔'] },
+  { key: 'fed', label: '美联储', group: 'rates', keywords: ['美联储', 'FOMC', '鲍威尔', '沃什'] },
   { key: 'ecb', label: '欧洲央行', group: 'rates', keywords: ['欧洲央行', '欧央行', 'ECB'] },
   {
     key: 'boj', label: '日本央行', group: 'rates', keywords: ['日本央行'],
-    match: new RegExp(`日本央行|${NOT_DATE}日央行`, 'g'),
+    // “今日银价”“10日银行”里没有日银
+    match: new RegExp(`日本央行|${NOT_DATE}日(?:央行|银(?!行))|(?<![A-Za-z])BOJ(?![A-Za-z])`, 'gi'),
   },
   {
     key: 'pboc', label: '中国央行', group: 'rates', keywords: ['中国央行', '央行', 'LPR', 'MLF'],
@@ -119,25 +127,31 @@ export const TOPICS: Topic[] = [
   },
   {
     key: 'ust', label: '美债', group: 'rates', keywords: ['美债', '国债收益率'],
-    // 只写“国债收益率”多半是中国或日本的；“中美国债利差”“美国10年期国债”“美国财政部拍卖国债”才算
-    match: /美债|美(?:国(?:财政部)?(?:拍卖|标售|发行|增发)?)?[\d\s一二两三五七十个年月期长中短超端的]*国债(?![务券])|(?<![A-Za-z])(?:Treasury|Treasuries|UST)(?![A-Za-z])/gi,
+    // 只写“国债收益率”多半是中国或日本的；“中美国债利差”“美国10年期国债”“美国财政部拍卖国债”才算，“拉美债券”不算
+    match: /(?<![拉南])美(?:债|(?:国(?:财政部)?(?:拍卖|标售|发行|增发)?)?[\d\s一二两三五七十个年月期长中短超端的]*国债(?![务券]))|(?<![A-Za-z])(?:Treasury|Treasuries|UST)(?![A-Za-z])/gi,
   },
 
   // 股票市场
   {
     key: 'ashare', label: 'A股', group: 'equity', code: '000001', keywords: ['A股', '上证'],
-    // “以上证据”“以上证券”里没有上证
-    match: /(?<![A-Za-z])A股|上证(?![据明实券书])/gi,
+    // “以上证据”“以上证券”里没有上证，“沪深港通”两边都有
+    match: new RegExp(
+      `(?<![A-Za-z])A股|上证(?![据明实券书])|沪深(?!港)|沪(?:综指|指${INDEX_TAIL})|深证?成指|两市(?=成交|融资|个股)|创业板|科创(?:板|综指|50|100)|中证(?=[A\\d])|北证50`,
+      'gi',
+    ),
   },
   {
     key: 'hk', label: '港股', group: 'equity', code: 'HSI', keywords: ['港股', '恒生'],
     // “盐田港股份”和恒生电子都是内地公司
-    match: /港股(?![份权东])|恒生(?!电子)/g,
+    match: /港股(?![份权东])|恒生(?!电子)|恒指|(?<!央)国企指数/g,
   },
   {
     key: 'us', label: '美股', group: 'equity', code: 'SPX', keywords: ['美股', '标普'],
-    // “标普全球制造业PMI”和“标普下调法国评级”说的是标普公司，不是美股
-    match: /美股(?![份权东])|标普(?!全球|信评|信用|评级|将|[上下]调|确认|维持|警告)/g,
+    // “标普全球制造业PMI”和“标普下调法国评级”说的是标普公司，单写“道琼斯”可能是通讯社，“赛道指数”“报道指”里没有道指
+    match: new RegExp(
+      `(?<![拉南])美股(?![份权东])|标普(?!全球|信评|信用|评级|将|[上下]调|确认|维持|警告)|纳斯达克|(?:纳|(?<![赛通渠频轨管报知街])道)指${INDEX_TAIL}|道琼斯(?=指数|工业|期货)|罗素 ?\\d`,
+      'g',
+    ),
   },
   {
     key: 'jp', label: '日股', group: 'equity', code: 'N225', keywords: ['日经', '日股'],
@@ -148,15 +162,30 @@ export const TOPICS: Topic[] = [
   },
 
   // 宏观主题
-  { key: 'inflation', label: '通胀', group: 'macro', keywords: ['通胀', 'CPI'] },
-  { key: 'jobs', label: '就业', group: 'macro', keywords: ['非农', '就业'] },
-  { key: 'tariff', label: '关税', group: 'macro', keywords: ['关税', '贸易'] },
+  {
+    key: 'inflation', label: '通胀', group: 'macro', keywords: ['通胀', 'CPI'],
+    // “农作物价格”“药物价值”里没有物价
+    match: /通胀|通缩|物价(?![格值])|(?<![A-Za-z])(?:CPI|PCE|PPI|HICP)(?![A-Za-z])/gi,
+  },
+  {
+    key: 'jobs', label: '就业', group: 'macro', keywords: ['非农', '就业'],
+    // “非农业务”“公司就业绩作出说明”“年初请辞”和就业无关
+    match: /非农(?!业)|就业(?![绩务界内])|失业|(?<![年月继])[初续]请|职位空缺|(?<![A-Za-z])(?:ADP|JOLTS)(?![A-Za-z])/gi,
+  },
+  {
+    key: 'tariff', label: '关税', group: 'macro', keywords: ['关税', '贸易'],
+    // “贸易帐”是每月的进出口数据，“贸易商”是做买卖的
+    match: /关税|贸易(?![帐账商])/g,
+  },
   {
     key: 'geo', label: '地缘', group: 'macro', keywords: ['地缘', '中东'],
-    // “中东部地区”是国内的中部和东部，“中东欧”是欧洲
-    match: /地缘|中东(?![部欧])/g,
+    // “中东部地区”是国内的中部和东部，“中东欧”是欧洲；“以军工为代表”“以伊利为代表”“古巴以外”“红海市场”都只是字撞在一起
+    match: /地缘|中东(?![部欧])|俄乌|巴以(?![及外来内上下前后便])|伊以|以伊(?!利)|以军(?![工事])|胡塞|哈马斯|真主党|霍尔木兹|红海(?=[航商危局])|停火|空袭/g,
   },
-  { key: 'ai', label: 'AI 算力', group: 'macro', keywords: ['AI', '算力', '半导体'] },
+  {
+    key: 'ai', label: 'AI 算力', group: 'macro', keywords: ['AI', '算力', '半导体'],
+    match: /(?<![A-Za-z])AI(?![A-Za-z])|算力|半导体|人工智能|大模型|DeepSeek|OpenAI|ChatGPT/gi,
+  },
 ];
 
 export const TOPIC_BY_KEY = new Map(TOPICS.map((t) => [t.key, t]));
