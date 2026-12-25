@@ -361,6 +361,9 @@ function addRef(facet: CompanyFacet, ref: CompanyFacet['refs'][number]): void {
   facet.count = facet.refs.length;
 }
 
+/** 中文名字只多出这些字，才是同一家公司：“美的”和“美的集团”。“平安”和“平安好医生”、“长江”和“长江电力”是两家。 */
+const COMPANY_FORM = /^(?:集团|股份|控股|有限|公司)+$/;
+
 /**
  * 合并同一家公司的长短写法：词典给「Stifel」，电话会标题给「Stifel Financial」。
  * 短名是长名前缀时并入长名，引用去重后重算计数。
@@ -371,11 +374,12 @@ function mergeAliases(facets: CompanyFacet[]): CompanyFacet[] {
 
   for (const f of byLength) {
     const host = kept.find((k) => {
-      const a = k.name.toLowerCase();
-      const b = f.name.toLowerCase();
-      if (a === b || !a.startsWith(b) || (KNOWN_COMPANIES.has(k.name) && KNOWN_COMPANIES.has(f.name))) return false;
-      // 中文 2 字已是完整公司名（安踏 → 安踏体育）；英文要 3 位以上，而且正好断在词尾（Stifel → Stifel Financial，Meta 不并入 Metaplanet）
-      return /[一-鿿]/.test(b) ? b.length >= 2 : b.length >= 3 && !/[a-z0-9]/.test(a[b.length]!);
+      const long = k.name.toLowerCase();
+      const short = f.name.toLowerCase();
+      if (long === short || !long.startsWith(short) || (KNOWN_COMPANIES.has(k.name) && KNOWN_COMPANIES.has(f.name))) return false;
+      const rest = long.slice(short.length);
+      // 英文要 3 位以上，而且正好断在词尾（Stifel → Stifel Financial，Meta 不并入 Metaplanet）
+      return /^[一-鿿]/.test(rest) ? COMPANY_FORM.test(rest) : short.length >= 3 && !/^[a-z0-9]/.test(rest);
     });
     if (!host) {
       kept.push(f);

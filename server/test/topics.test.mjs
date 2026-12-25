@@ -182,6 +182,12 @@ test('公司分面：名字开头一样的两家公司不会并成一家', () =>
   assert.deepEqual(facets.map((f) => `${f.name} ${f.count}`).sort(), ['京东 1', '京东方 1', '京东物流 1', '比亚迪 1', '比亚迪电子 1'].sort());
 });
 
+test('公司分面：短名只和自己的“集团”“股份”合并，不并进同一个开头的别家', () => {
+  const titles = ['平安：寿险点评', '平安好医生：业绩点评', '长江：来水点评', '长江电力：业绩点评', '中信：业绩点评', '中信证券：业绩点评', 'TCL：业绩点评', 'TCL电子：业绩点评', '美的：排产点评', '美的集团：业绩点评'];
+  const facets = buildCompanyFacets(titles.map((title, i) => ({ id: String(i), title, time: '' })));
+  assert.deepEqual(facets.map((f) => `${f.name} ${f.count}`).sort(), ['平安 1', '平安好医生 1', '长江 1', '长江电力 1', '中信 1', '中信证券 1', 'TCL 1', 'TCL电子 1', '美的集团 2'].sort());
+});
+
 test('矩阵标签：英文研报不再一律打上 AI 标签，观点和期限照常识别', () => {
   assert.ok(!tags('topic', 'Thailand: tourism said to recover', '', 'Air travel again gains').includes('AI 算力'));
   assert.ok(tags('topic', '生成式 AI 拉动算力投资').includes('AI 算力'));
