@@ -11,8 +11,19 @@ const TOOL_LABEL: Record<string, string> = {
   list_calendar: '日历',
 };
 
+/** 左上角的连接标记：文字、颜色、鼠标停上去的说明。 */
+const STATUS = {
+  demo: ['DEMO', ' demo', '本地演示数据，不连接真实数据源'],
+  live: ['LIVE', '', '实时数据连接状态'],
+  paused: ['PAUSED', ' wait', '数据源暂停，恢复后自动继续'],
+  connecting: ['CONNECTING', ' wait', '实时数据连接状态'],
+  down: ['RECONNECTING', ' off', '实时数据连接状态'],
+} as const;
+
 interface Props {
   conn: ConnState;
+  /** 页面连着服务端，但服务端取不到数据，这时不能还亮着绿色的 LIVE。 */
+  paused?: boolean;
   quota: QuotaState | null;
   now: number;
   scheme: 'cn' | 'western';
@@ -29,6 +40,7 @@ interface Props {
 /** 顶栏：连接状态 + 额度水位 + 北京时间。额度直接摆出来，刷新节奏才是可信的。 */
 function HeaderInner({
   conn,
+  paused,
   quota,
   now,
   scheme,
@@ -41,13 +53,8 @@ function HeaderInner({
   demo,
 }: Props) {
   const polled = (quota?.tools ?? []).filter((t) => TOOL_LABEL[t.tool]);
-  const statusLabel = demo
-    ? 'DEMO'
-    : conn === 'live'
-      ? 'LIVE'
-      : conn === 'connecting'
-        ? 'CONNECTING'
-        : 'RECONNECTING';
+  const status = demo ? 'demo' : paused && conn === 'live' ? 'paused' : conn;
+  const [label, tone, hint] = STATUS[status];
 
   return (
     <header className="header">
@@ -59,14 +66,10 @@ function HeaderInner({
         </div>
       </div>
 
-      <div
-        className={`live${demo ? ' demo' : conn === 'live' ? '' : conn === 'connecting' ? ' wait' : ' off'}`}
-        role="status"
-        aria-live="polite"
-        title={demo ? '本地演示数据，不连接真实数据源' : '实时数据连接状态'}
-      >
+      <div className={`live${tone}`} role="status" aria-live="polite" title={hint}>
         <i className="dot" aria-hidden="true" />
-        {statusLabel}
+        {label}
+        {status === 'paused' && <span className="sr-only">数据源暂停</span>}
       </div>
 
       {polled.length > 0 && (

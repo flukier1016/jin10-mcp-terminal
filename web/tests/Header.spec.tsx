@@ -67,4 +67,23 @@ describe('顶栏', () => {
     render(<Header {...base} conn={conn} demo={demo} />);
     expect(screen.getByRole('status').textContent).toBe(label);
   });
+
+  it('页面连着但数据源断了：不再亮绿色的 LIVE，读屏听得出是数据源暂停', () => {
+    const view = render(<Header {...base} paused />);
+    const badge = screen.getByRole('status');
+    expect(badge.textContent).toContain('PAUSED');
+    expect(badge.textContent).toContain('数据源暂停');
+    expect(badge.className).toBe('live wait');
+
+    view.rerender(<Header {...base} paused={false} />);
+    expect(badge.textContent).toBe('LIVE');
+    expect(badge.className).toBe('live');
+  });
+
+  it('页面自己断线时写的是重连，演示模式一直是 DEMO', () => {
+    const view = render(<Header {...base} conn="down" paused />);
+    expect(screen.getByRole('status').textContent).toBe('RECONNECTING');
+    view.rerender(<Header {...base} demo paused />);
+    expect(screen.getByRole('status').textContent).toBe('DEMO');
+  });
 });

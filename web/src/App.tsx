@@ -164,6 +164,7 @@ export default function App() {
       <div className="topbar">
         <Header
           conn={stream.conn}
+          paused={stream.upstream?.mcp === 'down'}
           quota={stream.quota}
           now={now}
           scheme={scheme}

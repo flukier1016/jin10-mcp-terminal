@@ -276,14 +276,18 @@ describe('实时连接', () => {
   it('页面连着但上游断了，提示一行；恢复后收起', async () => {
     await open();
     stream().open();
+    const badge = document.querySelector('.live')!;
     expect(screen.queryByText(/数据源/)).toBeNull();
+    expect(badge.textContent).toBe('LIVE');
     stream().emit('status', { mcp: 'down' });
     expect(screen.getByText('上游数据源暂时不可用')).toBeTruthy();
+    expect(badge.textContent).toContain('PAUSED');
     expect(screen.getByText(/恢复后会自动更新/)).toBeTruthy();
     stream().emit('status', { mcp: 'down', detail: '数据源没有接受当前凭证，请检查服务端配置' });
     expect(screen.getByText(/数据源没有接受当前凭证/)).toBeTruthy();
     stream().emit('status', { mcp: 'up' });
     expect(screen.queryByText(/数据源/)).toBeNull();
+    expect(badge.textContent).toBe('LIVE');
   });
 
   it('上游断过一阵、接不上之前的内容时，快讯和资讯都整个换掉，翻出来的旧页也清掉', async () => {
