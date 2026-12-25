@@ -17,6 +17,7 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { useNow, useStream } from './lib/useStream';
 import { api, type UniverseMeta } from './lib/api';
 import { newestKline, priceDecimals, toSnapshot, type KlineSnapshot } from './lib/kline';
+import { notice } from './lib/notice';
 import { readStored, writeStored } from './lib/storage';
 import { openCode, toggleCode, type Watch } from './lib/watchlist';
 import type { KlineBar } from './types';
@@ -163,6 +164,8 @@ export default function App() {
     [pick],
   );
 
+  const banner = notice(stream);
+
   const closeOverlays = () => {
     setPickerOpen(false);
     setArticleId(null);
@@ -186,18 +189,15 @@ export default function App() {
           wisburgOn={meta?.sources.wisburg ?? false}
           demo={meta?.sources.demo ?? false}
         />
-        {stream.conn !== 'live' && (
-          <div className="connection-banner" role="status" aria-live="polite">
-            <b>{stream.conn === 'connecting' ? '正在建立数据连接' : '数据连接正在恢复'}</b>
-            <span>{stream.conn === 'connecting' ? '首批行情到达后会自动更新。' : '页面保留最近一次快照，无需手动刷新。'}</span>
-          </div>
-        )}
-        {stream.conn === 'live' && stream.upstream?.mcp === 'down' && (
-          <div className="connection-banner" role="status" aria-live="polite">
-            <b>上游数据源暂时不可用</b>
-            <span>页面保留最近一次快照。{stream.upstream.detail ?? '恢复后会自动更新。'}</span>
-          </div>
-        )}
+        {/* 外层一直在，里面的字换了读屏才会念 */}
+        <div role="status" aria-live="polite">
+          {banner && (
+            <div className="connection-banner">
+              <b>{banner.title}</b>
+              <span>{banner.text}</span>
+            </div>
+          )}
+        </div>
       </div>
 
       <div className="shell">

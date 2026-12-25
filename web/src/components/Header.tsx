@@ -2,14 +2,8 @@ import { memo } from 'react';
 import type { ConnState } from '../types';
 import type { QuotaState } from '../lib/useStream';
 import { bjTime, countdown, fmtInterval } from '../lib/format';
+import { TOOL_LABEL } from '../lib/notice';
 import { ExportMenu } from './ExportMenu';
-
-const TOOL_LABEL: Record<string, string> = {
-  get_quote: '行情',
-  list_flash: '快讯',
-  list_news: '资讯',
-  list_calendar: '日历',
-};
 
 /** 左上角的连接标记：文字、颜色、鼠标停上去的说明。 */
 const STATUS = {

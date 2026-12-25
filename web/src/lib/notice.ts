@@ -1,0 +1,33 @@
+import type { StreamState } from './useStream';
+
+/** 顶栏额度条列出的几类数据。 */
+export const TOOL_LABEL: Record<string, string> = {
+  get_quote: '行情',
+  list_flash: '快讯',
+  list_news: '资讯',
+  list_calendar: '日历',
+};
+
+/** 顶栏下面那一行提示，一切正常时没有。几件事同时发生只说最要紧的：页面断线、上游断线、次数用完。 */
+export function notice({
+  conn,
+  upstream,
+  quota,
+}: Pick<StreamState, 'conn' | 'upstream' | 'quota'>): { title: string; text: string } | null {
+  if (conn === 'connecting') return { title: '正在建立数据连接', text: '首批行情到达后会自动更新。' };
+  if (conn === 'down') return { title: '数据连接正在恢复', text: '页面保留最近一次快照，无需手动刷新。' };
+  if (upstream?.mcp === 'down') {
+    return {
+      title: '上游数据源暂时不可用',
+      text: `页面保留最近一次快照。${upstream.detail ?? '恢复后会自动更新。'}`,
+    };
+  }
+  // 可用次数归零，服务端就不再去取，不说清楚的话只会看到价格不动了
+  const spent = (quota?.tools ?? [])
+    .filter((t) => t.spendable <= 0)
+    .flatMap((t) => (t.tool === 'get_kline' ? 'K 线' : (TOOL_LABEL[t.tool] ?? [])));
+  if (spent.length) {
+    return { title: `今天的${spent.join('、')}次数用完了`, text: '页面保留最近一次数据，最迟北京时间零点恢复。' };
+  }
+  return null;
+}

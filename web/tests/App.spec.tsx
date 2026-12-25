@@ -305,6 +305,32 @@ describe('实时连接', () => {
     expect(badge.textContent).toBe('LIVE');
   });
 
+  it('当天的次数用完了，说清楚是哪几类、什么时候恢复；几件事同时发生只说最要紧的一件', async () => {
+    await open();
+    const { tools } = quota();
+    const left = (spendable: number) => ({
+      quota: quota({ tools: [...tools, { ...tools[0]!, tool: 'get_kline' }].map((t) => ({ ...t, spendable })) }),
+    });
+    const banners = () => [...document.querySelectorAll('.connection-banner')].map((el) => el.textContent);
+    stream().open();
+    stream().emit('hello', { ...left(1), codes: [] });
+    expect(banners()).toEqual([]);
+
+    const spent = '今天的行情、快讯、K 线次数用完了页面保留最近一次数据，最迟北京时间零点恢复。';
+    stream().emit('quota', left(0));
+    expect(banners()).toEqual([spent]);
+    stream().emit('status', { mcp: 'down' });
+    expect(banners()).toEqual([expect.stringContaining('上游数据源暂时不可用')]);
+    stream().fail();
+    expect(banners()).toEqual([expect.stringContaining('数据连接正在恢复')]);
+
+    await advance(1_000);
+    stream().open();
+    expect(banners()).toEqual([spent]);
+    stream().emit('quota', left(1));
+    expect(banners()).toEqual([]);
+  });
+
   it('上游断过一阵、接不上之前的内容时，快讯和资讯都整个换掉，翻出来的旧页也清掉', async () => {
     const older: Record<string, unknown> = { '/flash': [flash('更早的快讯')], '/news': [news('0', '更早的文章')] };
     await open({ paged: (path) => ({ items: older[path], next_cursor: 'c2', has_more: true }) });
