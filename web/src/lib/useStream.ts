@@ -39,7 +39,8 @@ export interface StreamState {
   news: NewsItem[];
   /** 快讯、资讯各断过几次档。断一次就是另一条列表，之前往下翻出来的旧页不能再接在后面。 */
   gaps: { flash: number; news: number };
-  calendar: CalendarEvent[];
+  /** 还没推来时是 null，和“这周没有事件”分得开。 */
+  calendar: CalendarEvent[] | null;
   quota: QuotaState | null;
   codes: QuoteCode[];
   /** 服务端和数据源之间通不通；页面自己断线、或服务端版本较旧时未知。 */
@@ -71,7 +72,7 @@ export function useStream(codes: string[], focus: string | null): StreamState {
     freshFlash: new Set(),
     news: [],
     gaps: { flash: 0, news: 0 },
-    calendar: [],
+    calendar: null,
     quota: null,
     codes: [],
   });

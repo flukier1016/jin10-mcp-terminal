@@ -15,7 +15,7 @@ import { Workbench } from './components/Workbench';
 import { ResearchMatrix } from './components/ResearchMatrix';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { useNow, useStream } from './lib/useStream';
-import { api, type UniverseMeta } from './lib/api';
+import { ApiError, api, type UniverseMeta } from './lib/api';
 import { useDecimals } from './lib/decimals';
 import { newestKline, toSnapshot, type KlineSnapshot } from './lib/kline';
 import { notice } from './lib/notice';
@@ -37,6 +37,12 @@ const NO_BARS: KlineBar[] = [];
 const reveal = ({ target }: FocusEvent<HTMLElement>) => {
   if (target.matches(':focus-visible')) target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 };
+
+/** 上游说了原因的（没有权限、没有这个品种）照着说；其余是一时取不到，之后的推送会自己补上。 */
+const noKline = (err: unknown): string =>
+  err instanceof ApiError && ['tool', 'unknown_code'].includes(err.kind)
+    ? `取不到 K 线（${err.message}）`
+    : 'K 线暂时取不到，恢复后自动显示';
 
 /** 首次访问跟随系统的深色偏好，之后以用户显式选择为准。 */
 function initialTheme(): 'dark' | 'light' {
@@ -71,8 +77,8 @@ export default function App() {
 
   const [meta, setMeta] = useState<UniverseMeta | null>(null);
   const [fetched, setFetched] = useState<KlineSnapshot | null>(null);
-  /** K 线请求已经有结果（不论成败）的品种，和当前品种不同就是还在加载。 */
-  const [settledCode, setSettledCode] = useState('');
+  /** 上一次 K 线请求是哪个品种的、为什么没取到。品种和当前的不同就是还在加载。 */
+  const [settled, setSettled] = useState<{ code: string; error?: string }>({ code: '' });
 
   const now = useNow();
   const { codes, active } = watch;
@@ -127,12 +133,14 @@ export default function App() {
   useEffect(() => {
     if (!active || view !== 'terminal') return;
     const ac = new AbortController();
-    setSettledCode('');
+    setSettled({ code: '' });
     api
       .kline(active, 100, ac.signal)
-      .then((series) => setFetched(toSnapshot({ ...series, code: active })))
-      .catch(() => undefined)
-      .finally(() => !ac.signal.aborted && setSettledCode(active));
+      .then((series) => {
+        setFetched(toSnapshot({ ...series, code: active }));
+        setSettled({ code: active });
+      })
+      .catch((err) => !ac.signal.aborted && setSettled({ code: active, error: noKline(err) }));
     return () => ac.abort();
   }, [active, view]);
 
@@ -177,7 +185,7 @@ export default function App() {
     <div className="app" onFocus={reveal}>
       <div className="topbar">
         <Header
-          conn={stream.conn}
+          conn={stream.conn === 'live' && stream.upstream?.mcp === 'connecting' ? 'connecting' : stream.conn}
           paused={stream.upstream?.mcp === 'down'}
           quota={stream.quota}
           now={now}
@@ -233,7 +241,8 @@ export default function App() {
                     digits={decimals.get(active)}
                     scheme={scheme}
                     theme={theme}
-                    loading={active !== '' && settledCode !== active}
+                    loading={active !== '' && settled.code !== active}
+                    error={settled.code === active ? settled.error : undefined}
                   />
                 </section>
 
@@ -253,7 +262,9 @@ export default function App() {
                       ))}
                     </div>
                     <span className="panel-sub">
-                      {tab === 'calendar' ? `本周 ${stream.calendar.length} 项` : `${stream.news.length} 篇`}
+                      {tab === 'calendar'
+                        ? stream.calendar && `本周 ${stream.calendar.length} 项`
+                        : stream.news.length > 0 && `${stream.news.length} 篇`}
                     </span>
                   </div>
                   {tab === 'calendar' ? (

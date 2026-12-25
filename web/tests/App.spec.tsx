@@ -63,6 +63,8 @@ const goTo = (label: string) => click(within(screen.getByRole('navigation')).get
 const activeCode = () => document.querySelector('.hero-id span')?.textContent;
 const watched = () => [...document.querySelectorAll('.wl-code')].map((el) => el.textContent);
 const candles = () => charts.at(-1)!.candle.data.map((point) => point.close);
+/** 图上空着时写的那句话。 */
+const chartText = () => document.querySelector('.chart-empty')?.textContent;
 
 const CODES = [
   { code: 'XAUUSD', name: '现货黄金' },
@@ -220,12 +222,28 @@ describe('K 线', () => {
     expect(charts.at(-1)!.fits).toBe(2);
   });
 
-  it('新品种的 K 线取不到时如实说没有，不留着上一个品种的图', async () => {
+  it('新品种的 K 线取不到时如实说取不到，不说成没有，也不留着上一个品种的图；推送一到就画上', async () => {
     watch('XAUUSD', 'EURUSD');
     await open({ kline: (code) => (code === 'EURUSD' ? apiError(502, '暂时连不上数据源，请稍后再试') : series(code, '4020')) });
     await click(screen.getByRole('button', { name: /^欧元\/美元/ }));
-    expect(screen.getByText('暂无 K 线数据')).toBeTruthy();
+    expect(chartText()).toBe('K 线暂时取不到，恢复后自动显示');
     expect(candles()).toEqual([]);
+
+    stream().emit('kline', { code: 'EURUSD', bars: bars('1.13', '1.14'), at: NOW });
+    expect(chartText()).toBeUndefined();
+    expect(candles()).toEqual([1.13, 1.14]);
+  });
+
+  it('上游说了为什么取不到就照着说；取到了但一根也没有，才说没有', async () => {
+    watch('XAUUSD', 'EURUSD');
+    await open({ kline: (code) => (code === 'EURUSD' ? apiError(502, '没有权限查看该品种', 'tool') : series(code)) });
+    expect(chartText()).toBe('暂无 K 线数据');
+    await click(screen.getByRole('button', { name: /^欧元\/美元/ }));
+    expect(chartText()).toBe('取不到 K 线（没有权限查看该品种）');
+    // 自选清空后没有品种了，上一个品种的原因不能还挂在图上
+    await click(screen.getByRole('button', { name: /^从自选移除 (?!欧元)/ }));
+    await click(screen.getByRole('button', { name: /^从自选移除 欧元/ }));
+    expect([watched(), chartText()]).toEqual([[], '暂无 K 线数据']);
   });
 
   it('推送和接口谁的数据新就用谁的，不看谁后到', async () => {
@@ -282,6 +300,42 @@ describe('K 线', () => {
 
 describe('实时连接', () => {
   const banners = () => [...document.querySelectorAll('.connection-banner')].map((el) => el.textContent);
+  const badge = () => document.querySelector('.live')!.textContent;
+
+  it('第一次打开就连不上时，不说留着快照，也不写成 0 项、0 篇', async () => {
+    await open({ universe: () => apiError(502, '服务端内部错误'), kline: () => apiError(502, '暂时连不上数据源，请稍后再试') });
+    stream().fail();
+    expect(banners()).toEqual(['数据连接正在恢复还没取到数据，正在自动重试。']);
+    expect(screen.getByText('日历还没到，取到后自动显示')).toBeTruthy();
+    expect(document.body.textContent).not.toMatch(/快照|暂无|本周 0 项|0\/0/);
+    await click(screen.getByRole('button', { name: '深度资讯' }));
+    expect(document.body.textContent).not.toContain('0 篇');
+    await goTo('总览');
+    expect(document.body.textContent).not.toMatch(/0\/0/);
+  });
+
+  it('页面连上了、服务端还没连上数据源时，左上角不亮 LIVE；手上有数据才说留着快照', async () => {
+    await open();
+    stream().open();
+    stream().emit('status', { mcp: 'connecting' });
+    expect(badge()).toBe('CONNECTING');
+    expect(banners()).toEqual(['正在连接数据源首批行情到达后会自动更新。']);
+    stream().emit('quote', { quote: quote('XAUUSD', '4026.47'), at: NOW });
+    expect(banners()).toEqual(['正在连接数据源页面保留最近一次快照，连上后会自动更新。']);
+    stream().emit('status', { mcp: 'up' });
+    expect(badge()).toBe('LIVE');
+    expect(banners()).toEqual([]);
+  });
+
+  it('上游断了、次数用完时手上还什么都没有，也不说留着快照', async () => {
+    await open();
+    stream().open();
+    stream().emit('status', { mcp: 'down' });
+    expect(banners()).toEqual(['上游数据源暂时不可用还没取到数据。恢复后会自动更新。']);
+    stream().emit('status', { mcp: 'up' });
+    stream().emit('quota', { quota: quota({ tools: quota().tools.map((t) => ({ ...t, spendable: 0 })) }) });
+    expect(banners()).toEqual(['今天的行情、快讯次数用完了还没取到数据，最迟北京时间零点恢复。']);
+  });
 
   it('只有终端页带着 focus；换页重连时已有的数据不清空，也不闪断线提示', async () => {
     watch('XAUUSD');
@@ -333,6 +387,7 @@ describe('实时连接', () => {
     });
     stream().open();
     stream().emit('hello', { ...left(1), codes: [] });
+    stream().emit('quote', { quote: quote('XAUUSD', '4026.47'), at: NOW });
     expect(banners()).toEqual([]);
 
     const spent = '今天的行情、快讯、K 线次数用完了页面保留最近一次数据，最迟北京时间零点恢复。';

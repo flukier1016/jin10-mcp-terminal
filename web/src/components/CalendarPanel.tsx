@@ -3,7 +3,8 @@ import type { CalendarEvent } from '../types';
 import { bjDate, bjHM, bjWeekday, dash, parseTime } from '../lib/format';
 
 interface Props {
-  events: CalendarEvent[];
+  /** null 是还没推来。 */
+  events: CalendarEvent[] | null;
   now: number;
 }
 
@@ -14,7 +15,7 @@ export function CalendarPanel({ events, now }: Props) {
 
   const rows = useMemo(
     () =>
-      events
+      (events ?? [])
         .map((event) => ({ event, at: parseTime(event.pub_time) }))
         // 时间认不出来的排最后。NaN 不能进比较函数，否则整张表的顺序都会乱
         .sort((a, b) => (a.at || Infinity) - (b.at || Infinity) || 0),
@@ -45,7 +46,7 @@ export function CalendarPanel({ events, now }: Props) {
           <span style={{ textAlign: 'right' }}>公布</span>
         </div>
 
-        {!rows.length && <div className="empty">暂无日历数据</div>}
+        {!rows.length && <div className="empty">{events ? '暂无日历数据' : '日历还没到，取到后自动显示'}</div>}
 
         {rows.map(({ event: e, at }, i) => {
           const day = Number.isNaN(at) ? '时间待定' : `${bjDate(at).replace('/', '月')}日 · ${bjWeekday(at)}`;

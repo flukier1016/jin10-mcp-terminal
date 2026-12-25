@@ -96,8 +96,10 @@ describe('财经日历', () => {
     expect(screen.getByText('利空')).toBeTruthy();
   });
 
-  it('没有事件时给出空状态', () => {
-    render(<CalendarPanel now={NOW} events={[]} />);
+  it('没有事件时给出空状态；还没推来时说还没到，不说没有', () => {
+    const view = render(<CalendarPanel now={NOW} events={null} />);
+    expect(screen.getByText('日历还没到，取到后自动显示')).toBeTruthy();
+    view.rerender(<CalendarPanel now={NOW} events={[]} />);
     expect(screen.getByText('暂无日历数据')).toBeTruthy();
   });
 

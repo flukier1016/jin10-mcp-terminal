@@ -192,7 +192,7 @@ describe('重新订阅', () => {
     expect(connections()).toBe(2);
     const { conn, quotes, flashes, calendar } = result.current;
     expect(conn).toBe<ConnState>('live');
-    expect([quotes.size, flashes.length, result.current.news.length, calendar.length]).toEqual([1, 1, 1, 1]);
+    expect([quotes.size, flashes.length, result.current.news.length, calendar?.length]).toEqual([1, 1, 1, 1]);
   });
 
   it('品种只是换了顺序，不重连', () => {

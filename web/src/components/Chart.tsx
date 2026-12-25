@@ -31,6 +31,8 @@ interface Props {
   scheme: 'cn' | 'western';
   theme: 'dark' | 'light';
   loading: boolean;
+  /** 没取到的原因。没有原因的空，才是真的没有数据。 */
+  error?: string;
 }
 
 /** 图表由 canvas 绘制，拿不到 CSS 变量，只能把主题色显式读出来传进去。 */
@@ -54,7 +56,7 @@ function chartPalette(theme: 'dark' | 'light') {
       };
 }
 
-export function Chart({ code, bars, now, livePrice, digits, scheme, theme, loading }: Props) {
+export function Chart({ code, bars, now, livePrice, digits, scheme, theme, loading, error }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candleRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
@@ -228,7 +230,7 @@ export function Chart({ code, bars, now, livePrice, digits, scheme, theme, loadi
           {bjHM(last.time * 1000)}
         </div>
       )}
-      {!bars.length && <div className="chart-empty">{loading ? '加载 K 线…' : '暂无 K 线数据'}</div>}
+      {!bars.length && <div className="chart-empty">{loading ? '加载 K 线…' : (error ?? '暂无 K 线数据')}</div>}
     </div>
   );
 }

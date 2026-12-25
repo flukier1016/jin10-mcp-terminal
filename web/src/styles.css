@@ -971,6 +971,8 @@ a.chip {
   inset: 0;
   display: grid;
   place-items: center;
+  padding: 0 16px;
+  text-align: center;
   color: var(--fg-mute);
   font-size: 12px;
   font-family: var(--mono);

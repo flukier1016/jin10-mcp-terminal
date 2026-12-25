@@ -252,9 +252,11 @@ export function Overview({ meta, coverage, quotes, decimals, now, onPick }: Prop
         <div className="ov-breadth">
           <div className="ov-breadth-head">
             <span className="panel-title">市场宽度</span>
-            <span className="num" style={{ fontSize: 11, color: 'var(--fg-mute)' }}>
-              {coveredAll}/{totalAll} 已覆盖
-            </span>
+            {totalAll > 0 && (
+              <span className="num" style={{ fontSize: 11, color: 'var(--fg-mute)' }}>
+                {coveredAll}/{totalAll} 已覆盖
+              </span>
+            )}
             {lateAll > 0 && (
               <span className="num" style={{ fontSize: 11, color: 'var(--gold-ink)' }}>
                 {lateAll} 个超时未计入
