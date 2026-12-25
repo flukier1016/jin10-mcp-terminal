@@ -37,6 +37,42 @@ test('短文没有小节标题时，公开的结论最多给一半，并且停�
   assert.equal(extractConclusion('', `## 背景\n${section.repeat(10)}\n\n## 核心结论\n${section}\n\n## 风险\n无`), section);
 });
 
+test('结论那一节是空的，就去找别的，不拿紧跟着的“风险提示”充数', () => {
+  const risk = '地缘冲突升级可能令油价大幅波动，需求疲弱、流动性收紧，增长下行。';
+  const view = '产能利用率回升，库存去化接近尾声，下半年利润有望修复。';
+  const pad = `\n\n## 附录\n${'数据表格说明。'.repeat(30)}`;
+  for (const body of [
+    `## 结论\n## 风险提示\n${risk}\n\n## 核心观点\n${view}${pad}`,
+    `## 结论\n\n## 风险提示\n\n${risk}\n\n## 核心观点\n${view}${pad}`,
+    `### 结论\n### 二、风险提示及免责声明\n${risk}\n\n### 核心观点\n${view}${pad}`,
+    `结论：\n风险提示：\n${risk}\n\n核心观点：\n${view}\n\n附录：\n${pad}`,
+    `结论\n\n风险因素：${risk}\n\n核心观点\n${view}\n\n附录：\n${pad}`,
+    // 别的小节也没有，就从剩下的段落里挑
+    `## 结论\n## 风险提示\n${risk}\n\n${view.repeat(3)}`,
+    `结论：\n\n风险提示：\n\n${risk}\n\n${view.repeat(3)}`,
+  ]) {
+    const conclusion = extractConclusion('', body);
+    assert.ok(conclusion.startsWith(view.slice(0, 10)), `${JSON.stringify(body)} → ${conclusion}`);
+    assert.doesNotMatch(conclusion, /地缘冲突/);
+  }
+  assert.equal(extractConclusion('', `## 结论\n## 风险提示\n${risk}`), '', '只有风险提示，就是没有结论');
+
+  // 下一级的小标题、以冒号结尾的一句话，仍然是结论的一部分；开头提到风险的正文也不是“风险提示”
+  assert.equal(extractConclusion('', `## 结论\n### 利率\n${view}${pad}`), `利率\n${view}`);
+  assert.equal(extractConclusion('', `## 结论\n\n### 利率\n${view}${pad}`), `利率\n${view}`);
+  assert.equal(extractConclusion('', `结论：\n\n我们的判断如下：\n${view}\n\n附录：\n${'数据表格说明。'.repeat(30)}`), `我们的判断如下：\n${view}`);
+  assert.equal(extractConclusion('', `## 摘要\n背景：近期波动加大。\n${view}${pad}`), `背景：近期波动加大。\n${view}`);
+  assert.match(extractConclusion('', `风险因素正在消退，${view.repeat(3)}`), /^风险因素正在消退/);
+});
+
+test('脚本和样式里的代码、看不见的控制字符，都不留在文字里，也不影响标签', () => {
+  assert.equal(cleanResearchText('<style>.a > b{color:red}</style>维持<script>var usd="美元"; if (a<b) track()</script>超配<SCRIPT type="x">\nmore()\n</SCRIPT >评级'), '维持 超配 评级');
+  assert.equal(cleanResearchText('没闭合的<script>只去掉标签，正文还在'), '没闭合的 只去掉标签，正文还在');
+  assert.equal(cleanResearchText('目标\u200b价\u0000上调\u202e，倒过来\u202c👨‍👩‍👧\r\n\r\n下一段'), '目标价上调，倒过来👨‍👩‍👧\n\n下一段');
+  const topics = analyzeResearch('某公司点评', '', `<script>var topic="黄金"</script>见 https://x.example/AI/CPI.html ，产能利用率改善。`).tags.filter((t) => t.dimension === 'topic');
+  assert.deepEqual(topics, []);
+});
+
 test('结论截短之后，观点仍按完整的结论判断', () => {
   const { conclusion, tags } = analyzeResearch('某公司点评', '', '### 结论\n季度收入与预期大体一致，费用率平稳。综合考虑，我们给予买入评级。');
   assert.doesNotMatch(conclusion, /买入/);
@@ -44,14 +80,14 @@ test('结论截短之后，观点仍按完整的结论判断', () => {
 });
 
 test('正文里有上万个空行、空格或没闭合的括号时，抽取不会卡住整个服务', () => {
-  for (const junk of ['\n', ' ', ' \n', '\t\n', 'a<b ', '<b ', '<!--', '[a ', '![a](', '#\n', '- ', '结论 ']) {
+  for (const junk of ['\n', ' ', ' \n', '\t\n', 'a<b ', '<b ', '<!--', '[a ', '![a](', '#\n', '- ', '结论 ', '<script>', '<style></style ', '风险提示\n', '不会', 'from ']) {
     const started = performance.now();
     analyzeResearch('标题', '', `开头\n${junk.repeat(30_000)}结尾`);
     const spent = performance.now() - started;
     assert.ok(spent < 800, `${JSON.stringify(junk)} 用了 ${spent.toFixed(0)} 毫秒`);
   }
   // 没写完的标签后面跟着一大片空白
-  for (const open of ['<p style=', '<a href="x"', '<b', '<img src=', '</u', '<!-- ']) {
+  for (const open of ['<p style=', '<a href="x"', '<b', '<img src=', '</u', '<!-- ', '<script', '<style>', '<script></script']) {
     for (const blank of ['\n', ' ', '\t']) {
       const started = performance.now();
       cleanResearchText(`${open}${blank.repeat(60_000)}`);

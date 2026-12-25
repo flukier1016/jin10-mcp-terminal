@@ -27,6 +27,18 @@ const CONCLUSION_HEADINGS = [
   'key takeaways',
 ] as const;
 
+/** 这些小节不是观点，不能拿来充当结论。 */
+const CAVEAT = '风险(?:提示|因素|揭示)(?:[及与和、].{2,6})?|免责声明|事实依据';
+const CAVEAT_ALONE = new RegExp(`^((?:${CAVEAT})[：:]?)\\n+`, 'gm');
+const CAVEAT_PART = new RegExp(`^(?:.{0,12}\\n)?(?:事实依据|(?:${CAVEAT})\\s*(?:[：:\\n]|$))`);
+
+/** 结论的标题下面马上就是别的小节，说明结论那一节是空的。 */
+const OTHER_SECTION = new RegExp(
+  '^(?:#{1,6}\\s*)?(?:[\\d一二三四五六七八九十]+[、.]\\s*)?' +
+    `(?:(?:${CAVEAT})\\s*(?:[：:]|$)|(?:风险|背景|正文|目录|附录|数据来源|参考(?:资料|文献)|risks?|disclaimer)\\s*[：:]?$)`,
+  'i',
+);
+
 /** 比这还短的多半只是半句话或小标题。 */
 const MIN_CONCLUSION = 18;
 const MAX_CONCLUSION = 1_200;
@@ -55,8 +67,8 @@ const REGIONS: Array<[name: string, words: RegExp, topics: string[]]> = [
 /** 从智堡正文中抽取可追溯的结论与结构化维度，不凭空生成观点。 */
 export function analyzeResearch(title: string, summary = '', content = ''): MatrixAnalysis {
   // 标签按完整的结论判断，只有存下来给人看的那一份才截短
-  const { text: conclusion, max } = findConclusion(summary, content);
-  const haystack = `${title}\n${summary}\n${conclusion}\n${content.slice(0, 12_000)}`;
+  const { text: conclusion, max, body } = findConclusion(summary, content);
+  const haystack = `${title}\n${summary}\n${conclusion}\n${body.slice(0, 12_000)}`;
   const tags: MatrixTag[] = [];
 
   for (const topic of TOPICS) {
@@ -91,11 +103,11 @@ export function extractConclusion(summary: string, content: string): string {
 }
 
 /**
- * 依次找：正文里的结论小节、列表自带的摘要、正文里信号最强的几段。
+ * 依次找：正文里的结论小节、列表自带的摘要、正文里信号最强的几段。body 是清洗过的正文，打标签时接着用。
  *
  * 结论人人可见，全文默认不公开。正文很短时抽出来的几段往往就是全文，所以来自正文的最多给一半。
  */
-function findConclusion(summary: string, content: string): { text: string; max: number } {
+function findConclusion(summary: string, content: string): { text: string; max: number; body: string } {
   const body = cleanText(content);
   const half = Math.min(MAX_CONCLUSION, Math.floor(body.length / 2));
 
@@ -106,32 +118,41 @@ function findConclusion(summary: string, content: string): { text: string; max: 
     const section =
       sectionAfter(lines, markdown, (line) => /^#{1,4}(?:\s|$)/.test(line)) ||
       sectionAfter(lines, titles.indexOf(heading), (line) => line.length > 1 && line.length <= 25 && /[：:]$/.test(line));
-    if (section) return { text: section, max: half };
+    if (section) return { text: section, max: half, body };
   }
 
   const cleanedSummary = cleanText(summary);
-  if (cleanedSummary.length >= MIN_CONCLUSION) return { text: truncate(cleanedSummary, MAX_CONCLUSION), max: MAX_CONCLUSION };
+  if (cleanedSummary.length >= MIN_CONCLUSION) return { text: truncate(cleanedSummary, MAX_CONCLUSION), max: MAX_CONCLUSION, body };
 
-  const best = body
+  const parts = body
+    // 单独占一行的“风险提示”和下面那段连起来，好一起去掉
+    .replace(CAVEAT_ALONE, '$1\n')
     .split(/\n{2,}/)
     .map((part) => part.trim())
-    .filter((part) => part.length >= 24 && !/^事实依据/.test(part))
+    .filter((part) => !CAVEAT_PART.test(part));
+  const best = parts
+    .filter((part) => part.length >= 24)
     .slice(0, 6)
     .sort((a, b) => conclusionScore(b) - conclusionScore(a))
     .slice(0, 3)
     .join('\n');
-  return { text: truncate(best || body, MAX_CONCLUSION), max: half };
+  return { text: truncate(best || parts.join('\n\n'), MAX_CONCLUSION), max: half, body };
 }
 
 /**
- * 标题下面的正文，到下一个标题为止，太短就当没有；紧跟在标题后面的那一行一定算在里面。
+ * 标题下面的正文，到下一个标题为止，太短就当没有。空行之后的第一行一定算在里面（“我们的判断如下：”不是下一个标题），
+ * 除非它是同级或更高的标题，或者是“风险提示”这类别的小节，那说明这一节是空的。
  * 逐行走一遍，而不是写一条跨行的正则：空行一多，那种写法一篇就要卡好几秒。
  */
 function sectionAfter(lines: string[], heading: number, isNext: (line: string) => boolean): string {
   if (heading < 0) return '';
-  const start = heading + 1;
+  const depth = (line: string) => /^(#{1,6})(?:\s|$)/.exec(line)?.[1]!.length ?? 0;
+  let start = heading + 1;
+  while (start < lines.length && !lines[start]) start++;
+  const first = lines[start];
+  if (first === undefined || OTHER_SECTION.test(first)) return '';
+  if (depth(first) && depth(first) <= (depth(lines[heading]!) || Infinity)) return '';
   let end = start + 1;
-  while (end < lines.length && !lines[end - 1] && !lines[end]!.startsWith('#')) end++;
   while (end < lines.length && !isNext(lines[end]!)) end++;
   const text = cleanText(lines.slice(start, end).join('\n'));
   return text.length >= MIN_CONCLUSION ? truncate(text, MAX_CONCLUSION) : '';
@@ -167,6 +188,9 @@ function conclusionScore(value: string): number {
 /** 每一步都只往前走，不跨过下一个同样的开头去找结尾，否则一大片空行或没闭合的括号就会越找越慢。 */
 function cleanText(raw: string): string {
   return raw
+    .replace(/\r\n?/g, '\n')
+    // 控制字符和零宽空格看不见，夹在词中间就认不出这个词；改变文字方向的符号会让整段倒着显示
+    .replace(/[\0-\x08\v\f\x0e-\x1f\x7f-\x9f\u200b\u200e\u200f\u202a-\u202e\u2060\u2066-\u2069\ufeff]/g, '')
     .replace(HTML_TAG, ' ')
     .replace(/!\[[^[\]]*]\((?:[^()\n]|\([^()\n]*\))*\)/g, ' ')
     .replace(/\[([^[\]]+)]\((?:[^()\n]|\([^()\n]*\))+\)/g, '$1')
