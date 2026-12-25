@@ -254,6 +254,87 @@ test('发布、撤稿、坏页、断线、翻页上限随机搅在一起跑半�
   }
 });
 
+test('翻到一半上游回了一张空页：不当成翻到底，下次接着翻；真到底了，第二次看到才算完', async (t) => {
+  for (const next of [null, '4']) {
+    const wisburg = archive(20);
+    const { matrix, run, state, messages } = setup(t, wisburg);
+    let blank = true;
+    const list = wisburg.listReports.bind(wisburg);
+    wisburg.listReports = async (category, args) => {
+      const page = await list(category, args);
+      return blank && args.after === '3' ? { items: [], next_cursor: next, has_more: false } : page;
+    };
+    const first = await run();
+    assert.deepEqual([first.remaining.lists, state().cursor, matrix.stats().documents], [['report:ib'], '3', 4], '停在这一页，不记成翻完了');
+    assert.match(messages.at(-1), /有 1 次没取到，还有 1 个来源没翻到底.*这一页是空的/);
+    blank = false;
+    await run();
+    assert.deepEqual([lost(matrix, wisburg), state().completed], [[], true]);
+  }
+
+  // 篇数正好铺满整页时，上游照样说还有下一页，翻过去是空的
+  const exact = archive(6);
+  const { matrix, run, state } = setup(t, exact);
+  const list = exact.listReports.bind(exact);
+  exact.listReports = async (category, args) => ({ ...(await list(category, args)), next_cursor: String(Number(args.after ?? 1) + 1) });
+  await run();
+  assert.equal(state().completed, false);
+  exact.asked.length = 0;
+  await run();
+  assert.deepEqual([state().completed, matrix.stats().documents], [true, 6]);
+  assert.ok(exact.asked.length <= 5, `没完没了地给“下一页”，请求了 ${exact.asked}`);
+  exact.asked.length = 0;
+  exact.publish(1);
+  await run();
+  assert.deepEqual([exact.asked, lost(matrix, exact)], [[1, 2], []], '翻完以后照旧只看头几页');
+});
+
+test('一篇都没有的来源不算失败，之后有了照样收得到', async (t) => {
+  const wisburg = archive(0);
+  const { matrix, run, state } = setup(t, wisburg);
+  const empty = await run();
+  assert.deepEqual([empty.failed, state().completed, matrix.stats().lastRun.status], [0, true, 'complete']);
+  wisburg.publish(5);
+  await run();
+  assert.deepEqual(lost(matrix, wisburg), []);
+});
+
+test('两次之间撤下了不止一页：重看的那页一篇都不认识，就从头翻，中间的不漏', async (t) => {
+  for (const [seen, withdrawn] of [[6, 5], [8, 11]]) {
+    const wisburg = archive(20);
+    const { matrix, run } = setup(t, wisburg);
+    await run({ maxPagesPerSource: seen });
+    wisburg.docs.splice(0, withdrawn);
+    for (let day = 0; day < 3; day++) await run();
+    assert.deepEqual(lost(matrix, wisburg), [], `翻了 ${seen} 页后撤下 ${withdrawn} 篇`);
+  }
+});
+
+test('上次翻完时电脑的钟走快了：后来的内容不会因为“入库时间更早”被当成看过', async (t) => {
+  const wisburg = archive(20);
+  const { matrix, run } = setup(t, wisburg);
+  t.mock.timers.setTime(Date.parse('2026-07-03T06:00:00+08:00'));
+  await run();
+  t.mock.timers.setTime(Date.parse('2026-07-03T00:10:00+08:00')); // 对时之后退回了六小时
+  wisburg.publish(8);
+  wisburg.breakOn((n) => (n === 12 ? offline() : null)); // 新内容才翻了一页就断线
+  await run();
+  wisburg.breakOn(() => null);
+  wisburg.publish(4);
+  for (let day = 0; day < 2; day++) await run();
+  assert.deepEqual(lost(matrix, wisburg), []);
+});
+
+test('头一页就报“超出分页范围”的，不是翻到底了', async (t) => {
+  const wisburg = archive(6);
+  wisburg.breakOn((n) => (n === 1 ? new McpToolError('list', 'API error [1004] 参数错误') : null));
+  const { matrix, run, state } = setup(t, wisburg);
+  const first = await run();
+  assert.deepEqual([first.failed, state().completed], [1, false]);
+  await run();
+  assert.deepEqual([matrix.stats().documents, state().completed], [6, true]);
+});
+
 test('收尾的话说清楚为什么停：取不到、凭证不对、上限到了各说各的；只要正文时不提列表没翻完', async (t) => {
   const last = async (wisburg, options) => {
     const { run, messages } = setup(t, wisburg);
@@ -267,6 +348,20 @@ test('收尾的话说清楚为什么停：取不到、凭证不对、上限到�
   assert.match(await last(archive(9), { maxPagesPerSource: 1 }), /^本次的调用上限已到，还有 1 个来源没翻到底，下次从检查点接着跑$/);
   assert.equal(await last(archive(9), { maxPagesPerSource: 0 }), '同步完成');
   assert.equal(await last(archive(3)), '同步完成');
+});
+
+test('存一页的时候隔几条让一让，库大写得慢，行情也不会跟着停住', async (t) => {
+  const { matrix, run } = setup(t, archive(100));
+  const upsert = matrix.upsertWisburgItem.bind(matrix);
+  let busy = 0;
+  let longest = 0;
+  matrix.upsertWisburgItem = (...args) => { longest = Math.max(longest, ++busy); return upsert(...args); };
+  let done = false;
+  const others = () => { busy = 0; if (!done) setImmediate(others); };
+  others();
+  await run({ pageSize: 100 });
+  done = true;
+  assert.ok(longest <= 20, `连着写了 ${longest} 条才让出来`);
 });
 
 test('--reset-lists 从头重翻全部历史，补得回上游后来插到旧位置的内容', async (t) => {

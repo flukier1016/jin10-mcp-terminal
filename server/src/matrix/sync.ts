@@ -83,6 +83,13 @@ const FAILURE_PATIENCE = 12;
 /** 已经跳过一类、又一篇都没取到过时，别的类先试这么几篇。 */
 const PROBE_PATIENCE = 3;
 
+/** 上游回了一张空页。可能真的到底了，也可能是一时没查出来，下次同步还是空的才信；信早了，后面的历史就再也不会去取。 */
+const EMPTY_PAGE = '这一页是空的，下次再看是不是真的到底了';
+/** 信了之后最多连着翻过这么多张空页，防着上游没完没了地给“下一页”。 */
+const MAX_EMPTY_PAGES = 3;
+/** 每存这么多条让一让：写一条要重建索引，库大了一页能占住整个进程几百毫秒，行情也跟着停。 */
+const BREATH = 10;
+
 interface Tally {
   calls: number;
   /** 取到的新页数，重看的那一页不算；每个来源的页数上限按它算。 */
@@ -316,6 +323,8 @@ export class WisburgMatrixSync {
     const saved = this.matrix.getSyncState(spec.source);
     // 每页条数变了，页码就对不上原来的位置，从头翻一遍才不会跳过一段
     if (saved.pageSize && saved.pageSize !== options.pageSize) saved.cursor = null;
+    // 上次翻完时电脑的钟走快了：按时间已经分不清哪些是那之前入库的，只能重新翻到底
+    if (saved.caughtUpAt > startedAt) saved.caughtUpAt = 0;
     const walk = (state: MatrixSyncState, plan: WalkPlan = {}) => this.walkPages(spec, state, plan, options, progress, tally);
     const recheck = (state: MatrixSyncState) => walk({ ...state, cursor: null, completed: false });
 
@@ -348,6 +357,7 @@ export class WisburgMatrixSync {
     let cursor = rereadFrom ?? (headSince ? '' : (start.cursor ?? ''));
     let rereading = rereadFrom !== undefined;
     let ended = false;
+    let emptyPages = 0;
     /** 在这之前入库的才算见过，0 表示一直翻到底。 */
     const settledAt = headSince ? headSince - 1 : start.caughtUpAt;
     const report = (message: string) =>
@@ -400,7 +410,8 @@ export class WisburgMatrixSync {
       } catch (error) {
         if (error instanceof LocalBudgetError) break;
         tally.calls += 1;
-        if (isCursorLimit(error)) {
+        // 头一页就说超限，不会是翻到底了
+        if (cursor && isCursorLimit(error)) {
           finish({ calls, lastError: '已达智堡服务端分页上限' });
           report('已达智堡服务端分页上限');
         } else {
@@ -409,11 +420,17 @@ export class WisburgMatrixSync {
         break;
       }
       tally.calls += 1;
+      // 从来没存过东西的来源除外，那多半是真的没有
+      if (!page.items.length && start.lastError !== EMPTY_PAGE && state.items > 0) {
+        giveUp(new Error(EMPTY_PAGE));
+        break;
+      }
 
       let newItems = 0;
-      let settled = settledAt > 0;
+      let settled = settledAt > 0 && page.items.length > 0;
       try {
-        for (const item of page.items) {
+        for (const [i, item] of page.items.entries()) {
+          if (i && i % BREATH === 0) await new Promise((resolve) => setImmediate(resolve));
           const seen = this.matrix.firstSeenAt(sourceDescriptor(spec.source, item.id).docKey);
           if (seen === null) newItems += 1;
           if (seen === null || seen > settledAt) settled = false;
@@ -427,12 +444,20 @@ export class WisburgMatrixSync {
       tally.items += newItems;
       if (!rereading) tally.pages += 1;
 
-      const next = page.next_cursor;
-      const done = { pages: state.pages + (rereading ? 0 : 1), items: state.items + newItems, calls, lastError: null };
-      if (!page.has_more || !next || page.items.length === 0 || next === cursor || settled) {
-        finish(done);
+      emptyPages = page.items.length ? 0 : emptyPages + 1;
+      const next = emptyPages < MAX_EMPTY_PAGES ? page.next_cursor : null;
+      const done = { pages: state.pages + (rereading ? 0 : 1), items: state.items + newItems, calls };
+      if (rereading && cursor && newItems === page.items.length) {
+        // 重看的这一页一篇都不认识：两次之间撤下了不止一页，断点那里已经越过了没看过的，只能从头翻
+        save({ ...done, cursor: null, lastPage: null, lastError: null });
+        cursor = '';
+        rereading = false;
+        seenCursors.clear();
+      } else if (!next || next === cursor || settled) {
+        finish({ ...done, lastError: null });
       } else {
-        save({ ...done, cursor: next, lastPage: cursor });
+        // 断点只停在有内容的页上，空页下次还要再看一眼
+        save(page.items.length ? { ...done, cursor: next, lastPage: cursor, lastError: null } : done);
         cursor = next;
         rereading = false;
       }
