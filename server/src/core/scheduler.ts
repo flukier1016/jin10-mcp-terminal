@@ -147,6 +147,9 @@ export class Scheduler {
   /** 今开还是上一场的品种，以及从什么时候起该重取。 */
   private readonly reseedAt = new Map<string, number>();
   private fxRolledAt = -Infinity;
+  /** 冲刺取回来的品种各垫多少年龄，见 stagger。 */
+  private readonly headStart = { seededAt: new Map<string, number>(), at: new Map<string, number>() };
+  private staggered = 0;
 
   /**
    * 覆盖范围。core = 只轮询核心 9 品种（每个约 5 分钟刷新一次，24/7），
@@ -396,13 +399,27 @@ export class Scheduler {
     let bestScore = -1;
     for (const code of codes) {
       const seen = Math.max(this.quotes.get(code)?.[since] ?? 0, since === 'at' ? (this.emptyAt.get(code) ?? 0) : 0);
-      const score = (now - seen) * this.weight(code);
+      const score = (now - seen + (this.headStart[since].get(code) ?? 0)) * this.weight(code);
       if (score > bestScore) {
         bestScore = score;
         best = code;
       }
     }
     return best;
+  }
+
+  /**
+   * 冲刺时一口气取回来的一批，年龄全都一样，接下来会挤在一起排队，排在最后的要等正常周期的两倍。
+   * 所以给每个品种垫一个不同的年龄，就当它们早已在轮流刷新；各自再刷新一次就不用垫了。
+   */
+  private stagger(code: string): void {
+    const turn = (this.staggered++ * 0.618) % 1; // 按黄金分割取，先后取到的几个自然散开
+    const total = this.targetCodes().reduce((sum, c) => sum + this.weight(c), 0);
+    const ahead = (turn * total * this.pace('quote')) / this.weight(code);
+    this.headStart.seededAt.set(code, ahead);
+    // K 线通道在两次完整报价的正中间补一次：完整报价还早的由它先来，马上就到的不用它管
+    if (turn < 0.5) this.headStart.at.set(code, ahead);
+    else this.headStart.at.delete(code);
   }
 
   /**
@@ -446,12 +463,16 @@ export class Scheduler {
       const { bars, at: barsAt } = this.klines.get(code) ?? { bars: [], at: 0 };
       const at = Date.now();
       const snap = { quote, at, seededAt: at };
+      const sprint = this.unseeded(code);
       this.noteFxRoll(code, this.quotes.get(code)?.quote.open, quote.open);
       // 刚开盘时上游给的可能还是上一场的报价，隔几分钟再要一次
       if (reopenedSince(snap, bars) === null) this.reseedAt.delete(code);
       else this.reseedAt.set(code, at + RESEED_MS);
       // 完整报价常比分钟线慢几分钟，直接换上去价格会往回跳
       this.publishQuote(code, withBars(snap, bars, barsAt), at);
+      this.headStart.seededAt.delete(code);
+      this.headStart.at.delete(code);
+      if (sprint) this.stagger(code);
       return this.quotes.get(code)!;
     });
   }
@@ -633,6 +654,7 @@ export class Scheduler {
     if (!snap) return;
     if (!bars.length) return void this.emptyAt.set(code, at);
     if (reopenedSince(snap, bars) !== null) this.reseedAt.set(code, Date.now());
+    this.headStart.at.delete(code);
     this.publishQuote(code, withBars(snap, bars, at));
     if (this.unseeded(code)) this.kick('quote');
   }

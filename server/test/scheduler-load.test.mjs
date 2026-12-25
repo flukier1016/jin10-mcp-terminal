@@ -2,7 +2,7 @@ import '../test-support/env.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { UNIVERSE, weightOf } from '../dist/core/universe.js';
+import { CORE_CODES, UNIVERSE, weightOf } from '../dist/core/universe.js';
 import { McpProtocolError, McpRateLimitError, McpToolError, McpTransportError } from '../dist/mcp/client.js';
 import { bar, beijing, offline, simulate } from '../test-support/sim.mjs';
 
@@ -76,6 +76,25 @@ test('今开定期更新：无论有没有人盯着看，每个品种都不会�
   for (const { code } of UNIVERSE) {
     const longest = Math.max(...gaps(s.calls.filter((c) => c.tool === 'get_quote' && c.code === code)));
     assert.ok(longest <= 90 * MIN, `${code} 有 ${Math.round(longest / MIN)} 分钟没更新今开`);
+  }
+});
+
+test('刚启动、或长时间没人看之后回来：品种不会挤在一起排队，头两小时就按正常周期轮流刷新', async (t) => {
+  for (const [scope, tail, core] of [['full', 45, 16], ['core', 9, 7]]) {
+    const s = await simulate({ start: beijing(10) });
+    s.scheduler.scope = scope;
+    const worst = { tail: 0, core: 0 };
+    for (let minute = 0; minute < 120; minute++) {
+      await s.advance(MIN, 5_000);
+      for (const [code, { at }] of s.scheduler.quotes) {
+        if (scope === 'core' && !CORE_CODES.includes(code)) continue;
+        const kind = weightOf(code) === 3 ? 'core' : 'tail';
+        worst[kind] = Math.max(worst[kind], (Date.now() - at) / MIN);
+      }
+    }
+    s.stop();
+    assert.ok(worst.tail <= tail, `${scope}：长尾最久 ${worst.tail.toFixed(0)} 分钟`);
+    assert.ok(worst.core <= core, `${scope}：核心最久 ${worst.core.toFixed(0)} 分钟`);
   }
 });
 
