@@ -10,7 +10,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { ResearchMatrix } from '../dist/matrix/store.js';
-import { startFakeMcp } from '../test-support/fake-mcp.mjs';
+import { envelope, startFakeMcp } from '../test-support/fake-mcp.mjs';
 import { openStream } from '../test-support/http.mjs';
 
 const dist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../dist');
@@ -84,6 +84,59 @@ test('上游连不上、研究矩阵文件损坏：页面和接口照样能用�
   assert.equal(await server.exit, process.platform === 'win32' ? 'SIGTERM' : 0);
   assert.ok(Date.now() - asked < 5_000, `退出花了 ${Date.now() - asked} 毫秒`);
   await page.close();
+});
+
+test('连上上游正常启动：行情推到页面，上游说品种变了就重取，研究矩阵自动同步，退出时释放会话', async (t) => {
+  const sse = { 'content-type': 'text/event-stream' };
+  let codes = [{ code: 'XAUUSD', name: '现货黄金' }];
+  let push;
+  const jin10 = await startFakeMcp({
+    format: 'sse',
+    stream: (_req, res) => { push = (msg) => res.write(`data: ${JSON.stringify({ jsonrpc: '2.0', ...msg })}\n\n`); res.writeHead(200, sse).write(':ok\n\n'); },
+    answer: ({ method, params }) => {
+      if (method === 'resources/read') return { result: { contents: [{ uri: params.uri, text: JSON.stringify({ data: codes }) }] } };
+      if (method !== 'tools/call') return undefined;
+      const { name, arguments: { code } = {} } = params;
+      if (name === 'get_quote') return envelope({ code, name: code, time: new Date().toISOString(), open: '100', close: '103', high: '104', low: '99', volume: 1, ups_price: '3', ups_percent: '3.00' });
+      if (name === 'get_kline') return envelope({ code, name: code, klines: [] });
+      return envelope(name === 'list_calendar' ? [] : { items: [], next_cursor: null, has_more: false });
+    },
+  });
+  const wisburg = await startFakeMcp({
+    answer: ({ method, params }) => {
+      if (method !== 'tools/call') return undefined;
+      const first = params.name === 'list-institutional-reports' ? 'Found 1 reports:\n\n[7] 黄金：央行购金\n  date: 2026-12-01T09:00:00+08:00' : 'Found 0 reports:';
+      const text = params.name.startsWith('get-') ? '# 黄金：央行购金\n\n- ID: 7\n\n正文' : `${first}\n\n--- Page Info ---\nNo more pages`;
+      return { result: { content: [{ type: 'text', text }] } };
+    },
+  });
+  t.after(() => Promise.all([jin10.close(), wisburg.close()]));
+
+  const port = await freePort();
+  const base = `http://127.0.0.1:${port}`;
+  const server = run(t, 'index.js', [], {
+    PORT: String(port), STATE_DIR: temp(t), JIN10_MCP_URL: jin10.url,
+    WISBURG_LIVE_ENABLED: 'true', WISBURG_MATRIX_AUTO_SYNC: 'true', WISBURG_TOKEN: 'test-token', WISBURG_MCP_URL: wisburg.url,
+  });
+  await server.says(/已启动/);
+  const page = await openStream(`${base}/api/stream?codes=XAUUSD&focus=XAUUSD`);
+  await page.until(() => page.of('quote').some((e) => e.quote.code === 'XAUUSD' && e.quote.close === '103'), 10_000);
+  await server.says(/金十 MCP 推送流: open/);
+
+  codes = [...codes, { code: 'NEWCODE', name: '新品种' }];
+  push({ method: 'notifications/resources/list_changed' });
+  await page.until(() => page.of('codes').some((e) => e.codes.some((c) => c.code === 'NEWCODE')), 5_000);
+
+  await server.says(/Matrix 自动同步结束/);
+  const search = await (await fetch(`${base}/api/matrix/search?q=${encodeURIComponent('央行购金')}`)).json();
+  assert.equal(search.data.total, 1);
+  assert.equal((await (await fetch(`${base}/api/health`)).json()).data.upstream, 'up');
+
+  server.child.kill('SIGTERM');
+  await server.exit;
+  await page.close();
+  if (process.platform === 'win32') return; // 被直接结束，来不及告诉上游
+  assert.deepEqual([jin10, wisburg].map((fake) => fake.requests.at(-1).http), ['DELETE', 'DELETE']);
 });
 
 test('矩阵命令行：只读时不许改库；没开实时连接时说清楚原因；失败返回非零', async (t) => {
