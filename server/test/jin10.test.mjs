@@ -48,7 +48,8 @@ test('K 线：倒序转升序，重复时间只留一根，坏数据剔除', asy
   assert.deepEqual(series.klines.map((b) => [b.time, b.close]), [[60, '1'], [120, '2'], [180, '3'], [300, '5']]);
   assert.ok(series.klines.every((b) => b.volume === 1));
   assert.equal(asked[0].args.count, 100);
-  assert.deepEqual((await service({ name: 'x' }).jin10.getKline('XAUUSD')).klines, []);
+  assert.deepEqual(await service({ name: 'x' }).jin10.getKline('XAUUSD'), { code: 'XAUUSD', name: 'x', klines: [] });
+  assert.equal((await service({ klines: [] }).jin10.getKline('XAUUSD')).name, 'XAUUSD', '没给名字就用代码');
   await assert.rejects(service(null).jin10.getKline('XAUUSD'), McpToolError);
 });
 
