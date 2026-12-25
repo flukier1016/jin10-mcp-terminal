@@ -80,6 +80,36 @@ test('“国内”“央行”“国债”前面写着别的国家时，不算�
   for (const text of ['日本国债收益率创新高', '中国国债收益率下行', '美国债务上限']) assert.equal(hits('ust', text), 0, text);
 });
 
+test('外国央行和“超级央行周”不算到中国头上，“叠加央行降准”这类照认', () => {
+  for (const text of ['加央行降息25个基点，加元走弱', '美加央行同日议息', '土央行意外加息500个基点', '印央行按兵不动', '巴基斯坦央行维持利率不变', '哈萨克斯坦央行上调基准利率', '塞尔维亚央行按兵不动', '冰岛央行意外加息', '斯里兰卡央行降息', '蒙古央行上调政策利率', '超级央行周来袭：五大央行议息前瞻', '冰岛国内需求疲弱', '肯尼亚国内通胀回落']) {
+    assert.equal(hits('pboc', text), 0, text);
+    assert.ok(!tags('region', text).includes('中国'), text);
+  }
+  for (const text of ['增加央行逆回购投放', '叠加央行降准预期', '参加央行座谈会', '本土央行数字货币试点', '打印央行公告']) {
+    assert.equal(hits('pboc', text), 1, text);
+    assert.deepEqual(tags('region', text), ['中国'], text);
+  }
+  for (const text of ['增加国内投资', '内蒙古国内生产煤炭外运', '三亚国内航班恢复']) assert.deepEqual(tags('region', text), ['中国'], text);
+});
+
+test('季度、星期几后面的“美元”“日股”照认，不当成金额和日期', () => {
+  for (const [key, region, ...texts] of [
+    ['usd', '美国', 'Q4美元或延续弱势', '2027H1美元走弱', '4Q26美元承压', '周五美元走强'],
+    ['eur', '欧洲', 'Q1欧元承压'],
+    ['jp', '日本', '周三日股高开', '星期五日股收跌', '上周一日股休市'],
+    ['boj', '日本', '周五日央行议息', '礼拜四日央行公布纪要'],
+  ]) for (const text of texts) {
+    assert.equal(hits(key, text), 1, text);
+    assert.deepEqual(tags('region', text), [region], text);
+  }
+  for (const text of ['十一日央行开展逆回购', '周日央行宣布降准', '星期日央行宣布降准']) {
+    assert.equal(hits('pboc', text), 1, text);
+    assert.equal(hits('boj', text), 0, text);
+  }
+  for (const text of ['目标价4美元', '降价五美元', '三十美元一桶']) assert.equal(hits('usd', text), 0, text);
+  assert.equal(hits('jp', '连续三日股价上涨'), 0);
+});
+
 test('公司名：基点、普通英文单词不会被当成公司', () => {
   for (const title of ['欧央行料再降25BP', '利差收窄 10 BP', '收益率上行5个BP', 'Artificial Intelligence outlook', 'Base Metals weekly', 'Optical networks 需求', 'Armed conflict 升级']) {
     assert.deepEqual(extractCompanies(title), [], title);
