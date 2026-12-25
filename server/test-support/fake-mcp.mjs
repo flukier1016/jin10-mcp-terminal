@@ -74,6 +74,7 @@ function defaultAnswer(rpc, protocolVersion) {
         },
       };
     case 'notifications/initialized':
+    case undefined: // 客户端回给上游的答复
       return { status: 202 };
     case 'tools/list':
       return { result: { tools: [{ name: 'get_quote' }] } };

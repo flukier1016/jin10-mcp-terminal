@@ -295,6 +295,26 @@ test('推送流：派发通知，断线后带 Last-Event-ID 重连', async (t) =
   assert.equal(notified[0], 'notifications/resources/list_changed');
 });
 
+test('上游发来的 ping 要应答，别的请求明说不支持，都不当成通知派发', async (t) => {
+  const { fake, mcp } = await setup(t, {
+    stream: (_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      for (const msg of [{ id: 'p-1', method: 'ping' }, { id: 7, method: 'roots/list' }, { method: 'notifications/tools/list_changed' }]) {
+        res.write(`data: ${JSON.stringify({ jsonrpc: '2.0', ...msg })}\n\n`);
+      }
+    },
+  });
+  const seen = [];
+  mcp.on('notification', (method) => seen.push(method));
+  mcp.openNotificationStream();
+  const replies = () => fake.requests.filter((r) => r.rpc && !r.method).map((r) => r.rpc);
+  await until(() => replies().length === 2 && seen.length === 1);
+  assert.deepEqual(replies().find((r) => r.id === 'p-1'), { jsonrpc: '2.0', id: 'p-1', result: {} });
+  assert.equal(replies().find((r) => r.id === 7).error.code, -32601);
+  assert.deepEqual(seen, ['notifications/tools/list_changed']);
+  assert.ok(fake.requests.filter((r) => r.rpc && !r.method).every((r) => r.headers['mcp-session-id'] === 'session-1'));
+});
+
 test('推送流一连上就被关：退避要越来越长，不能每秒重连一次', async (t) => {
   const { fake, mcp } = await setup(t, { stream: (_req, res) => res.writeHead(200, { 'content-type': 'text/event-stream' }).end() });
   mcp.openNotificationStream();

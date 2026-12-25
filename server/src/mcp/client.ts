@@ -568,13 +568,20 @@ export class McpClient extends EventEmitter {
     );
   }
 
-  /** 派发一条通知。监听方处理不了这条通知，不该让已经到手的答复跟着作废。 */
+  /** 派发上游主动发来的消息。监听方处理不了，不该让已经到手的答复跟着作废。 */
   private notify(msg: JsonRpcMessage): void {
+    if (msg.id !== undefined && msg.id !== null) return this.answer(msg);
     try {
       this.emit('notification', msg.method, msg.params);
     } catch (err) {
       this.emit('notifyStream', `error: 通知 ${msg.method} 处理失败：${errMsg(err)}`);
     }
+  }
+
+  /** 带编号的是请求，不是通知，等着我们回话。规范要求 ping 必须应答，不答可能被当成掉线踢掉；别的请求明说不支持。 */
+  private answer({ id, method }: JsonRpcMessage): void {
+    const reply = method === 'ping' ? { result: {} } : { error: { code: -32601, message: 'Method not found' } };
+    this.post({ jsonrpc: '2.0', id, ...reply }, this.session).then(discard).catch(() => undefined);
   }
 
   private assertOpen(): void {
