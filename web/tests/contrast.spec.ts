@@ -53,6 +53,7 @@ const EDGES: [ink: string, ...layers: string[]][] = [
   ['.chip.on border-color'],
   ['.rail-btn.on border-color'],
   ['.more border', PANEL],
+  ['.err > button border', PANEL, '.err background'],
   ['.kw.on border-color', PANEL],
   ['.wb-facet.on border-color', PANEL],
   ['.code-cell border', PANEL],

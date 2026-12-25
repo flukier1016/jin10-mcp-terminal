@@ -4,6 +4,7 @@ import { api } from '../lib/api';
 import { nextCursor, timeCursor, uniqueBy } from '../lib/feed';
 import { bjFull } from '../lib/format';
 import { usePages } from '../lib/usePages';
+import { Failure } from './Failure';
 
 interface Props {
   live: NewsItem[];
@@ -35,11 +36,18 @@ export function NewsPanel({ live, onOpen, gaps = 0 }: Props) {
     },
     false,
   );
-  const { busy, error, next, load } = query ? search : older;
+  const { busy, error, next, stale, load, retry } = query ? search : older;
   const items = useMemo(
     () => uniqueBy(query ? search.items : [...live, ...older.items], (n) => n.id),
     [query, search.items, live, older.items],
   );
+
+  const submit = () => {
+    const word = kw.trim();
+    setQuery(word);
+    // 词没换，就是让它再搜一次
+    if (word && word === query) search.reload();
+  };
 
   return (
     <>
@@ -54,7 +62,7 @@ export function NewsPanel({ live, onOpen, gaps = 0 }: Props) {
             placeholder="搜索文章…"
             onChange={(e) => setKw(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') setQuery(kw.trim());
+              if (e.key === 'Enter') submit();
             }}
           />
           {kw && (
@@ -73,9 +81,9 @@ export function NewsPanel({ live, onOpen, gaps = 0 }: Props) {
         </div>
       </div>
 
-      {error && <div className="err">{error}</div>}
+      {error && <Failure text={error} busy={busy} onRetry={retry} />}
 
-      <div className="panel-body">
+      <div className="panel-body" aria-busy={stale}>
         {busy && !items.length && (
           <div style={{ padding: 14, display: 'grid', gap: 10 }}>
             {[...Array(4)].map((_, i) => (

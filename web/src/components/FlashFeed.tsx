@@ -5,6 +5,7 @@ import { flashKey, nextCursor, splitMatches, timeCursor, uniqueBy } from '../lib
 import { ago, bjHM, parseTime } from '../lib/format';
 import { safeUrl } from '../lib/links';
 import { usePages } from '../lib/usePages';
+import { Failure } from './Failure';
 
 const HOT = ['黄金', '原油', '美联储', '日元', '通胀', '非农', '日本央行', '欧佩克'];
 
@@ -40,15 +41,18 @@ export function FlashFeed({ live, fresh, now, gaps = 0 }: Props) {
     },
     false,
   );
-  const { busy, error } = query ? search : older;
+  const { busy, error, stale, retry } = query ? search : older;
   const items = useMemo(
     () => uniqueBy(query ? search.items : [...live, ...older.items], flashKey),
     [query, search.items, live, older.items],
   );
 
   const submit = (v: string) => {
+    const word = v.trim();
     setKw(v);
-    setQuery(v.trim());
+    setQuery(word);
+    // 词没换，就是让它再搜一次
+    if (word && word === query) search.reload();
     bodyRef.current?.scrollTo({ top: 0 });
   };
 
@@ -94,9 +98,9 @@ export function FlashFeed({ live, fresh, now, gaps = 0 }: Props) {
         ))}
       </div>
 
-      {error && <div className="err">{error}</div>}
+      {error && <Failure text={error} busy={busy} onRetry={retry} />}
 
-      <div className="panel-body" ref={bodyRef}>
+      <div className="panel-body" ref={bodyRef} aria-busy={stale}>
         {query && !busy && !error && (
           <div style={{ padding: '7px 13px', fontSize: 11, color: 'var(--fg-mute)', fontFamily: 'var(--mono)' }}>
             “{query}”命中 {items.length} 条{items.length >= 150 ? '（上限 150）' : ''}

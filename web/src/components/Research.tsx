@@ -1,10 +1,11 @@
-import { useEffect, useMemo, useState } from 'react';
-import { ApiError, research, type WisburgDetail, type WisburgItem, type WisburgPage } from '../lib/api';
+import { useMemo, useState } from 'react';
+import { research, type WisburgItem, type WisburgPage } from '../lib/api';
 import { uniqueBy } from '../lib/feed';
 import { bjFull } from '../lib/format';
 import { safeUrl } from '../lib/links';
 import { plainText } from '../lib/markdown';
-import { usePages } from '../lib/usePages';
+import { useOne, usePages } from '../lib/usePages';
+import { Failure } from './Failure';
 import { Markdown } from './Markdown';
 import { Modal } from './Modal';
 
@@ -55,14 +56,18 @@ export function Research({ onOpen }: Props) {
   const [query, setQuery] = useState('');
 
   const source = SOURCES[idx]!;
-  const { items: loaded, busy, error, next, load } = usePages<WisburgItem>(`${idx}|${query}`, async (after, signal) => {
+  const pages = usePages<WisburgItem>(`${idx}|${query}`, async (after, signal) => {
     const page = await fetchPage(source, { after, query }, signal);
     return { items: page.items ?? [], next: page.has_more ? page.next_cursor : null };
   });
+  const { items: loaded, busy, error, next, stale } = pages;
   const items = useMemo(
     () => uniqueBy(loaded, (it) => it.id).map((it) => ({ ...it, summary: plainText(it.summary ?? '') })),
     [loaded],
   );
+
+  /** 词没换、栏目没换再点一次，就是让它重新取。 */
+  const submit = (word: string) => (word === query ? pages.reload() : setQuery(word));
 
   const open = (it: WisburgItem) => {
     if (source.kind === 'images') return;
@@ -90,7 +95,7 @@ export function Research({ onOpen }: Props) {
               aria-label="搜索智堡研究"
               placeholder="搜索研报、文章、纪要…"
               onChange={(e) => setKw(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && setQuery(kw.trim())}
+              onKeyDown={(e) => e.key === 'Enter' && submit(kw.trim())}
             />
             {kw && (
               <button
@@ -115,7 +120,7 @@ export function Research({ onOpen }: Props) {
               type="button"
               className={`kw${i === idx ? ' on' : ''}`}
               aria-pressed={i === idx}
-              onClick={() => setIdx(i)}
+              onClick={() => (i === idx ? pages.reload() : setIdx(i))}
             >
               {s.label}
             </button>
@@ -144,10 +149,10 @@ export function Research({ onOpen }: Props) {
         </div>
       </section>
 
-      {error && <div className="err">{error}</div>}
+      {error && <Failure text={error} busy={busy} onRetry={pages.retry} />}
 
       {source.kind === 'images' ? (
-        <div className="img-grid">
+        <div className="img-grid" aria-busy={stale}>
           {busy && !items.length && [...Array(6)].map((_, i) => <div key={i} className="skel" style={{ height: 190, borderRadius: 12 }} />)}
           {items.map((it) => (
             <figure className="img-card" key={it.id}>
@@ -161,7 +166,7 @@ export function Research({ onOpen }: Props) {
           ))}
         </div>
       ) : (
-        <div className="res-list">
+        <div className="res-list" aria-busy={stale}>
           {busy && !items.length && (
             <div style={{ display: 'grid', gap: 12 }}>
               {[...Array(5)].map((_, i) => (
@@ -205,7 +210,7 @@ export function Research({ onOpen }: Props) {
       )}
 
       {next && items.length > 0 && (
-        <button className="more" onClick={() => load(next)} disabled={busy}>
+        <button className="more" onClick={() => pages.load(next)} disabled={busy}>
           {busy ? '加载中…' : '加载更多'}
         </button>
       )}
@@ -221,26 +226,15 @@ export function ResearchModal({
   target: { kind: 'article' | 'report'; id: string; category?: string };
   onClose: () => void;
 }) {
-  const [data, setData] = useState<WisburgDetail | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-
-  useEffect(() => {
-    const ac = new AbortController();
-    setData(null);
-    setErr(null);
-    const p =
-      target.kind === 'article'
-        ? research.article(target.id, ac.signal)
-        : research.report(target.category ?? 'ib', target.id, ac.signal);
-    p.then(setData).catch((e) => !ac.signal.aborted && setErr(e instanceof ApiError ? e.message : '加载失败'));
-    return () => ac.abort();
-  }, [target]);
-
+  const { kind, id, category = 'ib' } = target;
+  const { data, busy, error, retry } = useOne(`${kind}/${category}/${id}`, (signal) =>
+    kind === 'article' ? research.article(id, signal) : research.report(category, id, signal),
+  );
   const url = safeUrl(data?.url);
 
   return (
     <Modal
-      title={`智堡 · ${target.kind === 'article' ? '文章' : '研报'}`}
+      title={`智堡 · ${kind === 'article' ? '文章' : '研报'}`}
       closeLabel="关闭智堡详情"
       onClose={onClose}
       bodyClass="article"
@@ -255,8 +249,8 @@ export function ResearchModal({
         </>
       }
     >
-      {err && <div className="err">{err}</div>}
-      {!data && !err && (
+      {error && <Failure text={error} busy={busy} onRetry={retry} />}
+      {!data && busy && (
         <div style={{ display: 'grid', gap: 11 }}>
           <div className="skel" style={{ width: '74%', height: 20 }} />
           {[...Array(8)].map((_, i) => (

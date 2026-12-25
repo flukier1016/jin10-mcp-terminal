@@ -67,6 +67,48 @@ describe('可翻页的列表', () => {
     expect(result.current.items).toEqual(['1', '2']);
   });
 
+  it('重试把没取到的那一页原样再取一遍，原因留到有结果为止；路上不重复发', async () => {
+    const { result, calls, reply } = setup();
+    await reply(0, ['1'], 'p2');
+    act(() => result.current.load('p2'));
+    await act(async () => calls[1]!.reply.reject(new ApiError('上游超时', 'timeout')));
+
+    act(() => result.current.retry());
+    expect(calls[2]!.cursor).toBe('p2');
+    expect(result.current).toMatchObject({ items: ['1'], busy: true, error: '上游超时' });
+    act(() => {
+      result.current.retry();
+      result.current.load('p2');
+    });
+    expect(calls).toHaveLength(3);
+    await reply(2, ['2']);
+    expect(result.current).toMatchObject({ items: ['1', '2'], busy: false, error: null });
+  });
+
+  it('从头重取：旧的先留着，取到了整个换掉，不接在后面；翻页翻到一半的作废', async () => {
+    const { result, calls, reply } = setup();
+    await reply(0, ['1'], 'p2');
+    act(() => result.current.load('p2'));
+    expect(result.current.stale).toBe(false);
+    act(() => result.current.reload());
+    expect(calls[1]!.signal.aborted).toBe(true);
+    expect(calls[2]!.cursor).toBeUndefined();
+    expect(result.current).toMatchObject({ items: ['1'], stale: true });
+    act(() => result.current.reload());
+    expect(calls).toHaveLength(3);
+    await reply(2, ['0', '1'], 'p3');
+    expect(result.current).toMatchObject({ items: ['0', '1'], next: 'p3', stale: false });
+  });
+
+  it('换走再换回同一条列表，重新取到的也不接在旧的后面', async () => {
+    const { result, rerender, reply } = setup();
+    await reply(0, ['1', '2'], 'p2');
+    rerender({ key: 'b' });
+    rerender({ key: 'a' });
+    await reply(2, ['0', '1']);
+    expect(result.current.items).toEqual(['0', '1']);
+  });
+
   it('意外错误只给一句通用说明，不把内部信息抛给用户', async () => {
     const { result, calls } = setup();
     await act(async () => calls[0]!.reply.reject(new TypeError('Failed to fetch')));

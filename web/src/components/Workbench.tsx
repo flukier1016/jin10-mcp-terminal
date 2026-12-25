@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ApiError, topics, type CompanyFacet, type TimelineItem, type TopicDef, type TopicFeed } from '../lib/api';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { topics, type CompanyFacet, type TimelineItem, type TopicDef } from '../lib/api';
 import { ago, bjFull, bjHM, fmtPct, fmtPrice, parseTime, sign } from '../lib/format';
 import { safeUrl } from '../lib/links';
 import { plainText } from '../lib/markdown';
+import { useOne } from '../lib/usePages';
 import type { QuoteTick } from '../lib/useStream';
+import { Failure } from './Failure';
 
 type Lens = 'all' | 'research' | 'market';
 
@@ -36,10 +38,6 @@ export function Workbench({ now, quotes, onOpenWisburg, onOpenJin10News, onPickC
   /** 公司维度用自由关键词走同一条接口 */
   const [company, setCompany] = useState<string | null>(null);
   const [lens, setLens] = useState<Lens>('all');
-
-  const [feed, setFeed] = useState<TopicFeed | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [err, setErr] = useState<string | null>(null);
 
   const [facets, setFacets] = useState<CompanyFacet[] | null>(null);
   const [facetsMissing, setFacetsMissing] = useState<string[]>([]);
@@ -77,26 +75,28 @@ export function Workbench({ now, quotes, onOpenWisburg, onOpenJin10News, onPickC
     return () => ac.abort();
   }, [dim]);
 
-  const load = useCallback((key: string, custom?: string) => {
-    const ac = new AbortController();
-    setBusy(true);
-    setErr(null);
-    // 上一个主题的内容马上撤掉，不挂在新标题下面等
-    setFeed(null);
-    topics
-      .feed(key, custom, ac.signal)
-      .then(setFeed)
-      .catch((e) => !ac.signal.aborted && setErr(e instanceof ApiError ? e.message : '加载失败'))
-      .finally(() => !ac.signal.aborted && setBusy(false));
-    return () => ac.abort();
-  }, []);
+  const {
+    data: feed,
+    busy,
+    error,
+    stale,
+    reload,
+    retry,
+  } = useOne(company ? `custom/${company}` : active, (signal) =>
+    topics.feed(company ? 'custom' : active, company ?? undefined, signal),
+  );
+  useEffect(() => bodyRef.current?.scrollTo({ top: 0 }), [active, company]);
 
-  useEffect(() => {
-    const key = company ? 'custom' : active;
-    const cleanup = load(key, company ?? undefined);
-    bodyRef.current?.scrollTo({ top: 0 });
-    return cleanup;
-  }, [active, company, load]);
+  /** 已经选中的再点一次，就是让它重新取。 */
+  const pickTopic = (key: string) => {
+    if (!company && key === active) reload();
+    setCompany(null);
+    setActive(key);
+  };
+  const pickCompany = (name: string) => {
+    if (name === company) reload();
+    setCompany(name);
+  };
 
   const grouped = useMemo(() => {
     const m = new Map<string, TopicDef[]>();
@@ -170,10 +170,7 @@ export function Workbench({ now, quotes, onOpenWisburg, onOpenJin10News, onPickC
                     type="button"
                     className={`wb-facet${!company && active === t.key ? ' on' : ''}`}
                     aria-current={!company && active === t.key ? 'true' : undefined}
-                    onClick={() => {
-                      setCompany(null);
-                      setActive(t.key);
-                    }}
+                    onClick={() => pickTopic(t.key)}
                   >
                     <span>{t.label}</span>
                     {t.code && <em>{t.code}</em>}
@@ -195,7 +192,7 @@ export function Workbench({ now, quotes, onOpenWisburg, onOpenJin10News, onPickC
                     placeholder="筛选公司…"
                     onChange={(e) => setKw(e.target.value)}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter' && kw.trim()) setCompany(kw.trim());
+                      if (e.key === 'Enter' && kw.trim()) pickCompany(kw.trim());
                     }}
                   />
                 </div>
@@ -230,7 +227,7 @@ export function Workbench({ now, quotes, onOpenWisburg, onOpenJin10News, onPickC
                     type="button"
                     className={`wb-facet${company === f.name ? ' on' : ''}`}
                     aria-current={company === f.name ? 'true' : undefined}
-                    onClick={() => setCompany(f.name)}
+                    onClick={() => pickCompany(f.name)}
                     title={f.refs
                       .slice(0, 4)
                       .map((r) => r.title)
@@ -301,13 +298,13 @@ export function Workbench({ now, quotes, onOpenWisburg, onOpenJin10News, onPickC
           </button>
         )}
 
-        {err && <div className="err">{err}</div>}
+        {error && <Failure text={error} busy={busy} onRetry={retry} />}
         {!!feed?.missing?.length && (
           <div className="wb-missing">{feed.missing.join('、')}暂时没取到，其余照常显示。</div>
         )}
 
-        <div className="panel-body" ref={bodyRef}>
-          {busy && (
+        <div className="panel-body" ref={bodyRef} aria-busy={stale}>
+          {busy && !feed && (
             <div style={{ padding: 16, display: 'grid', gap: 14 }}>
               {[...Array(6)].map((_, i) => (
                 <div key={i} style={{ display: 'grid', gap: 6 }}>
@@ -318,60 +315,59 @@ export function Workbench({ now, quotes, onOpenWisburg, onOpenJin10News, onPickC
             </div>
           )}
 
-          {!busy && !err && !shown.length && (
+          {!busy && !error && !shown.length && (
             <div className="empty">
               {lens === 'research' && !wisburgOn ? '实时研究连接已关闭；历史内容请到矩阵' : '该视角下暂无内容'}
             </div>
           )}
 
-          {!busy &&
-            shown.map((it) => {
-              const open = openerOf(it);
-              return (
-                <article
-                  key={`${it.source}-${it.kind}-${it.id || `${it.time}|${it.title}`}`}
-                  className={`tl-item ${it.source}`}
-                >
-                  <div className="tl-time">
-                    <b>{bjHM(it.time)}</b>
-                    <em>{ago(parseTime(it.time), now)}</em>
-                  </div>
-                  <div className="tl-body">
-                    <div className="tl-meta">
-                      <span className={`tl-badge ${it.source}`}>{it.kindLabel}</span>
-                      {it.companies?.slice(0, 3).map((c) => (
-                        <button
-                          type="button"
-                          key={c}
-                          className="tl-chip"
-                          onClick={() => {
-                            setDim('company');
-                            setCompany(c);
-                          }}
-                        >
-                          {c}
-                        </button>
-                      ))}
-                      <time>{bjFull(it.time)}</time>
-                    </div>
-                    {/* 点击范围用 ::after 铺满整条，上面的公司名浮在它前面，各点各的 */}
-                    {open ? (
+          {shown.map((it) => {
+            const open = openerOf(it);
+            return (
+              <article
+                key={`${it.source}-${it.kind}-${it.id || `${it.time}|${it.title}`}`}
+                className={`tl-item ${it.source}`}
+              >
+                <div className="tl-time">
+                  <b>{bjHM(it.time)}</b>
+                  <em>{ago(parseTime(it.time), now)}</em>
+                </div>
+                <div className="tl-body">
+                  <div className="tl-meta">
+                    <span className={`tl-badge ${it.source}`}>{it.kindLabel}</span>
+                    {it.companies?.slice(0, 3).map((c) => (
                       <button
                         type="button"
-                        className="tl-title tl-open"
-                        aria-label={`打开${it.kindLabel}：${it.title}`}
-                        onClick={open}
+                        key={c}
+                        className="tl-chip"
+                        onClick={() => {
+                          setDim('company');
+                          setCompany(c);
+                        }}
                       >
-                        {it.title}
+                        {c}
                       </button>
-                    ) : (
-                      <div className="tl-title">{it.title}</div>
-                    )}
-                    {it.summary && <p className="tl-sum">{it.summary}</p>}
+                    ))}
+                    <time>{bjFull(it.time)}</time>
                   </div>
-                </article>
-              );
-            })}
+                  {/* 点击范围用 ::after 铺满整条，上面的公司名浮在它前面，各点各的 */}
+                  {open ? (
+                    <button
+                      type="button"
+                      className="tl-title tl-open"
+                      aria-label={`打开${it.kindLabel}：${it.title}`}
+                      onClick={open}
+                    >
+                      {it.title}
+                    </button>
+                  ) : (
+                    <div className="tl-title">{it.title}</div>
+                  )}
+                  {it.summary && <p className="tl-sum">{it.summary}</p>}
+                </div>
+              </article>
+            );
+          })}
         </div>
       </section>
     </div>

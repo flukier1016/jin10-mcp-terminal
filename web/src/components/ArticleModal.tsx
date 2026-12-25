@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react';
-import type { NewsDetail } from '../types';
-import { api, ApiError } from '../lib/api';
+import { api } from '../lib/api';
 import { bjFull } from '../lib/format';
 import { safeUrl } from '../lib/links';
+import { useOne } from '../lib/usePages';
+import { Failure } from './Failure';
 import { Modal } from './Modal';
 
 interface Props {
@@ -20,20 +20,7 @@ function paragraphs(content: string): string[] {
 }
 
 export function ArticleModal({ id, onClose }: Props) {
-  const [data, setData] = useState<NewsDetail | null>(null);
-  const [err, setErr] = useState<string | null>(null);
-
-  useEffect(() => {
-    const ac = new AbortController();
-    setData(null);
-    setErr(null);
-    api
-      .newsDetail(id, ac.signal)
-      .then(setData)
-      .catch((e) => !ac.signal.aborted && setErr(e instanceof ApiError ? e.message : '加载失败'));
-    return () => ac.abort();
-  }, [id]);
-
+  const { data, busy, error, retry } = useOne(id, (signal) => api.newsDetail(id, signal));
   const url = safeUrl(data?.url);
 
   return (
@@ -53,9 +40,9 @@ export function ArticleModal({ id, onClose }: Props) {
         </>
       }
     >
-      {err && <div className="err">{err}</div>}
+      {error && <Failure text={error} busy={busy} onRetry={retry} />}
 
-      {!data && !err && (
+      {!data && busy && (
         <div style={{ display: 'grid', gap: 11 }}>
           <div className="skel" style={{ width: '72%', height: 20 }} />
           <div className="skel" style={{ width: '40%' }} />

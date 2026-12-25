@@ -1,16 +1,10 @@
-import { useEffect, useMemo, useState, type CSSProperties } from 'react';
-import {
-  ApiError,
-  matrix,
-  type MatrixDocument,
-  type MatrixFacet,
-  type MatrixGrid,
-  type MatrixStats,
-} from '../lib/api';
+import { useMemo, useState, type CSSProperties } from 'react';
+import { matrix, type MatrixDocument, type MatrixStats } from '../lib/api';
 import { uniqueBy } from '../lib/feed';
 import { bjFull } from '../lib/format';
 import { plainText } from '../lib/markdown';
-import { usePages } from '../lib/usePages';
+import { useOne, usePages } from '../lib/usePages';
+import { Failure } from './Failure';
 import { Modal } from './Modal';
 
 const CATEGORY_LABEL: Record<string, string> = {
@@ -54,6 +48,13 @@ const FILTER_LABEL: Record<keyof Filters, string> = {
   region: '地区',
 };
 
+/** 概览的三块各取各的，一块失败不拖累另外两块。 */
+const OVERVIEW = [
+  ['stats', '缓存概况'],
+  ['facets', '主题列表'],
+  ['grid', '主题矩阵'],
+] as const;
+
 /** 卡片上可以点的标签，点了就按对应字段筛选。 */
 const TAG_FILTERS = ['topic', 'company', 'stance', 'horizon', 'region'] as const;
 
@@ -65,15 +66,20 @@ const namedTags = (item: MatrixDocument) =>
   });
 
 export function ResearchMatrix() {
-  const [stats, setStats] = useState<MatrixStats | null>(null);
-  const [facets, setFacets] = useState<MatrixFacet[]>([]);
-  const [grid, setGrid] = useState<MatrixGrid | null>(null);
   const [kw, setKw] = useState('');
   const [filters, setFilters] = useState(NO_FILTERS);
   const [detailKey, setDetailKey] = useState<string | null>(null);
-  /** 概览里没取到的几块。 */
-  const [missing, setMissing] = useState<string[]>([]);
-  const [reason, setReason] = useState('');
+
+  const overview = {
+    stats: useOne('stats', matrix.stats),
+    facets: useOne('facets', (signal) => matrix.facets('topic', signal)),
+    grid: useOne('grid', (signal) => matrix.grid('topic', 'stance', signal)),
+  };
+  const { data: stats } = overview.stats;
+  const { data: grid } = overview.grid;
+  const missing = OVERVIEW.filter(([part]) => overview[part].error);
+  const reason = [...new Set(missing.map(([part]) => overview[part].error))].join('；');
+  const retryOverview = () => missing.forEach(([part]) => overview[part].retry());
 
   const { topic, stance, category } = filters;
   const setFilter = (name: keyof Filters, value: string) => {
@@ -82,34 +88,13 @@ export function ResearchMatrix() {
   };
   const active = (Object.keys(filters) as Array<keyof Filters>).filter((name) => filters[name]);
 
-  useEffect(() => {
-    const ac = new AbortController();
-    // 三块各取各的，一块失败不拖累另外两块
-    const take = <T,>(part: string, request: Promise<T>, show: (value: T) => void) =>
-      request.then(show).catch((error) => {
-        if (ac.signal.aborted) return;
-        setMissing((parts) => [...parts, part]);
-        setReason(error instanceof ApiError ? error.message : '加载失败');
-      });
-    void take('缓存概况', matrix.stats(ac.signal), setStats);
-    void take('主题列表', matrix.facets('topic', ac.signal), setFacets);
-    void take('主题矩阵', matrix.grid('topic', 'stance', ac.signal), setGrid);
-    return () => ac.abort();
-  }, []);
-
-  const {
-    items: loaded,
-    total,
-    busy,
-    error,
-    next,
-    load,
-  } = usePages<MatrixDocument>(JSON.stringify(filters), async (cursor, signal) => {
+  const pages = usePages<MatrixDocument>(JSON.stringify(filters), async (cursor, signal) => {
     const offset = Number(cursor ?? 0);
     const page = await matrix.search({ ...filters, limit: 30, offset: offset || undefined }, signal);
     const end = offset + page.items.length;
     return { ...page, next: page.items.length && end < page.total ? String(end) : null };
   });
+  const { items: loaded, total, busy, error, next, stale } = pages;
   const items = useMemo(
     () =>
       uniqueBy(loaded, (item) => item.docKey).map((item) => ({
@@ -119,10 +104,7 @@ export function ResearchMatrix() {
     [loaded],
   );
 
-  const topics = useMemo(
-    () => facets.filter((facet) => facet.dimension === 'topic').slice(0, 14),
-    [facets],
-  );
+  const topics = (overview.facets.data ?? []).filter((facet) => facet.dimension === 'topic').slice(0, 14);
   const categories = stats?.byCategory ?? [];
   const rows = useMemo(() => [...new Set(grid?.cells.map((cell) => cell.row) ?? [])], [grid]);
   const columns = useMemo(() => {
@@ -147,13 +129,24 @@ export function ResearchMatrix() {
         </div>
       </section>
 
-      {/* 检索也因为同一个原因失败时，下面那一行已经说了 */}
       {missing.length > 0 && reason !== error && (
-        <div className="err">
-          {missing.join('、')}没取到：{reason}
-        </div>
+        <Failure
+          text={`${missing.map(([, name]) => name).join('、')}没取到：${reason}`}
+          busy={missing.some(([part]) => overview[part].busy)}
+          onRetry={retryOverview}
+        />
       )}
-      {error && <div className="err">{error}</div>}
+      {error && (
+        <Failure
+          text={error}
+          busy={busy}
+          onRetry={() => {
+            pages.retry();
+            // 概览也因为同一个原因没取到，上面就不重复说了，这里一起重试
+            if (reason === error) retryOverview();
+          }}
+        />
+      )}
 
       <div className="matrix-layout">
         <section className="panel matrix-grid-panel">
@@ -196,7 +189,7 @@ export function ResearchMatrix() {
             </div>
           ) : (
             <div className="empty">
-              {grid ? '等待同步数据后生成矩阵' : missing.includes('主题矩阵') ? '这块暂时没取到' : '加载中…'}
+              {grid ? '等待同步数据后生成矩阵' : overview.grid.error ? '这块暂时没取到' : '加载中…'}
             </div>
           )}
         </section>
@@ -239,7 +232,10 @@ export function ResearchMatrix() {
           className="search matrix-search"
           onSubmit={(event) => {
             event.preventDefault();
-            setFilter('q', kw.trim());
+            const word = kw.trim();
+            // 词没换，就是让它再搜一次
+            if (word === filters.q) pages.reload();
+            else setFilter('q', word);
           }}
         >
           <span aria-hidden="true">⌕</span>
@@ -309,7 +305,7 @@ export function ResearchMatrix() {
       </section>
 
       <div className="matrix-result-head">
-        <b>{!items.length && busy ? '检索中…' : !items.length && error ? '检索失败' : `${number(total)} 篇命中`}</b>
+        <b>{busy && !pages.turning ? '检索中…' : !items.length && error ? '检索失败' : `${number(total)} 篇命中`}</b>
         {active.length > 0 && (
           <button
             type="button"
@@ -323,7 +319,7 @@ export function ResearchMatrix() {
         )}
       </div>
 
-      <div className="matrix-results" aria-busy={busy}>
+      <div className="matrix-results" aria-busy={stale}>
         {busy && !items.length && [...Array(6)].map((_, index) => <div key={index} className="skel matrix-skeleton" />)}
         {!busy && !error && !items.length && (
           <div className="empty">
@@ -364,7 +360,7 @@ export function ResearchMatrix() {
       </div>
 
       {next && (
-        <button type="button" className="more" onClick={() => load(next)} disabled={busy}>
+        <button type="button" className="more" onClick={() => pages.load(next)} disabled={busy}>
           {busy ? '加载中…' : `加载更多（${number(items.length)}/${number(total)}）`}
         </button>
       )}
@@ -375,21 +371,9 @@ export function ResearchMatrix() {
 }
 
 function MatrixDetailModal({ docKey, onClose }: { docKey: string; onClose: () => void }) {
-  const [data, setData] = useState<MatrixDocument | null>(null);
-  const [error, setError] = useState<string | null>(null);
+  const { data, busy, error, retry } = useOne(docKey, (signal) => matrix.document(docKey, signal));
   const conclusion = plainText(data?.conclusion ?? '');
   const summary = plainText(data?.summary ?? '');
-
-  useEffect(() => {
-    const ac = new AbortController();
-    matrix
-      .document(docKey, ac.signal)
-      .then(setData)
-      .catch((nextError) => {
-        if (!ac.signal.aborted) setError(nextError instanceof ApiError ? nextError.message : '缓存详情加载失败');
-      });
-    return () => ac.abort();
-  }, [docKey]);
 
   return (
     <Modal
@@ -409,8 +393,8 @@ function MatrixDetailModal({ docKey, onClose }: { docKey: string; onClose: () =>
         </>
       }
     >
-      {error && <div className="err">{error}</div>}
-      {!data && !error && (
+      {error && <Failure text={error} busy={busy} onRetry={retry} />}
+      {!data && busy && (
         <div className="matrix-detail-loading">
           <div className="skel" style={{ width: '76%', height: 22 }} />
           <div className="skel" style={{ width: '42%' }} />
