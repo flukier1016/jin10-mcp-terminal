@@ -80,7 +80,6 @@ export function ResearchMatrix() {
   const { data: grid } = overview.grid;
   const missing = OVERVIEW.filter(([part]) => overview[part].error);
   const reason = [...new Set(missing.map(([part]) => overview[part].error))].join('；');
-  const retryOverview = () => missing.forEach(([part]) => overview[part].retry());
 
   const { topic, stance, category } = filters;
   const setFilter = (name: keyof Filters, value: string) => {
@@ -98,6 +97,8 @@ export function ResearchMatrix() {
   const { items: loaded, total, busy, stale, turning } = pages;
   // 翻页没取到的，在按钮旁边说
   const error = turning ? null : pages.error;
+  /** 概览和检索因为同一个原因没取到：只在最上面说一遍，一起重试。 */
+  const allDown = missing.length > 0 && reason === error;
   const items = useMemo(
     () =>
       uniqueBy(loaded, (item) => item.docKey).map((item) => ({
@@ -132,21 +133,13 @@ export function ResearchMatrix() {
         </div>
       </section>
 
-      {missing.length > 0 && reason !== error && (
+      {missing.length > 0 && (
         <Failure
-          text={`${missing.map(([, name]) => name).join('、')}没取到：${reason}`}
-          busy={missing.some(([part]) => overview[part].busy)}
-          onRetry={retryOverview}
-        />
-      )}
-      {error && (
-        <Failure
-          text={error}
-          busy={busy}
+          text={allDown ? reason : `${missing.map(([, name]) => name).join('、')}没取到：${reason}`}
+          busy={(allDown && busy) || missing.some(([part]) => overview[part].busy)}
           onRetry={() => {
-            pages.retry();
-            // 概览也因为同一个原因没取到，上面就不重复说了，这里一起重试
-            if (reason === error) retryOverview();
+            missing.forEach(([part]) => overview[part].retry());
+            if (allDown) pages.retry();
           }}
         />
       )}
@@ -321,6 +314,8 @@ export function ResearchMatrix() {
           </button>
         )}
       </div>
+
+      {error && !allDown && <Failure text={error} busy={busy} onRetry={pages.retry} />}
 
       <div className="matrix-results" aria-busy={stale}>
         {busy && !items.length && [...Array(6)].map((_, index) => <div key={index} className="skel matrix-skeleton" />)}

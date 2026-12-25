@@ -252,6 +252,20 @@ it('矩阵翻页和概览因为同一个原因没取到，两处各说各的', a
   expect(screen.getAllByRole('alert').map((el) => el.textContent)).toEqual(['缓存概况没取到：上游超时重试', '上游超时重试']);
 });
 
+it('矩阵的搜索在页面中段，没取到也在那里说，不放到页面最上面', async () => {
+  stubApi((url) => {
+    if (url.pathname.endsWith('/search')) return url.searchParams.get('q') ? failed() : { items: [doc('报告甲')], total: 1 };
+    return url.pathname.endsWith('/facets') ? [] : { cells: [], byCategory: [], sync: [] };
+  });
+  render(<ResearchMatrix />);
+  await settle();
+  await settle(() => {
+    fireEvent.change(screen.getByLabelText('搜索研究矩阵'), { target: { value: '油价' } });
+    fireEvent.click(screen.getByRole('button', { name: '搜索' }));
+  });
+  expect(screen.getByRole('alert').previousElementSibling!.textContent).toContain('检索失败');
+});
+
 describe('矩阵的概览没取到', () => {
   const show = (broken: (path: string) => unknown) => {
     const asked: string[] = [];
