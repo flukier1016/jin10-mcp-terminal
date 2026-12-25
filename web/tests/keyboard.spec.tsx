@@ -29,6 +29,13 @@ describe('读屏听到的和看到的一致', () => {
     expect(silent.map((el) => el.textContent)).toEqual([]);
   });
 
+  it.each(PAGES)('%s：标出哪一块是主要内容，读屏能一步跳过顶栏和导航', async (page) => {
+    await open(page);
+    const main = screen.getByRole('main');
+    expect(main.querySelector('.panel')).toBeTruthy();
+    expect(within(main).queryByRole('navigation')).toBeNull();
+  });
+
   it('切换之后，选中的标注跟着走', async () => {
     await open('终端');
     const pressed = () =>
@@ -81,6 +88,17 @@ describe('弹窗', () => {
     await userEvent.keyboard('{Escape}');
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(focused()).toBe(opener);
+  });
+
+  it('下一站由弹窗自己定：Safari 按 Tab 默认只停输入框，交给它就会跑到底下的搜索框去', async () => {
+    await open('终端');
+    await click(/添加品种/);
+    expect(focused()).toBe(screen.getByRole('textbox', { name: '搜索品种代码或名称' }));
+    // 返回 false 就是没有交给浏览器
+    expect(fireEvent.keyDown(focused(), { key: 'Tab' })).toBe(false);
+    expect(focused()).toBe(screen.getByRole('button', { name: '关闭品种选择器' }));
+    expect(fireEvent.keyDown(focused(), { key: 'Tab', shiftKey: true })).toBe(false);
+    expect(focused().tagName).toBe('INPUT');
   });
 
   it('开着的时候，平板上底下的整页不跟着滚', async () => {

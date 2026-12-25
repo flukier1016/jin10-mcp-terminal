@@ -210,7 +210,7 @@ export default function App() {
 
         <ErrorBoundary key={view} onRetry={closeOverlays}>
           {view === 'terminal' && (
-            <div className="grid">
+            <main className="grid">
               <div className="col">
                 <Watchlist
                   codes={codes}
@@ -267,11 +267,11 @@ export default function App() {
               <div className="col">
                 <FlashFeed live={stream.flashes} fresh={stream.freshFlash} gaps={stream.gaps.flash} now={now} />
               </div>
-            </div>
+            </main>
           )}
 
           {view === 'overview' && (
-            <div className="page">
+            <main className="page">
               <Overview
                 meta={meta}
                 coverage={stream.coverage}
@@ -279,11 +279,11 @@ export default function App() {
                 now={now}
                 onPick={pickFromOverview}
               />
-            </div>
+            </main>
           )}
 
           {view === 'workbench' && (
-            <div className="page page-flush">
+            <main className="page page-flush">
               <Workbench
                 now={now}
                 quotes={stream.quotes}
@@ -291,19 +291,19 @@ export default function App() {
                 onOpenJin10News={setArticleId}
                 onPickCode={pickFromOverview}
               />
-            </div>
+            </main>
           )}
 
           {view === 'research' && (
-            <div className="page">
+            <main className="page">
               {meta ? <Research onOpen={setResTarget} /> : <div className="empty">正在确认研究源是否开启…</div>}
-            </div>
+            </main>
           )}
 
           {view === 'matrix' && (
-            <div className="page">
+            <main className="page">
               <ResearchMatrix />
-            </div>
+            </main>
           )}
 
           {pickerOpen && (

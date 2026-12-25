@@ -17,7 +17,7 @@ export class ErrorBoundary extends Component<Props, { failed: boolean }> {
   render() {
     if (!this.state.failed) return this.props.children;
     return (
-      <div className="page">
+      <main className="page">
         <section className="panel">
           <div className="empty" role="alert">
             <p style={{ marginTop: 0 }}>这一页显示时出了错，其他页面不受影响。</p>
@@ -33,7 +33,7 @@ export class ErrorBoundary extends Component<Props, { failed: boolean }> {
             </button>
           </div>
         </section>
-      </div>
+      </main>
     );
   }
 }

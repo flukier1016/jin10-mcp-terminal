@@ -13,7 +13,8 @@ interface Props {
   children: ReactNode;
 }
 
-const FOCUSABLE = 'a[href], button:not(:disabled), input:not(:disabled), [tabindex="0"]';
+/** 包成一个 :is()，jsdom 才按页面上的先后给；逗号分开写，它会按这里的先后给，测试里就走乱了。 */
+const FOCUSABLE = ':is(a[href], button:not(:disabled), input:not(:disabled), [tabindex="0"])';
 
 /**
  * 弹窗外壳，四个弹窗共用。打开时焦点进来，Tab 只在里面转；
@@ -36,12 +37,13 @@ export function Modal({ title, closeLabel, onClose, head, className, bodyClass, 
       if (e.key === 'Escape') onClose();
       const box = boxRef.current;
       if (e.key !== 'Tab' || !box) return;
+      // 下一站自己定，不交给浏览器：Safari 按 Tab 默认只停输入框，会跑到底下那一页去
+      e.preventDefault();
       const stops = [...box.querySelectorAll<HTMLElement>(FOCUSABLE)];
       const at = stops.indexOf(document.activeElement as HTMLElement);
-      // 走到头绕回另一头；点了空白处、焦点已经不在弹窗里的，也从头接上
-      if (at >= 0 && at !== (e.shiftKey ? 0 : stops.length - 1)) return;
-      e.preventDefault();
-      stops.at(e.shiftKey ? -1 : 0)?.focus();
+      // 走到头绕回另一头；点了空白处、焦点已经不在弹窗里的，从头接上
+      const next = at < 0 ? (e.shiftKey ? -1 : 0) : at + (e.shiftKey ? -1 : 1);
+      stops.at(next % stops.length)?.focus();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
