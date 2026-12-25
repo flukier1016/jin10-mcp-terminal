@@ -56,6 +56,13 @@ const FILTER_LABEL: Record<keyof Filters, string> = {
 /** 卡片上可以点的标签，点了就按对应字段筛选。 */
 const TAG_FILTERS = ['topic', 'company', 'stance', 'horizon', 'region'] as const;
 
+/** 给人看的标签。不能筛选的是内部分组代号，例如 commodity，不露出来。 */
+const namedTags = (item: MatrixDocument) =>
+  item.tags.flatMap((tag) => {
+    const name = TAG_FILTERS.find((filter) => filter === tag.dimension);
+    return name ? [{ name, value: tag.value }] : [];
+  });
+
 export function ResearchMatrix() {
   const [stats, setStats] = useState<MatrixStats | null>(null);
   const [facets, setFacets] = useState<MatrixFacet[]>([]);
@@ -128,7 +135,7 @@ export function ResearchMatrix() {
           <Metric label="文档" value={stats ? number(stats.documents) : '—'} />
           <Metric label="完整详情" value={stats ? number(stats.complete) : '—'} />
           <Metric label="正文字符" value={stats ? compact(stats.characters) : '—'} />
-          <Metric label="数据库" value={stats ? bytes(stats.databaseBytes) : '—'} />
+          <Metric label="数据库" value={bytes(stats?.databaseBytes)} />
         </div>
       </section>
 
@@ -209,7 +216,8 @@ export function ResearchMatrix() {
               return (
                 <div key={state.source}>
                   <span>{CATEGORY_LABEL[key] ?? key}</span>
-                  <b>{number(state.items)}</b>
+                  {/* 库里现有几篇，和下面筛选按钮上的一致；同步记录只数它自己新取到的 */}
+                  <b>{number(categories.find((item) => item.key === key)?.count)}</b>
                   <em className={state.failed ? 'failed' : undefined}>{syncText(state)}</em>
                 </div>
               );
@@ -335,11 +343,7 @@ export function ResearchMatrix() {
               </span>
             </button>
             <div className="matrix-tags">
-              {item.tags
-                .flatMap((tag) => {
-                  const name = TAG_FILTERS.find((filter) => filter === tag.dimension);
-                  return name ? [{ name, value: tag.value }] : [];
-                })
+              {namedTags(item)
                 .slice(0, 10)
                 .map(({ name, value }) => (
                   <button type="button" key={`${name}:${value}`} onClick={() => setFilter(name, value)}>
@@ -437,8 +441,8 @@ function MatrixDetailModal({ docKey, onClose }: { docKey: string; onClose: () =>
           </div>
 
           <div className="matrix-detail-tags" role="group" aria-label="研究标签">
-            {data.tags.map((tag) => (
-              <span key={`${tag.dimension}:${tag.value}`}>{tag.value}</span>
+            {namedTags(data).map(({ name, value }) => (
+              <span key={`${name}:${value}`}>{value}</span>
             ))}
           </div>
         </>
@@ -477,6 +481,8 @@ function compact(value: number | null | undefined): string {
 
 function bytes(value: number | null | undefined): string {
   const n = Number(value ?? 0);
+  // 还没取到；或者是演示用的库，在内存里，没有文件
+  if (!n) return '—';
   if (n < 1024) return `${n} B`;
   if (n < 1024 ** 2) return `${(n / 1024).toFixed(1)} KB`;
   return `${(n / 1024 ** 2).toFixed(1)} MB`;

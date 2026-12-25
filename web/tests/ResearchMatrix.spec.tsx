@@ -13,6 +13,7 @@ const TAGS: MatrixTag[] = [
   { dimension: 'stance', value: '偏多', score: 1 },
   { dimension: 'horizon', value: '短期', score: 1 },
   { dimension: 'region', value: '美国', score: 1 },
+  { dimension: 'group', value: 'commodity', score: 1 },
 ];
 
 const doc = (id: string, title: string, extra: Partial<MatrixDocument> = {}): MatrixDocument => ({
@@ -128,12 +129,20 @@ describe('概览', () => {
     expect(await screen.findByText('没有符合当前条件的研究')).toBeTruthy();
   });
 
-  it('缓存状态写中文名和进度，不露内部的来源名和游标；有没有在同步用文字说，不只靠圆点', async () => {
+  it('演示用的库在内存里，没有文件，大小写“—”，不写 0 B', async () => {
+    show((path) => (path === 'stats' ? { ...STATS, databaseBytes: 0 } : undefined));
+    expect(await screen.findByText('60')).toBeTruthy();
+    expect(screen.getByText('数据库').parentElement!.textContent).toBe('数据库—');
+  });
+
+  it('缓存状态写中文名、库里现有几篇和进度，不露内部的来源名和游标；有没有在同步用文字说，不只靠圆点', async () => {
     const state = { cursor: null, completed: 0, pages: 0, items: 0, calls: 0, lastSyncedAt: 0, failed: false };
     const stats = {
       ...STATS,
+      byCategory: Object.entries({ ib: 40, feed: 20, image: 5 }).map(([key, count]) => ({ key, count })),
       sync: [
-        { ...state, source: 'report:ib', completed: 1, pages: 3, items: 30 },
+        // 库是整份导入的，同步没有新取到什么
+        { ...state, source: 'report:ib', completed: 1, pages: 3, items: 0 },
         { ...state, source: 'feed', cursor: 'eyJpZCI6MX0', pages: 2, items: 20 },
         { ...state, source: 'daily' },
         { ...state, source: 'image', pages: 1, items: 5, failed: true },
@@ -143,7 +152,7 @@ describe('概览', () => {
     show((path) => (path === 'stats' ? stats : undefined));
     expect(await screen.findByText('正在同步')).toBeTruthy();
     expect([...document.querySelectorAll('.matrix-sources > div')].map((el) => el.textContent)).toEqual([
-      '投行研报30完成',
+      '投行研报40完成',
       '资讯流20已取 2 页',
       '市场日报0待同步',
       '数据图表5上次没取到',
@@ -281,6 +290,8 @@ describe('研究矩阵', () => {
     await userEvent.click(await screen.findByRole('button', { name: '查看缓存详情：报告甲' }));
     const dialog = within(await screen.findByRole('dialog'));
     expect(await dialog.findByText('维持超配，目标价 上调')).toBeTruthy();
+    // 内部的分组代号 commodity 不露出来
+    expect(dialog.getByRole('group', { name: '研究标签' }).textContent).toBe('黄金英伟达偏多短期美国');
     expect(calls.at(-1)?.pathname).toBe('/api/matrix/document/report%3A1');
     await userEvent.keyboard('{Escape}');
     expect(screen.queryByRole('dialog')).toBeNull();
