@@ -219,6 +219,42 @@ test('搜索按发布时间从新到旧；按公司筛选；没有日期的排�
   assert.deepEqual(matrix.search({ company: '特斯拉' }).items.map((i) => i.externalId), ['2', '1', '4']);
 });
 
+test('发布时间写法不一也按真正的先后排：别的时区换成北京时间，只有日期的不编钟点，认不出的排最后；旧库打开时一并整理', (t) => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'jin10-time-')), 'matrix.sqlite');
+  t.after(() => fs.rmSync(path.dirname(file), { recursive: true, force: true }));
+  const times = ['2026-07-02T07:00:00+08:00', '2026-07-01T23:30:00.000Z', '待定', '2026/7/3', '2026-07-01 08:05', ''];
+  const sorted = ['2026-07-03', '2026-07-02T07:30:00+08:00', '2026-07-02T07:00:00+08:00', '2026-07-01T08:05:00+08:00', '', ''];
+  const shown = (matrix) => matrix.search().items.map((i) => i.publishedAt);
+
+  const matrix = new ResearchMatrix(file);
+  times.forEach((time, i) => matrix.upsertWisburgItem('feed', { id: String(i), title: `第${i}条`, time }));
+  assert.deepEqual(shown(matrix), sorted);
+  matrix.upsertDetail('feed:2', { id: '2', title: '', time: '2026-07-04T00:00:00Z', content: '正文', fields: {} });
+  assert.equal(shown(matrix)[0], '2026-07-04T08:00:00+08:00');
+  matrix.close();
+
+  const raw = new Database(file);
+  times.forEach((time, i) => raw.prepare('UPDATE matrix_documents SET published_at = ? WHERE doc_key = ?').run(time, `feed:${i}`));
+  raw.exec('PRAGMA user_version = 2');
+  raw.close();
+  for (const readOnly of [true, false]) {
+    const old = new ResearchMatrix(file, { readOnly });
+    assert.deepEqual(shown(old), sorted);
+    old.close();
+  }
+});
+
+test('上游改了摘要，结论跟着换，取过正文的也一样', (t) => {
+  const matrix = library(t, [['1', '美联储：按兵不动', '通胀粘性仍在，利率维持高位，年内不会降息。']]);
+  const detail = (content) => matrix.upsertDetail('report:ib:1', { id: '1', title: '', time: '', content, fields: {} });
+  const revise = (summary) => { matrix.upsertWisburgItem('report:ib', { id: '1', title: '美联储：按兵不动', summary, time: '' }); return matrix.getDocument('report:ib:1').conclusion; };
+  detail(`${'背景介绍。'.repeat(30)}`);
+  assert.equal(revise('更正：就业转弱，预计九月起连续三次降息。'), '更正：就业转弱，预计九月起连续三次降息。');
+  assert.equal(matrix.search({ query: '连续三次降息' }).total, 1);
+  detail(`## 结论\n维持高利率更久，年内不会降息，长端承压。\n\n## 背景\n${'背景介绍。'.repeat(30)}`);
+  assert.equal(revise('又改了一次摘要，和正文里写的结论没有关系。'), '维持高利率更久，年内不会降息，长端承压。', '正文里写明的结论优先');
+});
+
 test('一篇的正文、标签、索引要么一起写成，要么一个都不变', (t) => {
   const matrix = library(t);
   const before = matrix.getDocument('report:ib:1', true);

@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import Database from 'better-sqlite3';
+import { sortableTime } from '../core/time.js';
 import type { WisburgDetail, WisburgItem } from '../mcp/wisburg.js';
 import { analyzeResearch, extractConclusion, type MatrixTag } from './extract.js';
 
@@ -715,12 +716,16 @@ export class ResearchMatrix {
   }
 
   /**
-   * 旧版本存下的结论，按现在的规则重抽一遍。只读部署在临时副本上做，源文件不动。
+   * 旧版本存下的时间和结论，按现在的规则整理一遍。只读部署在临时副本上做，源文件不动。
    *
    * 结论人人看得到、搜得到，而旧规则抽出来的可能就是全文，不能等人想起来重建索引。
    * 标签不在这里重算：要把每篇正文过一遍，库大了要几分钟，留给 matrix:reindex。
    */
   private refreshOldRows(): void {
+    const times = this.db.prepare('SELECT doc_key, published_at FROM matrix_documents').raw().all() as Array<[string, string]>;
+    const settle = this.db.prepare('UPDATE matrix_documents SET published_at = ? WHERE doc_key = ?');
+    for (const [key, time] of times) if (sortableTime(time) !== time) settle.run(sortableTime(time), key);
+
     // 正文有结论二十倍长的，不可能是全文，不用费这个事
     const keys = this.db
       .prepare('SELECT doc_key FROM matrix_documents WHERE char_count > 0 AND LENGTH(conclusion) * 20 > char_count')
@@ -737,6 +742,7 @@ export class ResearchMatrix {
   private upsertMetadataInner(input: MatrixDocumentInput): void {
     const now = Date.now();
     const title = input.title.trim();
+    const publishedAt = sortableTime(input.publishedAt);
     const summary = input.summary?.trim() ?? '';
     const image = input.image ?? '';
     // 每次检查头页都会碰到上百篇没变的旧文档，不必重算标签、重写索引
@@ -747,7 +753,7 @@ export class ResearchMatrix {
     if (
       known &&
       title === known.title &&
-      same(input.publishedAt, known.published_at) &&
+      same(publishedAt, known.published_at) &&
       same(summary, known.summary) &&
       same(image, known.image)
     ) {
@@ -773,7 +779,7 @@ export class ResearchMatrix {
         input.category,
         input.externalId,
         title,
-        input.publishedAt,
+        publishedAt,
         summary,
         image,
         now,
@@ -784,9 +790,7 @@ export class ResearchMatrix {
       .prepare('SELECT title, summary, content FROM matrix_documents WHERE doc_key = ?')
       .get(input.docKey) as { title: string; summary: string; content: string };
     const analysis = analyzeResearch(current.title, current.summary, current.content);
-    this.db
-      .prepare('UPDATE matrix_documents SET conclusion = ? WHERE doc_key = ? AND detail_status != ?')
-      .run(analysis.conclusion, input.docKey, 'complete');
+    this.db.prepare('UPDATE matrix_documents SET conclusion = ? WHERE doc_key = ?').run(analysis.conclusion, input.docKey);
     this.replaceTags(input.docKey, analysis.tags);
     this.refreshFts(input.docKey);
   }
@@ -798,6 +802,7 @@ export class ResearchMatrix {
     if (!current) throw new Error(`矩阵里不存在文档 ${docKey}`);
 
     const title = detail.title.trim() || current.title;
+    const publishedAt = sortableTime(detail.time);
     const content = detail.content.trim();
     const analysis = analyzeResearch(title, current.summary, content);
     const now = Date.now();
@@ -821,8 +826,8 @@ export class ResearchMatrix {
       )
       .run(
         title,
-        detail.time,
-        detail.time,
+        publishedAt,
+        publishedAt,
         analysis.conclusion,
         content,
         detail.url ?? '',

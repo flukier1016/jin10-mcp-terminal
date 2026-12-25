@@ -19,3 +19,15 @@ export function parseTime(raw: unknown): number {
   const pad = (v: string | undefined) => (v ?? '0').padStart(2, '0');
   return Date.parse(`${m[1]}-${pad(m[2])}-${pad(m[3])}T${pad(m[4])}:${pad(m[5])}:${pad(m[6])}+08:00`);
 }
+
+/**
+ * 换成北京时间的统一写法，存进库里直接按文字比就是先后。
+ *
+ * 上游只给日期的还是只有日期，不替它编一个零点；认不出来的给空，排在最后。
+ */
+export function sortableTime(raw: string): string {
+  const at = parseTime(raw);
+  if (!Number.isFinite(at)) return '';
+  const beijing = new Date(at + 8 * 3_600_000).toISOString();
+  return raw.includes(':') ? `${beijing.slice(0, 19)}+08:00` : beijing.slice(0, 10);
+}
