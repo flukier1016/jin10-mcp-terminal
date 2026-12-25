@@ -15,3 +15,25 @@ export function mergeLatest<T extends { time: string }>(buffer: T[], fresh: T[],
   const merged = [...stamp.keys()].sort((a, b) => stamp.get(b)! - stamp.get(a)!);
   buffer.splice(0, buffer.length, ...merged.slice(0, max));
 }
+
+/**
+ * 从缓冲区里翻出某个时间之前的一页，翻得到就不必花额度去问上游。
+ *
+ * `before` 是上一页最后一条的毫秒时间戳。同一秒可能有好几条，所以边界那一秒整秒重给一遍，
+ * 由前端按编号去重，宁可重复也不漏。比 `since` 更早的内容可能缺了一段，不能拿来充数。
+ * 翻不出新内容时返回 null。
+ */
+export function pageBefore<T extends { time: string }>(
+  buffer: readonly T[],
+  before: number,
+  since: number,
+  size: number,
+): { items: T[]; next: number } | null {
+  const stamps = buffer.map((item) => parseTime(item.time));
+  const start = stamps.findIndex((at) => at <= before);
+  if (start === -1) return null;
+  let end = start;
+  while (end < buffer.length && stamps[end]! >= since && (end - start < size || stamps[end]! >= before)) end++;
+  const next = stamps[end - 1];
+  return end > start && next! < before ? { items: buffer.slice(start, end), next: next! } : null;
+}

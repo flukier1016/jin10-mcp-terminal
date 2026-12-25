@@ -1,0 +1,108 @@
+import '../test-support/env.mjs';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import fs from 'node:fs';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import { ResearchMatrix } from '../dist/matrix/store.js';
+import { openStream } from '../test-support/http.mjs';
+
+const dist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../dist');
+
+function temp(t) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jin10-start-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+/** 起一个真实的进程，收集它的输出。上游地址是本机废弃端口，不会碰到真实接口。 */
+function run(t, script, args, env) {
+  const child = spawn(process.execPath, [path.join(dist, script), ...args], { env: { ...process.env, HOST: '127.0.0.1', ...env } });
+  t.after(() => child.kill('SIGKILL'));
+  const proc = { child, output: '', exit: once(child, 'exit').then(([code, signal]) => code ?? signal) };
+  for (const pipe of [child.stdout, child.stderr]) pipe.setEncoding('utf8').on('data', (chunk) => { proc.output += chunk; });
+  proc.says = async (pattern) => {
+    while (!pattern.test(proc.output)) {
+      const ended = await Promise.race([proc.exit.then(() => true), once(child.stdout, 'data').then(() => false)]);
+      if (ended && !pattern.test(proc.output)) assert.fail(`进程已退出，没有等到 ${pattern}：\n${proc.output}`);
+    }
+  };
+  return proc;
+}
+
+async function freePort() {
+  const server = net.createServer().listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const { port } = server.address();
+  server.close();
+  await once(server, 'close');
+  return port;
+}
+
+test('端口被占用：立刻退出并说明原因，不会留在后台白花额度', async (t) => {
+  const taken = net.createServer().listen(0, '127.0.0.1');
+  await once(taken, 'listening');
+  t.after(() => taken.close());
+  const server = run(t, 'index.js', [], { PORT: String(taken.address().port), STATE_DIR: temp(t) });
+  assert.equal(await server.exit, 1);
+  assert.match(server.output, /EADDRINUSE/);
+  assert.doesNotMatch(server.output, /已启动/);
+});
+
+test('上游连不上、研究矩阵文件损坏：页面和接口照样能用，收到停止信号后干净退出', async (t) => {
+  const dir = temp(t);
+  const broken = path.join(dir, 'matrix.sqlite');
+  fs.writeFileSync(broken, '不是数据库'.repeat(500));
+  const port = await freePort();
+  const server = run(t, 'index.js', [], { PORT: String(port), STATE_DIR: dir, MATRIX_DB_PATH: broken, MATRIX_READ_ONLY: 'true' });
+  await server.says(/已启动/);
+  assert.match(server.output, /研究矩阵打不开/);
+
+  const base = `http://127.0.0.1:${port}`;
+  const health = await fetch(`${base}/api/health`);
+  assert.equal(health.status, 200);
+  const { data } = await health.json();
+  assert.equal(data.matrix, 'unavailable');
+  assert.notEqual(data.upstream, 'up');
+  assert.equal((await fetch(`${base}/api/universe`)).status, 200);
+
+  // 有人还连着推送，也不能拖住退出
+  const page = await openStream(`${base}/api/stream`);
+  await page.until((events) => events.some((e) => e.type === 'hello'));
+  const asked = Date.now();
+  server.child.kill('SIGTERM');
+  assert.equal(await server.exit, 0);
+  assert.ok(Date.now() - asked < 5_000, `退出花了 ${Date.now() - asked} 毫秒`);
+  await page.close();
+});
+
+test('矩阵命令行：只读时不许改库；没开实时连接时说清楚原因；失败返回非零', async (t) => {
+  const dir = temp(t);
+  const file = path.join(dir, 'matrix.sqlite');
+  new ResearchMatrix(file).close();
+  const cli = async (args, env = {}) => {
+    const proc = run(t, 'matrix/cli.js', args, { STATE_DIR: dir, MATRIX_DB_PATH: file, ...env });
+    return [await proc.exit, proc.output];
+  };
+  const readOnly = { MATRIX_READ_ONLY: 'true' };
+  const [stats, reindex, refused, offline, typo, unreachable] = await Promise.all([
+    cli(['--stats'], readOnly),
+    cli(['--reindex', '--stats'], readOnly),
+    cli([], readOnly),
+    cli([]),
+    cli(['--statz']),
+    cli([], { WISBURG_LIVE_ENABLED: 'true', WISBURG_TOKEN: 'test-token' }),
+  ]);
+  assert.equal(stats[0], 0);
+  assert.equal(JSON.parse(stats[1]).documents, 0);
+  for (const [code, output, reason] of [[...reindex, /只能用 --stats/], [...refused, /只能用 --stats/], [...offline, /实时连接已关闭/], [...typo, /未知参数 --statz/], [...unreachable, /失败：/]]) {
+    assert.equal(code, 1, output);
+    assert.match(output, reason);
+    assert.doesNotMatch(output, /\n\s+at /, '不甩一屏堆栈');
+  }
+});

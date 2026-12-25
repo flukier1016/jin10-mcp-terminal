@@ -117,7 +117,8 @@ test('不收数据的僵尸连接积压到上限就断开，别人照常收', as
   let sent = 0;
   while (bus.size === 2 && sent < 2_000) {
     bus.broadcast({ type: 'flash', items, at: ++sent });
-    if (sent % 20 === 0) await new Promise((r) => setImmediate(r));
+    // 等正常的连接收完再推下一条，否则机器一忙它也会积压，分不清断的是谁
+    await alive.until((e) => e.at(-1)?.at === sent);
   }
   assert.equal(bus.size, 1, `推了 ${sent} 次仍未断开`);
   bus.broadcast({ type: 'ping', at: 1 });

@@ -47,7 +47,7 @@ export class QuotaLedger {
   }
 
   /** 扣掉安全垫后，每天真正打算用的次数。 */
-  private get budget(): number {
+  get budget(): number {
     return Math.max(0, this.limit - Math.ceil(this.limit * this.reserveRatio));
   }
 

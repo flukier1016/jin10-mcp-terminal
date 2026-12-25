@@ -4,7 +4,7 @@ import type { QuotaLedger } from './quota.js';
 import type { StreamBus } from './bus.js';
 import { McpAuthError, McpRateLimitError, McpToolError, McpTransportError } from '../mcp/client.js';
 import { toPublicError } from './errors.js';
-import { flashKey, mergeLatest } from './feed.js';
+import { flashKey, mergeLatest, pageBefore } from './feed.js';
 import { parseTime } from './time.js';
 import { CORE_CODES, INSTRUMENT_BY_CODE, weightOf, type Scope } from './universe.js';
 import type { CalendarEvent, FlashItem, KlineBar, NewsItem, Quote, QuoteCode } from '../types.js';
@@ -98,6 +98,8 @@ export class Scheduler {
   private flashSeen = new Set<string>();
   readonly news: NewsItem[] = [];
   private newsSeen = new Set<string>();
+  /** 缓冲区从这一刻往后是连续的；更早的可能缺了一段（上游断了很久才恢复），不能当成完整的历史翻给人看。 */
+  private readonly unbrokenSince = { flash: Infinity, news: Infinity };
   calendar: CalendarEvent[] = [];
   codes: QuoteCode[] = [];
 
@@ -114,6 +116,10 @@ export class Scheduler {
   private upstreamState: { mcp: 'up' | 'down' | 'connecting'; detail?: string } = { mcp: 'connecting' };
   private lastQuota = { signature: '', at: 0 };
   private startedAt = Date.now();
+  /** 没人在线而停下轮询的时刻，只在 POLL_WHEN_IDLE=false 时有值。 */
+  private idleSince: number | null = null;
+  /** 今开早于这一刻的品种按冷启动处理，尽快重取一遍。 */
+  private coldBefore = 0;
 
   /**
    * 覆盖范围。core = 只轮询核心 9 品种（每个约 5 分钟刷新一次，24/7），
@@ -230,8 +236,17 @@ export class Scheduler {
     if (this.stopped) return;
     const before = this.charts;
     this.charts = [...this.bus.focusedCodes()].filter((c) => this.pollable(c));
-    if (this.idle()) return;
-    if (this.available('quote', this.targetCodes()).some((c) => !this.quotes.has(c))) this.kick('quote');
+    if (this.idle()) {
+      this.idleSince ??= Date.now();
+      return;
+    }
+    const codes = this.targetCodes();
+    // 停了很久才有人来：手上全是旧价。闲置省下的额度够补一整轮时，就按冷启动连着补完
+    if (this.idleSince !== null && Date.now() - this.idleSince >= codes.length * this.pace('quote')) {
+      this.coldBefore = Date.now();
+    }
+    this.idleSince = null;
+    if (this.available('quote', codes).some((c) => this.cold(c))) this.kick('quote');
     for (const code of this.charts) {
       if (!before.includes(code)) void this.kline(code).catch(() => undefined);
     }
@@ -280,6 +295,12 @@ export class Scheduler {
     const set = new Set<string>([...base, ...this.bus.subscribedCodes().filter((c) => this.pollable(c))]);
     if (!set.size) for (const c of config.watchlist) set.add(c);
     return [...set];
+  }
+
+  /** 还没取过报价，或者手上的报价是停下轮询之前的。 */
+  private cold(code: string): boolean {
+    const snap = this.quotes.get(code);
+    return !snap || snap.seededAt < this.coldBefore;
   }
 
   /** 去掉正在歇着的品种。 */
@@ -364,30 +385,50 @@ export class Scheduler {
     });
   }
 
-  /** 访客要看某个品种的报价：有轮询维护的快照就直接给，没有才动用一次额度。 */
-  async quote(code: string): Promise<QuoteSnapshot> {
+  /**
+   * 访客要看某个品种的报价：有轮询维护的快照就直接给，没有才动用一次额度。
+   *
+   * @param admit 真要花额度之前调用一次，用来给访客限速；抛错就不取了。
+   */
+  async quote(code: string, admit?: () => void): Promise<QuoteSnapshot> {
     const snap = this.quotes.get(code);
     if (snap && (Date.now() - snap.at < UNCOVERED_FRESH_MS || this.targetCodes().includes(code))) return snap;
-    return this.onDemand('quote', code, snap, () => this.fetchQuote(code, { onDemand: true }));
+    return this.onDemand('quote', code, snap, admit, () => this.fetchQuote(code, { onDemand: true }));
   }
 
   /** 访客要看某个品种的分钟线：和轮询共用同一份快照，够新就不再取。 */
-  async kline(code: string): Promise<KlineSnapshot> {
+  async kline(code: string, admit?: () => void): Promise<KlineSnapshot> {
     const snap = this.klines.get(code);
     if (snap && Date.now() - snap.at < KLINE_FRESH_MS) return snap;
-    return this.onDemand('kline', code, snap, () => this.fetchKline(code, { onDemand: true }));
+    return this.onDemand('kline', code, snap, admit, () => this.fetchKline(code, { onDemand: true }));
   }
 
   /** 取不到时，有旧快照就先给旧的（自带时间，页面看得出有多旧）；上游刚说过没有这个品种，就不再问第二遍。 */
-  private async onDemand<T>(kind: 'quote' | 'kline', code: string, stale: T | undefined, fetch: () => Promise<T>): Promise<T> {
+  private async onDemand<T>(
+    kind: 'quote' | 'kline',
+    code: string,
+    stale: T | undefined,
+    admit: (() => void) | undefined,
+    fetch: () => Promise<T>,
+  ): Promise<T> {
     try {
       const rest = this.benched.get(`${kind}:${code}`);
       if (rest && rest.until > Date.now() && isCodeProblem(rest.err)) throw rest.err;
+      if (!this.inflight.has(`${kind}:${code}`)) admit?.();
       return await fetch();
     } catch (err) {
       if (stale !== undefined) return stale;
       throw err;
     }
+  }
+
+  /** 从缓冲区里翻更早的快讯和资讯；翻不到返回 null，再由调用方决定要不要问上游。 */
+  olderFlash(before: number): { items: FlashItem[]; next: number } | null {
+    return pageBefore(this.flashes, before, this.unbrokenSince.flash, 30);
+  }
+
+  olderNews(before: number): { items: NewsItem[]; next: number } | null {
+    return pageBefore(this.news, before, this.unbrokenSince.news, 20);
   }
 
   // ── 各任务 ────────────────────────────────────────────────────
@@ -416,12 +457,12 @@ export class Scheduler {
     if (!this.ledger.canSpend('get_quote')) return config.poll.quote.max;
 
     const codes = this.available('quote', this.targetCodes());
-    const code = codes.find((c) => !this.quotes.has(c)) ?? this.pickStalest(codes, 'seededAt');
+    const code = codes.find((c) => this.cold(c)) ?? this.pickStalest(codes, 'seededAt');
     if (!code) return 5_000;
     await this.tolerate('quote', code, this.fetchQuote(code));
 
     // 还有没播种的品种就继续冲刺
-    const cold = this.available('quote', codes).some((c) => !this.quotes.has(c));
+    const cold = this.available('quote', codes).some((c) => this.cold(c));
     return cold ? COLD_START_MS : this.pace('quote');
   }
 
@@ -506,6 +547,7 @@ export class Scheduler {
     if (!this.ledger.canSpend('list_flash')) return config.poll.flash.max;
     const { items } = await this.jin10.listFlash();
     this.noteSuccess();
+    this.noteContinuity('flash', items, items.some((f) => this.flashSeen.has(flashKey(f))));
     const fresh = takeFresh(items, this.flashSeen, flashKey, 2_500);
     if (fresh.length) {
       mergeLatest(this.flashes, fresh, 500);
@@ -519,12 +561,19 @@ export class Scheduler {
     if (!this.ledger.canSpend('list_news')) return config.poll.news.max;
     const { items } = await this.jin10.listNews();
     this.noteSuccess();
+    this.noteContinuity('news', items, items.some((n) => this.newsSeen.has(n.id)));
     const fresh = takeFresh(items, this.newsSeen, (n) => n.id, 1_000);
     if (fresh.length) {
       mergeLatest(this.news, fresh, 200);
       this.bus.broadcast({ type: 'news', items: fresh, at: Date.now() });
     }
     return this.pace('news');
+  }
+
+  /** 新取到的一页和已有内容没有任何重叠，说明中间漏了：连续的部分只能从这一页最早的一条算起。 */
+  private noteContinuity(feed: 'flash' | 'news', page: Array<{ time: string }>, overlaps: boolean): void {
+    if (!page.length || overlaps) return;
+    this.unbrokenSince[feed] = Math.min(...page.map((item) => parseTime(item.time)).filter(Number.isFinite));
   }
 
   private async tickCalendar(): Promise<number> {

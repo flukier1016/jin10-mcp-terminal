@@ -1,116 +1,54 @@
+import type { Server } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import express from 'express';
-import compression from 'compression';
 
-import { config, assertConfig, wisburgEnabled } from './config.js';
-import { McpClient } from './mcp/client.js';
-import { Jin10Service, TOOLS, type Jin10Client } from './mcp/jin10.js';
-import { DemoJin10Client } from './mcp/demo.js';
-import { WisburgService, WISBURG_TOOLS } from './mcp/wisburg.js';
-import { QuotaLedger } from './core/quota.js';
-import { securityHeaders } from './core/security.js';
+import { createApp } from './app.js';
+import { assertConfig, config, wisburgEnabled } from './config.js';
 import { StreamBus } from './core/bus.js';
+import { QuotaLedger } from './core/quota.js';
 import { Scheduler } from './core/scheduler.js';
-import { UNIVERSE, REGION_LABEL, ASSET_LABEL, CORE_CODES, type Scope } from './core/universe.js';
-import { createApiRouter } from './routes/api.js';
-import { createStreamRouter } from './routes/stream.js';
-import { createResearchRouter } from './routes/research.js';
-import { createReportRouter } from './routes/report.js';
-import { createTopicRouter } from './routes/topic.js';
-import { createMatrixRouter } from './routes/matrix.js';
 import { ResearchMatrix } from './matrix/store.js';
 import { WisburgMatrixSync } from './matrix/sync.js';
+import { McpClient } from './mcp/client.js';
+import { DemoJin10Client } from './mcp/demo.js';
+import { Jin10Service, TOOLS } from './mcp/jin10.js';
+import { WisburgService, WISBURG_TOOLS } from './mcp/wisburg.js';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const webDist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../web/dist');
+
+/** 容器平台通常只等 10 秒就强杀，赶在那之前自己退出。 */
+const SHUTDOWN_LIMIT_MS = 8_000;
 
 async function main(): Promise<void> {
   assertConfig();
-  const matrix = new ResearchMatrix(config.matrix.dbPath, { readOnly: config.matrix.readOnly });
-  let stopMatrixSync = false;
-  let matrixSyncPromise: Promise<unknown> | null = null;
+  const matrix = openMatrix();
 
   // ── 数据源 1：金十数据（实时行情 / 快讯 / 资讯 / 日历） ──────────
-  let jin10Mcp: McpClient | null = null;
-  let jin10Client: Jin10Client;
-  if (config.demoMode) {
-    jin10Client = new DemoJin10Client();
-    log('演示模式已启用：使用本地确定性数据，不连接金十或智堡');
-  } else {
-    jin10Mcp = new McpClient({
-      url: config.jin10.url,
-      token: config.jin10.token,
-      protocolVersion: config.jin10.protocolVersion,
-      clientName: 'jin10-mcp-terminal',
-      clientVersion: '1.0.0',
-    });
-    jin10Client = jin10Mcp;
-    wireLogs(jin10Mcp, '金十');
-
-    const [tools, resources] = await Promise.all([jin10Mcp.listTools(), jin10Mcp.listResources()]);
-    log(`金十工具 ${tools.length} 个: ${tools.map((t) => t.name).join(', ')}`);
-    log(`金十资源 ${resources.length} 个: ${resources.map((r) => r.uri).join(', ')}`);
-    const missing = TOOLS.filter((t) => !tools.some((x) => x.name === t));
-    if (missing.length) log(`⚠️  金十缺少预期工具: ${missing.join(', ')}`);
-  }
-
-  const jin10Ledger = new QuotaLedger(
+  const jin10Mcp = config.demoMode ? null : connect('金十', config.jin10);
+  if (!jin10Mcp) log('演示模式已启用：使用本地确定性数据，不连接金十或智堡');
+  const ledger = new QuotaLedger(
     config.quota.dailyLimit,
     config.quota.reserveRatio,
     config.quota.sustainHours,
     path.join(config.stateDir, config.demoMode ? 'demo-quota.json' : 'jin10-quota.json'),
     config.quota.onDemandRatio,
   );
-  const jin10 = new Jin10Service(jin10Client, jin10Ledger);
+  const jin10 = new Jin10Service(jin10Mcp ?? new DemoJin10Client(), ledger);
   const bus = new StreamBus();
-  const scheduler = new Scheduler(jin10, jin10Ledger, bus, log);
-  scheduler.start();
-
-  if (jin10Mcp) {
-    jin10Mcp.on('notification', (method: string, params: unknown) => {
-      log(`金十通知: ${method}`);
-      if (method === 'notifications/resources/list_changed') {
-        scheduler.refreshCodes();
-      } else if (method === 'notifications/message') {
-        log(`金十日志: ${JSON.stringify(params).slice(0, 300)}`);
-      }
-    });
-    jin10Mcp.openNotificationStream();
-    await jin10Mcp.setLogLevel('info').catch(() => undefined);
-  }
+  const scheduler = new Scheduler(jin10, ledger, bus, log);
 
   // ── 数据源 2：智堡 Wisburg（研报 / 文章 / 市场日报 / 图表） ──────
-  let wisburg: WisburgService | null = null;
-  let wisburgLedger: QuotaLedger | null = null;
-  let wisburgMcp: McpClient | null = null;
-  if (wisburgEnabled()) {
-    wisburgMcp = new McpClient({
-      url: config.wisburg.url,
-      token: config.wisburg.token,
-      protocolVersion: config.wisburg.protocolVersion,
-      clientName: 'jin10-mcp-terminal',
-      clientVersion: '1.0.0',
-    });
-    wireLogs(wisburgMcp, '智堡');
-    try {
-      const wt = await wisburgMcp.listTools();
-      log(`智堡工具 ${wt.length} 个: ${wt.map((t) => t.name).join(', ')}`);
-      const miss = WISBURG_TOOLS.filter((t) => !wt.some((x) => x.name === t));
-      if (miss.length) log(`⚠️  智堡缺少预期工具: ${miss.join(', ')}`);
-      wisburgLedger = new QuotaLedger(
-        config.wisburg.dailyLimit,
-        config.quota.reserveRatio,
-        config.quota.sustainHours,
-        path.join(config.stateDir, 'wisburg-quota.json'),
-      );
-      wisburg = new WisburgService(wisburgMcp, wisburgLedger);
-    } catch (err) {
-      // 智堡不可用不应拖垮金十终端
-      log(`⚠️  智堡接入失败，该模块已停用: ${err instanceof Error ? err.message : String(err)}`);
-      await wisburgMcp.close().catch(() => undefined);
-      wisburgMcp = null;
-    }
-  } else {
+  const wisburgMcp = wisburgEnabled() ? connect('智堡', config.wisburg) : null;
+  const wisburgLedger = new QuotaLedger(
+    config.wisburg.dailyLimit,
+    config.quota.reserveRatio,
+    config.quota.sustainHours,
+    wisburgMcp ? path.join(config.stateDir, 'wisburg-quota.json') : undefined,
+  );
+  const wisburg = wisburgMcp
+    ? { service: new WisburgService(wisburgMcp, wisburgLedger), ledger: wisburgLedger }
+    : null;
+  if (!wisburg) {
     log(
       config.demoMode
         ? '演示模式下智堡实时研究模块已停用'
@@ -121,155 +59,124 @@ async function main(): Promise<void> {
   }
 
   // ── HTTP ────────────────────────────────────────────────────────
-  const app = express();
-  app.disable('x-powered-by');
-  app.set('trust proxy', 1);
-  app.use(securityHeaders);
+  const app = createApp({ jin10, ledger, scheduler, bus, matrix, wisburg, webDist, log });
+  // 先占住端口再开始轮询：端口被另一个实例占着时直接退出，不能一边打不开页面一边花额度
+  const server = await new Promise<Server>((resolve, reject) => {
+    const s = app.listen(config.port, config.host, (err?: Error) => (err ? reject(err) : resolve(s)));
+  }).catch((err: unknown) => {
+    matrix?.close();
+    throw err;
+  });
+  scheduler.start();
 
-  // SSE 必须绕过压缩，否则事件会被 gzip 缓冲住失去实时性
-  app.use(
-    compression({
-      filter: (req, res) => (req.path.startsWith('/api/stream') ? false : compression.filter(req, res)),
-    }),
+  const cov = scheduler.coverage();
+  log(`金十实时终端已启动 → http://localhost:${config.port}（监听 ${config.host}）`);
+  log(
+    `额度策略: 每工具 ${config.quota.dailyLimit}/天，保留 ${Math.round(config.quota.reserveRatio * 100)}%，` +
+      `铺满 ${config.quota.sustainHours}h ⇒ 行情 ${Math.round(cov.quoteIntervalMs / 1000)}s/次、K线 ${Math.round(cov.klineIntervalMs / 1000)}s/次`,
   );
-  app.use(express.json({ limit: '64kb' }));
+  log(`覆盖 ${cov.codes} 个品种，普通品种整轮刷新约 ${Math.round(cov.cycleMs / 60000)} 分钟；24/7 常驻=${config.quota.pollWhenIdle}`);
 
-  if (config.corsOrigins.length) {
-    app.use((req, res, next) => {
-      const requestOrigin = req.headers.origin?.replace(/\/+$/, '');
-      const allowAll = config.corsOrigins.includes('*');
-      const allowed = allowAll ? '*' : requestOrigin && config.corsOrigins.includes(requestOrigin) ? requestOrigin : '';
-      if (allowed) {
-        res.setHeader('Access-Control-Allow-Origin', allowed);
-        res.setHeader('Vary', 'Origin');
-        res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
-        res.setHeader('Access-Control-Allow-Methods', 'GET,POST,OPTIONS');
+  if (jin10Mcp) {
+    jin10Mcp.on('notification', (method: string, params: unknown) => {
+      log(`金十通知: ${method}`);
+      if (method === 'notifications/resources/list_changed') {
+        scheduler.refreshCodes();
+      } else if (method === 'notifications/message') {
+        log(`金十日志: ${JSON.stringify(params).slice(0, 300)}`);
       }
-      if (req.method === 'OPTIONS') return allowed ? res.sendStatus(204) : res.sendStatus(403);
-      next();
+    });
+    void introduce(jin10Mcp, '金十', TOOLS).then((ok) => {
+      jin10Mcp.openNotificationStream();
+      return ok ? jin10Mcp.setLogLevel('info').catch(() => undefined) : undefined;
     });
   }
+  if (wisburgMcp) void introduce(wisburgMcp, '智堡', WISBURG_TOOLS);
 
-  /** 总览宇宙的分类元数据，前端据此做地区/品种汇总。 */
-  app.get('/api/universe', (_req, res) => {
-    res.json({
-      ok: true,
-      data: {
-        instruments: UNIVERSE,
-        core: CORE_CODES,
-        regions: REGION_LABEL,
-        assets: ASSET_LABEL,
-        coverage: scheduler.coverage(),
-        sources: { jin10: !config.demoMode, wisburg: wisburg !== null, demo: config.demoMode },
-      },
-    });
-  });
-
-  /**
-   * 切换覆盖范围。
-   * core = 只盯核心 9 品种，每个约 5 分钟刷新（24/7 额度下的理论上限）
-   * full = 覆盖全部 33 品种，核心更快、长尾更慢
-   */
-  app.post('/api/scope', (req, res) => {
-    const next = (req.body as { scope?: string } | undefined)?.scope;
-    if (next !== 'core' && next !== 'full') {
-      return res.status(400).json({ ok: false, error: { message: 'scope 必须是 core 或 full' } });
-    }
-    scheduler.scope = next as Scope;
-    log(`覆盖范围切换为 ${next}`);
-    res.json({ ok: true, data: scheduler.coverage() });
-  });
-
-  app.use('/api', createStreamRouter(bus, scheduler));
-  app.use('/api', createReportRouter(scheduler, wisburg));
-  app.use('/api', createTopicRouter(jin10, wisburg, scheduler));
-  app.use(
-    '/api/matrix',
-    createMatrixRouter(matrix, {
-      publicContent: config.matrix.publicContent,
-      adminToken: config.matrix.adminToken,
-    }),
-  );
-  if (wisburg && wisburgLedger) {
-    app.use('/api/research', createResearchRouter(wisburg, wisburgLedger));
-  } else {
-    app.use('/api/research', (_req, res) =>
-      res.status(410).json({
-        ok: false,
-        error: { kind: 'retired', message: '智堡实时连接已关闭；历史缓存请使用 /api/matrix' },
-      }),
-    );
-  }
-  app.use('/api', createApiRouter(jin10, scheduler));
-
-  // 生产环境由同一进程托管前端构建产物，Railway 上只需要一个服务
-  const webDist = path.resolve(__dirname, '../../web/dist');
-  app.use(express.static(webDist, { maxAge: '1h', index: false }));
-  app.get(/^\/(?!api\/).*/, (_req, res) => {
-    res.sendFile(path.join(webDist, 'index.html'), (err) => {
-      if (err) res.status(404).type('text/plain').send('前端尚未构建，请先执行 npm run build');
-    });
-  });
-
-  const server = app.listen(config.port, config.host, () => {
-    const cov = scheduler.coverage();
-    log(`金十实时终端已启动 → http://localhost:${config.port}（监听 ${config.host}）`);
-    log(
-      `额度策略: 每工具 ${config.quota.dailyLimit}/天，保留 ${Math.round(config.quota.reserveRatio * 100)}%，` +
-        `铺满 ${config.quota.sustainHours}h ⇒ 行情 ${Math.round(cov.quoteIntervalMs / 1000)}s/次、K线 ${Math.round(cov.klineIntervalMs / 1000)}s/次`,
-    );
-    log(`覆盖 ${cov.codes} 个品种，普通品种整轮刷新约 ${Math.round(cov.cycleMs / 60000)} 分钟；24/7 常驻=${config.quota.pollWhenIdle}`);
-  });
-  server.headersTimeout = 0;
-  server.requestTimeout = 0;
-
-  if (config.matrix.autoSync && wisburg && wisburgLedger) {
-    const sync = new WisburgMatrixSync(wisburg, wisburgLedger, matrix);
-    matrixSyncPromise = sync
-      .run({
-        pageSize: config.matrix.pageSize,
-        maxPagesPerSource: config.matrix.maxPagesPerSource,
-        maxTotalDetails: config.matrix.maxTotalDetails,
-        maxReportDetails: config.matrix.maxReportDetails,
-        maxArticleDetails: config.matrix.maxArticleDetails,
-        concurrency: config.matrix.concurrency,
-        shouldStop: () => stopMatrixSync,
-        onProgress: (event) => {
-          if (event.phase === 'done' || event.failed || event.completed || event.calls % 10 === 0) {
-            log(`Matrix ${event.phase}: ${event.message}`);
-          }
-        },
-      })
-      .then((result) => log(`Matrix 自动同步完成: ${JSON.stringify(result)}`))
-      .catch((error) => log(`⚠️  Matrix 自动同步失败: ${error instanceof Error ? error.message : String(error)}`));
-  }
+  let stopMatrixSync = false;
+  const matrixSync =
+    config.matrix.autoSync && !config.matrix.readOnly && matrix && wisburg
+      ? syncMatrix(new WisburgMatrixSync(wisburg.service, wisburg.ledger, matrix), () => stopMatrixSync)
+      : null;
 
   let shuttingDown = false;
   const shutdown = async (sig: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
     log(`收到 ${sig}，正在退出…`);
+    setTimeout(() => process.exit(0), SHUTDOWN_LIMIT_MS).unref();
     stopMatrixSync = true;
     scheduler.stop();
     bus.closeAll();
-    await matrixSyncPromise?.catch(() => undefined);
-    await jin10Mcp?.close();
-    await wisburgMcp?.close();
-    matrix.close();
-    server.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), 3_000).unref();
+    const closed = new Promise((resolve) => server.close(resolve));
+    await matrixSync;
+    await Promise.allSettled([closed, jin10Mcp?.close(), wisburgMcp?.close()]);
+    matrix?.close();
+    process.exit(0);
   };
   process.on('SIGTERM', () => void shutdown('SIGTERM'));
   process.on('SIGINT', () => void shutdown('SIGINT'));
 }
 
-function wireLogs(client: McpClient, tag: string): void {
+/** 研究矩阵打不开（文件缺失、损坏、权限不对）不应拖垮行情终端：停用这一块，日志里写明原因。 */
+function openMatrix(): ResearchMatrix | null {
+  try {
+    return new ResearchMatrix(config.matrix.dbPath, { readOnly: config.matrix.readOnly });
+  } catch (err) {
+    log(`⚠️  研究矩阵打不开，该模块已停用: ${err instanceof Error ? err.message : String(err)}`);
+    return null;
+  }
+}
+
+function connect(tag: string, source: { url: string; token: string; protocolVersion: string }): McpClient {
+  const client = new McpClient({
+    url: source.url,
+    token: source.token,
+    protocolVersion: source.protocolVersion,
+    clientName: 'jin10-mcp-terminal',
+    clientVersion: '1.0.0',
+  });
   client.on('status', (s: string) => log(`${tag} MCP 状态: ${s}`));
   client.on('reconnect', (why: string) => log(`${tag} MCP 会话重建: ${why}`));
   client.on('notifyStream', (s: string) => log(`${tag} MCP 推送流: ${s}`));
   client.on('ready', (info: { serverInfo?: { name?: string; version?: string } | null }) => {
     log(`${tag} MCP 就绪: ${info.serverInfo?.name ?? 'unknown'} v${info.serverInfo?.version ?? '?'}`);
   });
+  return client;
+}
+
+/** 核对一遍工具清单。连不上只记日志：页面照常打开，各条通道自己会一直重试。 */
+async function introduce(client: McpClient, tag: string, expected: readonly string[]): Promise<boolean> {
+  try {
+    const names = (await client.listTools()).map((t) => t.name);
+    log(`${tag}工具 ${names.length} 个: ${names.join(', ')}`);
+    const missing = expected.filter((name) => !names.includes(name));
+    if (missing.length) log(`⚠️  ${tag}缺少预期工具: ${missing.join(', ')}`);
+    return true;
+  } catch (err) {
+    log(`⚠️  ${tag}暂时连不上，会自动重试: ${err instanceof Error ? err.message : String(err)}`);
+    return false;
+  }
+}
+
+function syncMatrix(sync: WisburgMatrixSync, shouldStop: () => boolean): Promise<void> {
+  return sync
+    .run({
+      pageSize: config.matrix.pageSize,
+      maxPagesPerSource: config.matrix.maxPagesPerSource,
+      maxTotalDetails: config.matrix.maxTotalDetails,
+      maxReportDetails: config.matrix.maxReportDetails,
+      maxArticleDetails: config.matrix.maxArticleDetails,
+      concurrency: config.matrix.concurrency,
+      shouldStop,
+      onProgress: (event) => {
+        if (event.phase === 'done' || event.failed || event.completed || event.calls % 10 === 0) {
+          log(`Matrix ${event.phase}: ${event.message}`);
+        }
+      },
+    })
+    .then(({ stats: _stats, ...result }) => log(`Matrix 自动同步结束: ${JSON.stringify(result)}`))
+    .catch((err) => log(`⚠️  Matrix 自动同步失败: ${err instanceof Error ? err.message : String(err)}`));
 }
 
 function log(msg: string): void {

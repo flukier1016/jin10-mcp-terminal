@@ -2,6 +2,7 @@ import '../test-support/env.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { config } from '../dist/config.js';
 import { UNIVERSE, weightOf } from '../dist/core/universe.js';
 import { McpToolError, McpTransportError } from '../dist/mcp/client.js';
 import { bar, beijing, offline, simulate } from '../test-support/sim.mjs';
@@ -336,6 +337,72 @@ test('额度快照只在用量变化时推，没变化也至少一分钟一次',
   assert.ok(sent.length >= 10 && sent.length <= 50, `10 分钟推了 ${sent.length} 次`);
   assert.equal(sent.at(-1).coverage.codes, UNIVERSE.length);
   assert.equal(sent.at(-1).quota.tools.find((x) => x.tool === 'get_quote').used, s.count('get_quote'));
+});
+
+test('没人看就停的模式：离开期间零调用；隔很久回来，几分钟内把旧价全部换新', async (t) => {
+  config.quota.pollWhenIdle = false;
+  t.after(() => { config.quota.pollWhenIdle = true; });
+  const s = await sim(t, { start: beijing(8) });
+  await s.advance(10 * MIN);
+  assert.equal(s.calls.filter((c) => c.tool !== 'codes').length, 0, '一直没人就一直不花额度');
+
+  const first = s.connect();
+  await s.advance(5 * MIN);
+  assert.equal(s.scheduler.quotes.size, UNIVERSE.length);
+  first.close();
+  await s.advance(10_000);
+  const left = s.calls.length;
+  await s.advance(3 * HOUR);
+  assert.ok(s.calls.length - left <= 1, '离开之后不再轮询');
+
+  const back = Date.now();
+  s.connect();
+  await s.advance(2 * MIN);
+  const stale = [...s.scheduler.quotes.values()].filter((q) => q.seededAt < back);
+  assert.equal(stale.length, 0, `还有 ${stale.length} 个品种是三小时前的价`);
+});
+
+test('没人看就停的模式：短时间内反复进出，不会每次都重取一整轮', async (t) => {
+  config.quota.pollWhenIdle = false;
+  t.after(() => { config.quota.pollWhenIdle = true; });
+  const s = await sim(t, { start: beijing(8) });
+  s.connect().close();
+  const page = s.connect();
+  await s.advance(5 * MIN);
+  page.close();
+  const before = s.count('get_quote');
+  for (let i = 0; i < 20; i++) {
+    const visit = s.connect();
+    await s.advance(20_000);
+    visit.close();
+    await s.advance(40_000);
+  }
+  assert.ok(s.count('get_quote') - before <= 25, `20 分钟里进出 20 次，多花了 ${s.count('get_quote') - before} 次`);
+});
+
+test('翻更早的快讯先从缓冲区里找；上游断过一段时间，断档之前的内容不能冒充连续', async (t) => {
+  let page = [];
+  const item = (minute) => ({ id: `m${minute}`, content: `第${minute}分钟`, time: new Date(beijing(9, minute)).toISOString(), url: '' });
+  const range = (from, to) => Array.from({ length: from - to + 1 }, (_, i) => item(from - i));
+  const s = await sim(t, { start: beijing(10), reply: (tool) => (tool === 'list_flash' ? { items: page, next_cursor: 'x', has_more: true } : undefined) });
+  const ids = (result) => result?.items.map((i) => i.id) ?? null;
+
+  page = range(20, 1);
+  await s.advance(2 * MIN);
+  assert.equal(s.scheduler.flashes.length, 20);
+  assert.deepEqual(ids(s.scheduler.olderFlash(beijing(9, 5))), ['m5', 'm4', 'm3', 'm2', 'm1']);
+  assert.equal(s.scheduler.olderFlash(beijing(9, 1)), null, '翻到头就交给上游');
+  assert.equal(s.scheduler.olderFlash(NaN), null, '上游自己发的游标不由本地处理');
+
+  page = range(25, 6); // 正常衔接
+  await s.advance(2 * MIN);
+  assert.equal(ids(s.scheduler.olderFlash(beijing(9, 25))).length, 25);
+
+  page = range(59, 40); // 26 到 39 分钟的漏掉了
+  await s.advance(2 * MIN);
+  assert.equal(s.scheduler.flashes.length, 45);
+  assert.deepEqual(ids(s.scheduler.olderFlash(beijing(9, 42))), ['m42', 'm41', 'm40'], '只给到断档为止');
+  assert.equal(s.scheduler.olderFlash(beijing(9, 40)), null);
 });
 
 test('停止之后不再有任何调用', async (t) => {

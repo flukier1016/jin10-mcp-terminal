@@ -1,16 +1,19 @@
-import { Router } from 'express';
+import { Router, type Request } from 'express';
 import type { Jin10Service } from '../mcp/jin10.js';
 import type { WisburgService } from '../mcp/wisburg.js';
 import type { Scheduler } from '../core/scheduler.js';
 import { TtlCache } from '../core/cache.js';
+import { flashKey } from '../core/feed.js';
+import { parseTime } from '../core/time.js';
 import {
   TOPICS,
   TOPIC_BY_KEY,
   TOPIC_GROUP_LABEL,
   buildCompanyFacets,
   extractCompanies,
+  type CompanyFacet,
 } from '../core/topics.js';
-import { McpProtocolError, McpRateLimitError, McpToolError } from '../mcp/client.js';
+import { keywordOf, notFound, ok, type Guard } from './http.js';
 
 /** 合并时间线里的一条，来源用 source 区分。 */
 interface TimelineItem {
@@ -37,7 +40,19 @@ const KIND_LABEL: Record<TimelineItem['kind'], string> = {
   news: '金十资讯',
 };
 
-const TTL = { topic: 5 * 60_000, companies: 10 * 60_000 } as const;
+const TTL = {
+  topic: 5 * 60_000,
+  companies: 10 * 60_000,
+  /** 有来源没取到时只短暂复用，好让它尽快补上。 */
+  partial: 30_000,
+} as const;
+
+interface Timeline {
+  items: TimelineItem[];
+  counts: Record<string, number>;
+  /** 这次没取到的来源，如实告诉页面，免得把“没取到”看成“没有消息”。 */
+  missing: string[];
+}
 
 /**
  * 主题工作台。
@@ -52,10 +67,21 @@ export function createTopicRouter(
   jin10: Jin10Service,
   wisburg: WisburgService | null,
   scheduler: Scheduler,
+  guard: Guard,
 ): Router {
   const router = Router();
   const cache = new TtlCache();
-  const ok = <T>(data: T) => ({ ok: true as const, data });
+
+  /** 同一个词只搜一次；残缺的结果缩短有效期。 */
+  const cached = async <T extends { missing: string[] }>(req: Request, key: string, ttl: number, load: () => Promise<T>) => {
+    const data = await cache.wrap(key, ttl, async () => {
+      guard(req);
+      const fresh = await load();
+      return { ...fresh, at: Date.now() };
+    });
+    if (data.missing.length && Date.now() - data.at < TTL.partial) cache.set(key, data, TTL.partial - (Date.now() - data.at));
+    return data;
+  };
 
   router.get('/topics', (_req, res) => {
     res.json(
@@ -74,176 +100,141 @@ export function createTopicRouter(
   });
 
   /** 单个主题的合并时间线。也支持 ?q= 直接搜任意关键词（公司维度复用这条）。 */
-  router.get('/topic/:key', async (req, res, next) => {
-    try {
-      const key = String(req.params.key);
-      const custom = String(req.query.q ?? '').trim();
-      const topic = TOPIC_BY_KEY.get(key);
+  router.get('/topic/:key', async (req, res) => {
+    const custom = keywordOf(req.query.q);
+    const topic = TOPIC_BY_KEY.get(req.params.key);
+    if (!topic && !custom) throw notFound('没有这个主题');
+    const keyword = custom || topic!.keywords[0]!;
 
-      if (!topic && !custom) {
-        return res.status(404).json({ ok: false, error: { message: `未知主题 ${key}` } });
-      }
-      const keyword = custom || topic!.keywords[0]!;
-      const code = topic?.code;
+    const { items, counts, missing } = await cached(req, `topic:${keyword.toLowerCase()}`, TTL.topic, () =>
+      gather(jin10, wisburg, keyword),
+    );
 
-      const data = await cache.wrap(`topic:${key}:${keyword}`, TTL.topic, async () => {
-        const items = await gather(jin10, wisburg, keyword);
-        return {
-          key,
-          keyword,
-          label: topic?.label ?? custom,
-          ...(code ? { code } : {}),
-          items,
-          counts: countBy(items),
-        };
-      });
-
-      // 报价不进缓存，始终取调度器里的最新快照
-      const quote = code ? scheduler.quotes.get(code) : undefined;
-      res.json(ok({ ...data, quote: quote ? { ...quote.quote, _at: quote.at } : null }));
-    } catch (err) {
-      next(err);
-    }
+    // 报价不进缓存，始终取调度器里的最新快照
+    const code = topic?.code;
+    const quote = code ? scheduler.quotes.get(code) : undefined;
+    res.json(
+      ok({
+        key: req.params.key,
+        keyword,
+        label: topic?.label ?? custom,
+        ...(code ? { code } : {}),
+        items,
+        counts,
+        missing,
+        quote: quote ? { ...quote.quote, _at: quote.at } : null,
+      }),
+    );
   });
 
   /** 公司分面：从最近的企业研究 + 电话会纪要标题里抽取并按频次排序。 */
-  router.get('/companies', async (_req, res, next) => {
+  router.get('/companies', async (req, res) => {
     if (!wisburg) return res.json(ok({ scanned: 0, facets: [] }));
-    try {
-      const data = await cache.wrap('companies', TTL.companies, async () => {
-        const [company, calls] = await Promise.all([
-          wisburg.listReports('company', { first: 60 }).catch(() => null),
-          wisburg.listReports('ec', { first: 40 }).catch(() => null),
-        ]);
-        const merged = [
-          ...(company?.items ?? []).map((i) => ({ ...i, category: 'company' })),
-          ...(calls?.items ?? []).map((i) => ({ ...i, category: 'ec' })),
-        ];
-        const facets = buildCompanyFacets(merged);
-        return {
-          scanned: merged.length,
-          // 只出现一次且没进词典的候选噪声大，压到后面但不丢
-          facets: facets.slice(0, 60),
-        };
-      });
-      res.json(ok(data));
-    } catch (err) {
-      next(err);
-    }
+    const { scanned, facets } = await cached(req, 'companies', TTL.companies, () => scanCompanies(wisburg));
+    return res.json(ok({ scanned, facets }));
   });
-
-  router.use(
-    (
-      err: unknown,
-      _req: import('express').Request,
-      res: import('express').Response,
-      _next: import('express').NextFunction,
-    ) => {
-      if (err instanceof McpRateLimitError) {
-        return res.status(429).json({ ok: false, error: { kind: 'rate_limit', tool: err.tool, message: err.detail } });
-      }
-      if (err instanceof McpToolError) {
-        return res.status(502).json({ ok: false, error: { kind: 'tool', tool: err.tool, message: err.detail } });
-      }
-      if (err instanceof McpProtocolError) {
-        return res.status(502).json({ ok: false, error: { kind: 'protocol', code: err.code, message: err.message } });
-      }
-      res
-        .status(500)
-        .json({ ok: false, error: { kind: 'internal', message: err instanceof Error ? err.message : String(err) } });
-    },
-  );
 
   return router;
 }
 
-/** 五路并发搜索，任一路失败不影响其它路。 */
-async function gather(
-  jin10: Jin10Service,
-  wisburg: WisburgService | null,
-  keyword: string,
-): Promise<TimelineItem[]> {
-  const tasks: Array<Promise<TimelineItem[]>> = [
-    jin10
-      .searchFlash(keyword)
-      .then((p) =>
-        (p.items ?? []).slice(0, 25).map((f) => ({
-          id: f.id ?? f.url,
-          source: 'jin10' as const,
-          kind: 'flash' as const,
-          kindLabel: KIND_LABEL.flash,
-          title: f.content,
-          time: f.time,
-          ts: Date.parse(f.time) || 0,
-          url: f.url,
-        })),
-      )
-      .catch(() => []),
-
-    jin10
-      .searchNews(keyword)
-      .then((p) =>
-        (p.items ?? []).slice(0, 12).map((n) => ({
-          id: n.id,
-          source: 'jin10' as const,
-          kind: 'news' as const,
-          kindLabel: KIND_LABEL.news,
-          title: n.title,
-          ...(n.introduction ? { summary: n.introduction } : {}),
-          time: n.time,
-          ts: Date.parse(n.time) || 0,
-          url: n.url,
-        })),
-      )
-      .catch(() => []),
-  ];
-
-  if (wisburg) {
-    const wis = (
-      kind: 'report' | 'company' | 'feed',
-      p: Promise<{ items: Array<{ id: string; title: string; time: string; summary?: string }> }>,
-      category: string,
-    ) =>
-      p
-        .then((r) =>
-          (r.items ?? []).slice(0, 15).map((i) => ({
-            id: i.id,
-            source: 'wisburg' as const,
-            kind,
-            kindLabel: KIND_LABEL[kind],
-            title: i.title,
-            ...(i.summary ? { summary: i.summary } : {}),
-            time: i.time,
-            ts: Date.parse(i.time) || 0,
-            category,
-            companies: extractCompanies(i.title),
-          })),
-        )
-        .catch(() => [] as TimelineItem[]);
-
-    tasks.push(
-      wis('report', wisburg.listReports('ib', { first: 15, query: keyword }), 'ib'),
-      wis('company', wisburg.listReports('company', { first: 15, query: keyword }), 'company'),
-      wis('feed', wisburg.listFeed({ first: 15, query: keyword }), 'ib'),
-    );
-  }
-
-  const all = (await Promise.all(tasks)).flat();
-
-  // 同一条内容可能同时出现在资讯流与投行研报里（id 相同），按 source+id 去重
-  const seen = new Set<string>();
-  const out: TimelineItem[] = [];
-  for (const it of all) {
-    const k = `${it.source}:${it.id}`;
-    if (seen.has(k)) continue;
-    seen.add(k);
-    out.push(it);
-  }
-  return out.sort((a, b) => b.ts - a.ts);
+/** 几个来源并发取，个别失败就用剩下的；全都失败才算失败，把原因抛给错误出口。 */
+async function settle<T>(sources: Array<[name: string, work: Promise<T[]>]>): Promise<{ values: T[]; missing: string[] }> {
+  const settled = await Promise.allSettled(sources.map(([, work]) => work));
+  const values: T[] = [];
+  const missing: string[] = [];
+  let reason: unknown;
+  settled.forEach((result, i) => {
+    if (result.status === 'fulfilled') values.push(...result.value);
+    else {
+      missing.push(sources[i]![0]);
+      reason ??= result.reason;
+    }
+  });
+  if (missing.length === sources.length) throw reason;
+  return { values, missing };
 }
 
-function countBy(items: TimelineItem[]): Record<string, number> {
-  const c: Record<string, number> = {};
-  for (const i of items) c[i.kind] = (c[i.kind] ?? 0) + 1;
-  return c;
+async function scanCompanies(
+  wisburg: WisburgService,
+): Promise<{ scanned: number; facets: CompanyFacet[]; missing: string[] }> {
+  const titles = async (category: 'company' | 'ec', first: number) =>
+    (await wisburg.listReports(category, { first })).items.map((i) => ({ ...i, category }));
+  const { values, missing } = await settle([
+    ['企业研究', titles('company', 60)],
+    ['电话会纪要', titles('ec', 40)],
+  ]);
+  // 只出现一次且没进词典的候选噪声大，压到后面但不丢
+  return { scanned: values.length, facets: buildCompanyFacets(values).slice(0, 60), missing };
+}
+
+/** 最多五路并发搜索，合并成一条时间线。 */
+async function gather(jin10: Jin10Service, wisburg: WisburgService | null, keyword: string): Promise<Timeline> {
+  const stamp = (time: string) => parseTime(time) || 0;
+
+  const flash = async (): Promise<TimelineItem[]> =>
+    (await jin10.searchFlash(keyword)).items.slice(0, 25).map((f) => ({
+      id: flashKey(f),
+      source: 'jin10',
+      kind: 'flash',
+      kindLabel: KIND_LABEL.flash,
+      title: f.content,
+      time: f.time,
+      ts: stamp(f.time),
+      url: f.url,
+    }));
+
+  const news = async (): Promise<TimelineItem[]> =>
+    (await jin10.searchNews(keyword)).items.slice(0, 12).map((n) => ({
+      id: n.id,
+      source: 'jin10',
+      kind: 'news',
+      kindLabel: KIND_LABEL.news,
+      title: n.title,
+      ...(n.introduction ? { summary: n.introduction } : {}),
+      time: n.time,
+      ts: stamp(n.time),
+      url: n.url,
+    }));
+
+  const research = async (
+    kind: 'report' | 'company' | 'feed',
+    category: 'ib' | 'company',
+    work: Promise<{ items: Array<{ id: string; title: string; time: string; summary?: string }> }>,
+  ): Promise<TimelineItem[]> =>
+    (await work).items.slice(0, 15).map((i) => ({
+      id: i.id,
+      source: 'wisburg',
+      kind,
+      kindLabel: KIND_LABEL[kind],
+      title: i.title,
+      ...(i.summary ? { summary: i.summary } : {}),
+      time: i.time,
+      ts: stamp(i.time),
+      category,
+      companies: extractCompanies(i.title),
+    }));
+
+  const args = { first: 15, query: keyword };
+  const { values, missing } = await settle([
+    [KIND_LABEL.flash, flash()],
+    [KIND_LABEL.news, news()],
+    ...(wisburg
+      ? ([
+          [KIND_LABEL.report, research('report', 'ib', wisburg.listReports('ib', args))],
+          [KIND_LABEL.company, research('company', 'company', wisburg.listReports('company', args))],
+          [KIND_LABEL.feed, research('feed', 'ib', wisburg.listFeed(args))],
+        ] as Array<[string, Promise<TimelineItem[]>]>)
+      : []),
+  ]);
+
+  // 同一条内容可能同时出现在资讯流与投行研报里（id 相同），按 source+id 去重
+  const unique = new Map<string, TimelineItem>();
+  for (const item of values) {
+    const key = `${item.source}:${item.kind === 'news' ? 'news:' : ''}${item.id}`;
+    if (!unique.has(key)) unique.set(key, item);
+  }
+  const items = [...unique.values()].sort((a, b) => b.ts - a.ts);
+  const counts: Record<string, number> = {};
+  for (const { kind } of items) counts[kind] = (counts[kind] ?? 0) + 1;
+  return { items, counts, missing };
 }

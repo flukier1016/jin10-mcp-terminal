@@ -1,0 +1,358 @@
+import '../test-support/env.mjs';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+
+import { createApp } from '../dist/app.js';
+import { config } from '../dist/config.js';
+import { StreamBus } from '../dist/core/bus.js';
+import { QuotaLedger } from '../dist/core/quota.js';
+import { Scheduler } from '../dist/core/scheduler.js';
+import { UNIVERSE } from '../dist/core/universe.js';
+import { ResearchMatrix } from '../dist/matrix/store.js';
+import { McpAuthError, McpProtocolError, McpRateLimitError, McpToolError, McpTransportError } from '../dist/mcp/client.js';
+import { Jin10Service } from '../dist/mcp/jin10.js';
+import { WisburgService } from '../dist/mcp/wisburg.js';
+import { listen, until } from '../test-support/http.mjs';
+
+const START = Date.now();
+const at = (minutesAgo) => new Date(START - minutesAgo * 60_000).toISOString();
+const flash = (n) => ({ id: `f${n}`, content: `第${n}条快讯`, time: at(n), url: '' });
+const page = (items, next = null) => ({ items, next_cursor: next, has_more: next !== null });
+
+function answer(tool, args) {
+  switch (tool) {
+    case 'get_quote': return { code: args.code, name: args.code, time: at(0), open: '100', close: '101', high: '102', low: '99', volume: 1, ups_price: '1', ups_percent: '1.00' };
+    case 'get_kline': return { code: args.code, name: args.code, klines: Array.from({ length: args.count }, (_, i) => ({ time: (args.time ?? 1_780_000_000) - (args.count - i) * 60, open: '1', close: '2', high: '3', low: '0.5', volume: i })) };
+    case 'list_calendar': return [{ pub_time: '2026-12-25 21:30', star: 3, title: '美国GDP', previous: null, consensus: null, actual: null, revised: null, affect_txt: '' }];
+    case 'get_news': return { id: args.id, title: '标题', introduction: '', time: at(5), url: '', content: '正文' };
+    case 'list_flash': return page(Array.from({ length: 50 }, (_, i) => flash(i + 1)), 'upstream-cursor');
+    default: return page([]);
+  }
+}
+
+/** 真实的路由、调度器和账本，配上假的上游。poll=false 时后台不轮询，calls 里只有访客触发的调用。 */
+async function site(t, { reply = () => undefined, poll = false, research, matrix = null, limit = 1_500, webDist = '/nonexistent' } = {}) {
+  const calls = [];
+  const logs = [];
+  const client = {
+    async callTool(tool, args = {}) { calls.push({ tool, args }); return (await reply(tool, args)) ?? answer(tool, args); },
+    async readResource() { return UNIVERSE.map(({ code, label }) => ({ code, name: label })); },
+  };
+  const ledger = new QuotaLedger(limit, 0.1, 24, undefined, 0.3);
+  const jin10 = new Jin10Service(client, ledger);
+  const bus = new StreamBus();
+  const scheduler = new Scheduler(jin10, ledger, bus);
+  if (poll) scheduler.start();
+  else scheduler.codes = UNIVERSE.map(({ code, label }) => ({ code, name: label }));
+  t.after(() => scheduler.stop());
+  const wisburgLedger = new QuotaLedger(100, 0, 24);
+  const wisburg = research ? { service: new WisburgService({ callToolRaw: async (tool, args) => ({ content: [{ type: 'text', text: await research(tool, args) }] }) }, wisburgLedger), ledger: wisburgLedger } : null;
+  const base = await listen(t, createApp({ jin10, ledger, scheduler, bus, matrix, wisburg, webDist, log: (m) => logs.push(m) }));
+  const get = async (url, init) => {
+    const res = await fetch(base + url, init);
+    const text = await res.text();
+    let body = null;
+    try { body = JSON.parse(text); } catch { /* 不是 JSON */ }
+    return { status: res.status, headers: res.headers, text, body, data: body?.data, error: body?.error };
+  };
+  return { base, get, calls, logs, scheduler, ledger, count: (tool) => calls.filter((c) => c.tool === tool).length };
+}
+
+test('没有的接口回 JSON 的 404，不会把首页内容当成接口结果返回', async (t) => {
+  const { get } = await site(t);
+  for (const [url, init] of [['/api/nope'], ['/api/'], ['/api/scope'], ['/api/quotes', { method: 'POST' }], ['/api/research/nope'], ['/api/matrix/nope']]) {
+    const res = await get(url, init);
+    assert.equal(res.body?.ok, false, url);
+    assert.ok([404, 410, 503].includes(res.status), `${url} ${res.status}`);
+  }
+});
+
+test('格式坏掉的请求回 400 和一句人话，不带堆栈和请求原文', async (t) => {
+  const { get } = await site(t);
+  const json = (body) => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+  for (const [url, init] of [
+    ['/api/scope', json('{"scope": secret-text')],
+    ['/api/topic/%E0%A4%A'],
+    ['/api/kline/%3Cscript%3E'],
+    ['/api/scope', json('{"scope":"everything"}')],
+    ['/api/scope', json('{"scope":{"a":1}}')],
+    ['/api/scope', { method: 'POST' }],
+    ['/api/flash?cursor=NaN'],
+    ['/api/flash?cursor=a%0d%0aX'],
+    ['/api/flash/search'],
+    ['/api/flash/search?keyword=%20%20'],
+    [`/api/flash/search?keyword=${encodeURIComponent('长'.repeat(81))}`],
+    ['/api/news/search?keyword[a]=1'],
+    ['/api/news/..%2f..%2fetc%2fpasswd'],
+    ['/api/report?format=exe'],
+  ]) {
+    const res = await get(url, init);
+    assert.equal(res.status, 400, `${url} ${res.text.slice(0, 80)}`);
+    assert.equal(res.error.kind, 'bad_request', url);
+    assert.doesNotMatch(res.text, /secret-text|node_modules|at .*\.js|SyntaxError|URIError/, url);
+  }
+  const huge = await get('/api/scope', json(JSON.stringify({ scope: 'x'.repeat(80_000) })));
+  assert.equal(huge.status, 413);
+  assert.equal(huge.error.message, '请求体过大');
+});
+
+test('上游和内部报错都翻译成人话：不带地址、凭证、堆栈，细节只进日志', async (t) => {
+  let fault;
+  const { get, logs } = await site(t, { reply: () => { throw fault; } });
+  const secret = 'https://10.0.0.7:443/mcp?token=abcdef';
+  const cases = [
+    [new McpTransportError('unreachable', `connect ECONNREFUSED ${secret}`), 502, 'upstream'],
+    [new McpTransportError('timeout', `timeout ${secret}`), 504, 'timeout'],
+    [new McpTransportError('http', `429 ${secret}`, { status: 429, retryAfterMs: 7_000 }), 503, 'busy'],
+    [new McpAuthError(401), 502, 'auth'],
+    [new McpProtocolError({ code: -32603, message: `boom ${secret}` }), 502, 'protocol'],
+    [new McpToolError('get_news', '资讯不存在'), 502, 'tool'],
+    [new TypeError(`Cannot read properties of undefined ${secret}`), 500, 'internal'],
+    [new McpRateLimitError('get_news', '今日调用次数已达上限'), 429, 'rate_limit'], // 放最后：之后本地就不再请求了
+  ];
+  for (const [i, [err, status, kind]] of cases.entries()) {
+    fault = err;
+    const res = await get(`/api/news/${i}`);
+    assert.deepEqual([res.status, res.error.kind], [status, kind]);
+    assert.doesNotMatch(res.text, /10\.0\.0\.7|token=|ECONNREFUSED|TypeError/);
+    assert.equal(res.headers.get('cache-control'), 'no-store', '报错不能被缓存');
+    if (kind === 'busy') assert.equal(res.headers.get('retry-after'), '7');
+  }
+  assert.equal(logs.filter((l) => l.includes(secret)).length, 5, '服务端日志里要留下原始原因');
+});
+
+test('没有这个品种：直接回 404，不花额度', async (t) => {
+  const { get, calls } = await site(t);
+  assert.deepEqual([(await get('/api/kline/FAKE1')).status, (await get('/api/quotes?codes=FAKE1,FAKE2')).error.kind], [404, 'unknown_code']);
+  assert.equal(calls.length, 0);
+});
+
+test('批量报价：个别品种取不到，其余照常返回；全都取不到才报错', async (t) => {
+  const { get } = await site(t, { reply: (_tool, { code }) => { if (code !== 'XAUUSD') throw new McpToolError('get_quote', '暂无报价'); } });
+  const some = await get('/api/quotes?codes=USOIL,xauusd,XAUUSD');
+  assert.deepEqual(some.data.map((q) => q.code), ['XAUUSD']);
+  const none = await get('/api/quotes?codes=USOIL');
+  assert.deepEqual([none.status, none.error.message], [502, '暂无报价']);
+});
+
+test('历史 K 线：同一分钟、不同根数共用一次调用；根数和时间写错不会原样发给上游', async (t) => {
+  const { get, calls } = await site(t);
+  const a = await get('/api/kline/XAUUSD?time=1780000000&count=2');
+  const b = await get('/api/kline/xauusd?time=1780000019&count=100');
+  assert.deepEqual([a.data.klines.length, b.data.klines.length], [2, 100]);
+  assert.equal(a.data.klines.at(-1).time, b.data.klines.at(-1).time);
+  assert.deepEqual(calls.map((c) => c.args), [{ code: 'XAUUSD', count: 100, time: 1_779_999_960 }]);
+  await get('/api/kline/XAUUSD?time=abc&count=-5');
+  await get('/api/kline/XAUUSD?time=1e999&count=1e9');
+  assert.deepEqual(calls.slice(1).map((c) => c.args), [{ code: 'XAUUSD', count: 100 }], '写错时按最新的给，而且走同一份快照');
+});
+
+test('翻看缓冲区里的快讯不花额度，翻到底才问上游，不重不漏', async (t) => {
+  const { get, scheduler, count } = await site(t, { poll: true, reply: (tool, { cursor }) => (tool === 'list_flash' && cursor ? page([flash(51), flash(52)]) : undefined) });
+  await until(() => scheduler.flashes.length === 50 && scheduler.news !== undefined);
+  const polled = count('list_flash');
+  const seen = [];
+  let url = '/api/flash';
+  for (let i = 0; i < 3; i++) {
+    const { data } = await get(url);
+    seen.push(...data.items.map((f) => f.id).filter((id) => !seen.includes(id)));
+    url = `/api/flash?cursor=${data.next_cursor ?? new Date(data.items.at(-1).time).getTime()}`;
+    if (i < 2) assert.equal(count('list_flash'), polled, `第 ${i + 1} 页不该花额度`);
+  }
+  assert.equal(count('list_flash'), polled + 1);
+  assert.deepEqual(seen, Array.from({ length: 52 }, (_, i) => `f${i + 1}`));
+});
+
+test('同一个词反复搜只花一次；一个人换着词猛刷会被拦下，别人不受影响', async (t) => {
+  const { get, count } = await site(t);
+  const search = (word, ip) => get(`/api/flash/search?keyword=${word}`, { headers: { 'X-Forwarded-For': ip } });
+  for (let i = 0; i < 40; i++) assert.equal((await search('黄金', '203.0.113.1')).status, 200);
+  assert.equal(count('search_flash'), 1);
+
+  const results = [];
+  for (let i = 0; i < 40; i++) results.push(await search(`词${i}`, '203.0.113.1'));
+  const blocked = results.filter((r) => r.status === 429);
+  assert.ok(count('search_flash') <= 22, `放行了 ${count('search_flash')} 次`);
+  assert.equal(blocked[0].error.kind, 'busy');
+  assert.ok(Number(blocked[0].headers.get('retry-after')) >= 1);
+  assert.equal((await search('黄金', '203.0.113.1')).status, 200, '缓存里有的照常能看');
+  assert.equal((await search('原油', '203.0.113.2')).status, 200);
+});
+
+test('上游断开时健康检查仍是 200（否则平台会反复重启），连接情况写在里面', async (t) => {
+  const { get, scheduler } = await site(t, { poll: true, reply: () => { throw new McpTransportError('unreachable', 'connect ECONNREFUSED 10.0.0.7'); } });
+  await until(() => scheduler.status.upstream.mcp === 'down');
+  const { status, data, text } = await get('/api/health');
+  assert.deepEqual([status, data.status, data.upstream, data.matrix], [200, 'ok', 'down', 'unavailable']);
+  assert.doesNotMatch(text, /10\.0\.0\.7/);
+});
+
+test('覆盖范围可以切换，元数据齐全', async (t) => {
+  const { get, scheduler, logs } = await site(t);
+  const post = (scope) => get('/api/scope', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ scope }) });
+  assert.equal((await post('core')).data.scope, 'core');
+  await post('core');
+  assert.equal(scheduler.scope, 'core');
+  assert.equal(logs.length, 1);
+  const { data } = await get('/api/universe');
+  assert.equal(data.instruments.length, UNIVERSE.length);
+  assert.deepEqual(data.sources, { jin10: true, wisburg: false, demo: false });
+  assert.ok(data.regions && data.assets && data.core.length && data.coverage.cycleMs > 0);
+});
+
+test('数据库打不开时研究矩阵单独停用，其他接口照常', async (t) => {
+  const { get } = await site(t);
+  const { status, error } = await get('/api/matrix/stats');
+  assert.deepEqual([status, error.kind], [503, 'unavailable']);
+  assert.equal((await get('/api/research/feed')).status, 410);
+  assert.equal((await get('/api/quota')).status, 200);
+});
+
+function library(t) {
+  const matrix = new ResearchMatrix(':memory:');
+  t.after(() => matrix.close());
+  for (let i = 1; i <= 3; i++) matrix.upsertWisburgItem('report:ib', { id: String(i), title: `黄金观察第${i}篇`, summary: '短期偏强，美国通胀回落', time: at(i) });
+  matrix.upsertDetail('report:ib:1', { id: '1', title: '黄金观察第1篇', time: at(1), content: '## 结论\n机密正文只给管理员看，维持增持评级。', fields: { internal: '内部字段' } });
+  matrix.finishRun(matrix.startRun({}), 'failed', {}, '连接 https://10.0.0.7 失败');
+  matrix.saveSyncState({ ...matrix.getSyncState('feed'), lastError: '连接 https://10.0.0.7 失败' });
+  return matrix;
+}
+
+test('研究矩阵：参数写错明说；筛选、分页正常', async (t) => {
+  const { get } = await site(t, { matrix: library(t) });
+  for (const url of ['/api/matrix/grid?row=nope', '/api/matrix/facets?dimension=nope', `/api/matrix/search?q=${'a'.repeat(200)}`]) {
+    assert.equal((await get(url)).status, 400, url);
+  }
+  const first = await get('/api/matrix/search?q=黄金&horizon=短期&region=美国&limit=2');
+  assert.deepEqual([first.data.total, first.data.items.length], [3, 2]);
+  assert.equal((await get('/api/matrix/search?limit=abc&offset=-3')).data.items.length, 3);
+  assert.ok((await get('/api/matrix/grid')).data.cells.length > 0);
+  assert.equal((await get('/api/matrix/document/none:1')).status, 404);
+});
+
+test('研究矩阵：正文、原始字段、内部报错只给管理员，且不会被公共缓存存下来', async (t) => {
+  const { adminToken } = config.matrix;
+  config.matrix.adminToken = 'let-me-in';
+  t.after(() => { config.matrix.adminToken = adminToken; });
+  const { get } = await site(t, { matrix: library(t) });
+  const url = '/api/matrix/document/report:ib:1';
+  const admin = { headers: { Authorization: 'Bearer let-me-in' } };
+
+  const open = await get(url);
+  assert.equal(open.status, 200);
+  assert.doesNotMatch(open.text, /内部字段|机密正文只给管理员看，维持增持评级。\n/);
+  assert.equal(open.data.fields, undefined);
+  for (const headers of [{}, { Authorization: 'Bearer wrong' }, { Authorization: 'let-me-in' }, { Authorization: 'Bearer ' }]) {
+    assert.equal((await get(`${url}?content=1`, { headers })).status, 403);
+  }
+  const full = await get(`${url}?content=1`, admin);
+  assert.match(full.data.content, /机密正文/);
+  assert.equal(full.data.fields.internal, '内部字段');
+  assert.match(full.headers.get('cache-control'), /private, no-store/);
+
+  const stats = await get('/api/matrix/stats');
+  assert.doesNotMatch(stats.text, /10\.0\.0\.7/);
+  assert.deepEqual([stats.data.lastRun.status, stats.data.sync[0].failed], ['failed', true]);
+  const full2 = await get('/api/matrix/stats', admin);
+  assert.match(full2.text, /10\.0\.0\.7/);
+  assert.match(full2.headers.get('cache-control'), /private, no-store/);
+});
+
+test('没有设管理员口令时，空口令不能当成口令用', async (t) => {
+  const { get } = await site(t, { matrix: library(t) });
+  for (const Authorization of ['Bearer ', 'Bearer undefined', 'Bearer null']) {
+    assert.equal((await get('/api/matrix/document/report:ib:1?content=1', { headers: { Authorization } })).status, 403);
+  }
+});
+
+const REPORTS = '[7] 高盛：黄金目标价上调\n  date: 2026-07-23T12:00:00+08:00';
+
+test('主题页：几个来源合在一起按时间排；有来源没取到就写明，并很快重试', async (t) => {
+  let down = true;
+  const { get, calls } = await site(t, {
+    reply: (tool) => (tool === 'search_flash' ? page([flash(1)]) : page([{ id: 'n1', title: '资讯', introduction: '', time: at(3), url: '' }])),
+    research: (tool) => { if (down && tool === 'list-feed') throw new McpTransportError('timeout', 'x'); return REPORTS; },
+  });
+  const first = await get('/api/topic/gold');
+  assert.deepEqual(first.data.missing, ['投研资讯']);
+  assert.deepEqual(first.data.items.map((i) => i.kind).slice(0, 2), ['flash', 'news']);
+  assert.ok(first.data.items.some((i) => i.title.startsWith('高盛')));
+  const total = Object.values(first.data.counts).reduce((a, b) => a + b, 0);
+  assert.equal(total, first.data.items.length);
+  const spent = calls.length;
+  down = false;
+  await get('/api/topic/gold');
+  assert.equal(calls.length, spent, '半分钟内先用着手上的');
+});
+
+test('主题页：所有来源都失败要报错，不能显示成“没有消息”', async (t) => {
+  const { get } = await site(t, { reply: () => { throw new McpTransportError('unreachable', 'x'); } });
+  const res = await get('/api/topic/gold');
+  assert.deepEqual([res.status, res.error.kind], [502, 'upstream']);
+  assert.equal((await get('/api/topic/nope')).status, 404);
+  assert.equal((await get('/api/topics')).status, 200);
+});
+
+test('智堡路由：编号和分类先核对再发请求，写错不花额度', async (t) => {
+  const asked = [];
+  const { get } = await site(t, { research: (tool, args) => { asked.push([tool, args]); return tool.startsWith('get') ? '# 标题\n\n正文' : REPORTS; } });
+  for (const url of ['/api/research/report/ib/abc', '/api/research/report/ib/1e3', '/api/research/report/nope/1', '/api/research/reports/nope', '/api/research/article/0x10', '/api/research/feed?startTime=yesterday']) {
+    assert.equal((await get(url)).status, 400, url);
+  }
+  assert.equal(asked.length, 0);
+  assert.equal((await get('/api/research/reports/ib?first=9999')).data.items[0].id, '7');
+  assert.equal(asked[0][1].first, 100);
+  await get('/api/research/report/ib/0042');
+  await get('/api/research/report/ib/42');
+  assert.equal(asked.length, 2, '同一篇只取一次');
+  assert.ok((await get('/api/research/meta')).data.categories.length > 0);
+});
+
+test('跨域：只放行配置过的网站；声明响应随来源变化，免得缓存串用', async (t) => {
+  config.corsOrigins = ['https://a.example'];
+  t.after(() => { config.corsOrigins = []; });
+  const { get } = await site(t);
+  const from = (Origin, method = 'GET') => get('/api/quota', { method, headers: Origin ? { Origin } : {} });
+  const good = await from('https://a.example');
+  assert.equal(good.headers.get('access-control-allow-origin'), 'https://a.example');
+  for (const origin of ['https://evil.example', 'https://a.example.evil.example', 'null', '']) {
+    const res = await from(origin);
+    assert.equal(res.headers.get('access-control-allow-origin'), null, origin);
+    assert.match(res.headers.get('vary') ?? '', /Origin/i, origin);
+  }
+  assert.equal((await from('https://a.example', 'OPTIONS')).status, 204);
+  assert.equal((await from('https://evil.example', 'OPTIONS')).status, 403);
+});
+
+test('静态文件：带指纹的长期缓存，页面每次核对，旧脚本不存在时不回首页内容', async (t) => {
+  const webDist = fs.mkdtempSync(path.join(os.tmpdir(), 'web-dist-'));
+  t.after(() => fs.rmSync(webDist, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(webDist, 'assets'));
+  fs.writeFileSync(path.join(webDist, 'index.html'), '<title>首页</title>');
+  fs.writeFileSync(path.join(webDist, 'assets/app-1a2b.js'), 'export {}');
+  const { get } = await site(t, { webDist });
+  assert.match((await get('/assets/app-1a2b.js')).headers.get('cache-control'), /immutable/);
+  const gone = await get('/assets/app-0000.js');
+  assert.equal(gone.status, 404);
+  assert.doesNotMatch(gone.text, /首页/);
+  for (const url of ['/', '/research', '/index.html', '/a/b/c']) {
+    const res = await get(url);
+    assert.match(res.text, /首页/, url);
+    assert.doesNotMatch(res.headers.get('cache-control'), /max-age=[1-9]/, url);
+  }
+  assert.equal((await get('/..%2f..%2fpackage.json')).text.includes('"scripts"'), false);
+});
+
+test('前端还没构建时说清楚该怎么做；接口默认不许缓存，也不透露用了什么框架', async (t) => {
+  const { get } = await site(t);
+  const home = await get('/');
+  assert.equal(home.status, 404);
+  assert.match(home.text, /npm run build/);
+  const api = await get('/api/quota');
+  assert.equal(api.headers.get('cache-control'), 'no-store');
+  assert.equal(api.headers.get('x-powered-by'), null);
+  assert.equal(api.headers.get('x-content-type-options'), 'nosniff');
+});
