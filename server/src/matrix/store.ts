@@ -120,6 +120,9 @@ export class SyncBusyError extends Error {}
 export const HEARTBEAT_MS = 20_000;
 const LEASE_MS = 90_000;
 
+/** 报平安的时间落在将来，是当时的钟走快了，同样作不得数。 */
+const isRecent = (heartbeatAt: number): boolean => Math.abs(Date.now() - heartbeatAt) < LEASE_MS;
+
 /** 连着三次取不到就先放一周再试：可能是还没上架，也可能是套餐后来才升级，不能从此不管。 */
 const DETAIL_REST_MS = 7 * 86_400_000;
 const DETAIL_DUE = `detail_status != 'complete' AND (detail_attempts < 3 OR updated_at < ?)`;
@@ -489,8 +492,8 @@ export class ResearchMatrix {
   }
 
   private isSyncing(): boolean {
-    const alive = `SELECT 1 FROM matrix_runs WHERE status = 'running' AND heartbeat_at > ?`;
-    return this.db.prepare(alive).get(Date.now() - LEASE_MS) !== undefined;
+    const running = this.db.prepare(`SELECT heartbeat_at FROM matrix_runs WHERE status = 'running'`).pluck().all() as number[];
+    return running.some(isRecent);
   }
 
   /** 报一次平安。返回 false 说明太久没动静（比如电脑睡着了），已经被别的同步接手，该停下来了。 */
@@ -545,8 +548,8 @@ export class ResearchMatrix {
          ORDER BY id DESC LIMIT 1`,
       )
       .get() as MatrixRun | undefined;
-    // 只读部署不会有同步在跑，这个状态是拷贝快照时带过来的
-    if (lastRun && this.readOnly && lastRun.status === 'running') lastRun.status = 'interrupted';
+    // 被强行结束的来不及改状态。只读部署不会有同步在跑，“进行中”是拷贝快照时带过来的
+    if (lastRun?.status === 'running' && (this.readOnly || !this.isSyncing())) lastRun.status = 'interrupted';
     const databaseBytes = this.file !== ':memory:' && fs.existsSync(this.file) ? fs.statSync(this.file).size : 0;
     return { ...totals, databaseBytes, byKind, byCategory, sync, lastRun: lastRun ?? null };
   }

@@ -36,6 +36,12 @@ function run(t, script, args, env) {
   return proc;
 }
 
+async function startUpstream(t) {
+  const upstream = await startFakeMcp();
+  t.after(() => upstream.close());
+  return upstream;
+}
+
 async function freePort() {
   const server = net.createServer().listen(0, '127.0.0.1');
   await once(server, 'listening');
@@ -206,6 +212,14 @@ test('矩阵命令行：只读时不许改库；没开实时连接时说清楚�
   ]);
   assert.equal(stats[0], 0);
   assert.equal(JSON.parse(stats[1]).documents, 0);
+
+  // 路径写错时不能建个空库出来，看着像是“0 篇”
+  const typed = path.join(dir, 'typo.sqlite');
+  for (const [args, reason] of [[['--stats'], /数据库不存在.*typo\.sqlite/], [['--reindex'], /数据库不存在/], [[], /实时连接已关闭/]]) {
+    const [code, output] = await cli(args, { MATRIX_DB_PATH: typed });
+    assert.deepEqual([code, fs.existsSync(typed)], [1, false], output);
+    assert.match(output, reason);
+  }
   for (const [code, output, reason] of [[...reindex, /只能用 --stats/], [...refused, /只能用 --stats/], [...offline, /实时连接已关闭/], [...typo, /未知参数 --statz/], [...unreachable, /失败：/]]) {
     assert.equal(code, 1, output);
     assert.match(output, reason);
@@ -232,18 +246,67 @@ test('矩阵同步一次都没成功时返回非零，定时任务才知道要�
   assert.equal(await sync(), 0);
 });
 
-test('矩阵同步按一次 Ctrl-C 等手上的请求做完，按第二次立刻退出，并记下是被中断的', { skip: process.platform === 'win32' && 'Windows 上发不出这个信号' }, async (t) => {
-  const dir = temp(t);
-  const file = path.join(dir, 'matrix.sqlite');
-  const wisburg = await startFakeMcp({ answer: ({ method }) => (method === 'tools/call' ? 'hang' : undefined) });
+const posixOnly = { skip: process.platform === 'win32' && 'Windows 上发不出这个信号' };
+const live = (dir, wisburg) => ({
+  STATE_DIR: dir, MATRIX_DB_PATH: path.join(dir, 'matrix.sqlite'),
+  WISBURG_LIVE_ENABLED: 'true', WISBURG_MATRIX_AUTO_SYNC: 'true', WISBURG_TOKEN: 'test-token', WISBURG_MCP_URL: wisburg.url,
+});
+function lastStatus(dir) {
+  const matrix = new ResearchMatrix(path.join(dir, 'matrix.sqlite'));
+  try {
+    return matrix.stats().lastRun.status;
+  } finally {
+    matrix.close();
+  }
+}
+
+test('同步时中断：按一次 Ctrl-C 等手上的请求做完，再按一次、关掉终端、服务退出都会记下是被中断的', posixOnly, async (t) => {
+  /** 上游一直不答，进程停在第一次请求上。 */
+  const hanging = async (script, args = [], env = {}) => {
+    const wisburg = await startFakeMcp({ answer: ({ method }) => (method === 'tools/call' ? 'hang' : undefined) });
+    t.after(() => wisburg.close());
+    const dir = temp(t);
+    const proc = run(t, script, args, { ...live(dir, wisburg), ...env });
+    await until(() => wisburg.count('tools/call') > 0, 10_000);
+    return { ...proc, dir };
+  };
+  const [pressed, closed, server] = await Promise.all([
+    hanging('matrix/cli.js', ['--sources=feed']),
+    hanging('matrix/cli.js', ['--sources=feed']),
+    hanging('index.js', [], { PORT: String(await freePort()), JIN10_MCP_URL: (await startUpstream(t)).url }),
+  ]);
+  server.child.kill('SIGTERM');
+
+  closed.child.kill('SIGHUP');
+  assert.equal(await closed.exit, 129);
+
+  pressed.child.kill('SIGINT');
+  await pressed.says(/再按一次立即退出/);
+  pressed.child.kill('SIGINT'); // 有的 npm 会把一次 Ctrl-C 转成两次发过来
+  assert.equal(await Promise.race([pressed.exit, new Promise((resolve) => setTimeout(resolve, 700, '还在等'))]), '还在等');
+  pressed.child.kill('SIGINT');
+  assert.equal(await pressed.exit, 130);
+
+  assert.equal(await server.exit, 0);
+  assert.deepEqual([closed, pressed, server].map(({ dir }) => lastStatus(dir)), ['interrupted', 'interrupted', 'interrupted']);
+});
+
+test('服务退出时，自动同步翻完手上这一页就停，不用等到被强制结束', posixOnly, async (t) => {
+  let page = 0;
+  const wisburg = await startFakeMcp({
+    answer: async ({ method, params }) => {
+      if (method !== 'tools/call') return undefined;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      const text = params.name === 'list-feed' ? `Found 1 items:\n\n[${++page}] 快评\n  date: 2026-12-01T09:00:00+08:00\n\n--- Page Info ---\nNext cursor: ${page + 1}` : 'Found 0 items:';
+      return { result: { content: [{ type: 'text', text }] } };
+    },
+  });
   t.after(() => wisburg.close());
-  const sync = run(t, 'matrix/cli.js', ['--sources=feed'], { STATE_DIR: dir, MATRIX_DB_PATH: file, WISBURG_LIVE_ENABLED: 'true', WISBURG_TOKEN: 'test-token', WISBURG_MCP_URL: wisburg.url });
-  await until(() => wisburg.count('tools/call') === 1, 10_000);
-  sync.child.kill('SIGINT');
-  await sync.says(/再按一次立即退出/);
-  sync.child.kill('SIGINT');
-  assert.equal(await sync.exit, 130);
-  const matrix = new ResearchMatrix(file);
-  assert.equal(matrix.stats().lastRun.status, 'interrupted');
-  matrix.close();
+  const dir = temp(t);
+  const server = run(t, 'index.js', [], { ...live(dir, wisburg), PORT: String(await freePort()), JIN10_MCP_URL: (await startUpstream(t)).url });
+  await until(() => page >= 5, 10_000);
+  server.child.kill('SIGTERM');
+  assert.equal(await server.exit, 0);
+  assert.match(server.output, /同步已安全停止/);
+  assert.equal(lastStatus(dir), 'partial');
 });

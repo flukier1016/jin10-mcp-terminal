@@ -95,17 +95,24 @@ async function main(): Promise<void> {
   if (wisburgMcp) void introduce(wisburgMcp, '智堡', WISBURG_TOOLS);
 
   let stopMatrixSync = false;
-  const matrixSync =
+  const matrixJob =
     config.matrix.autoSync && !config.matrix.readOnly && matrix && wisburg
-      ? syncMatrix(new WisburgMatrixSync(wisburg.service, wisburg.ledger, matrix), () => stopMatrixSync)
+      ? new WisburgMatrixSync(wisburg.service, wisburg.ledger, matrix)
       : null;
+  const matrixSync = matrixJob && syncMatrix(matrixJob, () => stopMatrixSync);
 
   let shuttingDown = false;
   const shutdown = async (sig: string) => {
     if (shuttingDown) return;
     shuttingDown = true;
     log(`收到 ${sig}，正在退出…`);
-    setTimeout(() => process.exit(0), SHUTDOWN_LIMIT_MS).unref();
+    setTimeout(() => {
+      try {
+        matrixJob?.abandon();
+      } finally {
+        process.exit(0);
+      }
+    }, SHUTDOWN_LIMIT_MS).unref();
     stopMatrixSync = true;
     scheduler.stop();
     bus.closeAll();

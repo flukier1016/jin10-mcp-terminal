@@ -744,13 +744,25 @@ test('写错来源名会直接报错，而不是什么都不做还显示完成',
   await assert.rejects(run({ sources: ['report:company', 'raport:ib'] }), /未知的同步来源 raport:ib/);
 });
 
-test('上次被强行结束的记录不会永远显示“进行中”', async (t) => {
+test('上次被强行结束的记录不会一直显示“进行中”，不用等到下次同步', async (t) => {
   const { matrix, run } = setup(t, archive(1));
+  const status = () => matrix.stats().lastRun.status;
   const stale = matrix.startRun({});
-  assert.equal(matrix.stats().lastRun.status, 'running');
+  assert.equal(status(), 'running');
   t.mock.timers.tick(120_000);
+  assert.equal(status(), 'interrupted');
   const { runId } = await run();
   assert.ok(runId > stale);
+  assert.equal(status(), 'complete');
+});
+
+test('电脑的钟往回拨了一大截：之前被强行结束的同步不会一直占着库', async (t) => {
+  const { matrix, run } = setup(t, archive(1));
+  matrix.startRun({});
+  t.mock.timers.setTime(Date.now() - 3 * 3_600_000);
+  assert.equal(matrix.stats().lastRun.status, 'interrupted');
+  assert.equal(matrix.reindex(), 0);
+  await run();
   assert.equal(matrix.stats().lastRun.status, 'complete');
 });
 

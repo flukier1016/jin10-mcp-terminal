@@ -1,3 +1,4 @@
+import fs from 'node:fs';
 import path from 'node:path';
 import { config, wisburgEnabled } from '../config.js';
 import { QuotaLedger } from '../core/quota.js';
@@ -6,27 +7,34 @@ import { WisburgService } from '../mcp/wisburg.js';
 import { ResearchMatrix } from './store.js';
 import { WisburgMatrixSync, type MatrixSyncProgress } from './sync.js';
 
+/** 有的终端里 npm 会把一次 Ctrl-C 转成两次发过来，隔得这么近的算同一次。 */
+const SAME_PRESS_MS = 500;
+
 async function main(): Promise<void> {
   const args = parseArgs(process.argv.slice(2));
   const { readOnly } = config.matrix;
   if (readOnly && (args.reindex || !args.stats)) {
     throw new Error('MATRIX_READ_ONLY=true 时只能用 --stats 查看；重建索引和同步都要写库，请先关掉只读');
   }
+  const syncing = !args.reindex && !args.stats;
+  if (syncing && !wisburgEnabled()) {
+    throw new Error('智堡实时连接已关闭；只有 WISBURG_LIVE_ENABLED=true 且 token 有效时才能同步研究矩阵');
+  }
+  // 打开一个不存在的库会顺手建一个空的，路径写错了也看不出来
+  if (!syncing && !fs.existsSync(config.matrix.dbPath)) {
+    throw new Error(`数据库不存在：${config.matrix.dbPath}。请检查 MATRIX_DB_PATH，或者先跑一次 matrix:sync`);
+  }
   const matrix = new ResearchMatrix(config.matrix.dbPath, { readOnly });
   try {
     if (args.reindex) console.log(`重建索引完成：${matrix.reindex()} 篇文档`);
     if (args.stats) console.log(JSON.stringify(matrix.stats(), null, 2));
-    if (!args.reindex && !args.stats) await sync(matrix, args);
+    if (syncing) await sync(matrix, args);
   } finally {
     matrix.close();
   }
 }
 
 async function sync(matrix: ResearchMatrix, args: CliArgs): Promise<void> {
-  if (!wisburgEnabled()) {
-    throw new Error('智堡实时连接已关闭；只有 WISBURG_LIVE_ENABLED=true 且 token 有效时才能同步研究矩阵');
-  }
-
   const mcp = new McpClient({
     url: config.wisburg.url,
     token: config.wisburg.token,
@@ -42,21 +50,27 @@ async function sync(matrix: ResearchMatrix, args: CliArgs): Promise<void> {
   );
   const job = new WisburgMatrixSync(new WisburgService(mcp, ledger), ledger, matrix);
 
-  let stopping = false;
+  /** 不等了，马上走。检查点每页都存，最多丢掉在途的这几次。 */
+  const leave = (code: number) => {
+    try {
+      job.abandon();
+    } finally {
+      process.exit(code);
+    }
+  };
+  let stoppedAt = 0;
   for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     process.on(signal, () => {
-      // 按第二次就是真的不想等了；检查点每页都存，最多丢掉在途的这一次
-      if (stopping) {
-        try {
-          job.abandon();
-        } finally {
-          process.exit(130);
-        }
+      if (!stoppedAt) {
+        stoppedAt = performance.now();
+        console.log(`\n收到 ${signal}：完成当前请求后保存检查点…（再按一次立即退出）`);
+      } else if (performance.now() - stoppedAt > SAME_PRESS_MS) {
+        leave(130);
       }
-      stopping = true;
-      console.log(`\n收到 ${signal}：完成当前请求后保存检查点…（再按一次立即退出）`);
     });
   }
+  // 终端窗口关了：没人看着，也没法再按一次
+  process.on('SIGHUP', () => leave(129));
 
   try {
     const tools = await mcp.listTools();
@@ -71,7 +85,7 @@ async function sync(matrix: ResearchMatrix, args: CliArgs): Promise<void> {
       forceLists: args.resetLists,
       ...(args.sources ? { sources: args.sources } : {}),
       patienceMs: 5_000,
-      shouldStop: () => stopping,
+      shouldStop: () => stoppedAt > 0,
       onProgress: logProgress,
     });
     console.log(JSON.stringify(result, null, 2));
