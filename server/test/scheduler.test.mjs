@@ -364,6 +364,14 @@ test('没人看就停的模式：刚回来补完，时钟就被往回拨，不�
   assert.ok(s.count('get_quote') - before <= 15, `10 分钟取了 ${s.count('get_quote') - before} 次`);
 });
 
+test('刚启动时先补有人在看的品种，不用等前面三十个都取完', async (t) => {
+  const s = await sim(t, { start: beijing(9) });
+  const mine = ['USDCAD', 'JKSE', 'NGAS'];
+  const page = s.connect(mine);
+  await s.advance(4_000, 200);
+  assert.deepEqual(new Set(page.of('quote').map((e) => e.quote.code)), new Set(mine));
+});
+
 test('没人看就停的模式：短时间内反复进出，不会每次都重取一整轮', async (t) => {
   config.quota.pollWhenIdle = false;
   t.after(() => { config.quota.pollWhenIdle = true; });

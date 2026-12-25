@@ -332,11 +332,13 @@ export class Scheduler {
    *
    * core 模式下只覆盖核心 9 品种 + 用户正在看的那个，把全部额度压在少数标的上，
    * 换来每个 5 分钟一次的稳定刷新。
+   *
+   * 有人在看的排前面：刚启动、或停了很久才有人来时，先补他屏幕上的那几个。
    */
   private targetCodes(): string[] {
-    if (this.scope === 'core') return [...new Set([...CORE_CODES, ...this.charts])];
+    if (this.scope === 'core') return [...new Set([...this.charts, ...CORE_CODES])];
     const base = config.quota.alwaysOnUniverse ? config.universe : [];
-    const set = new Set<string>([...base, ...this.bus.subscribedCodes().filter((c) => this.pollable(c))]);
+    const set = new Set<string>([...this.bus.subscribedCodes().filter((c) => this.pollable(c)), ...base]);
     if (!set.size) for (const c of config.watchlist) set.add(c);
     return [...set];
   }
