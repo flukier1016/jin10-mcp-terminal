@@ -1,10 +1,10 @@
 import { useMemo, useRef, useState } from 'react';
 import type { FlashItem } from '../types';
 import { api } from '../lib/api';
-import { flashKey, nextCursor, splitMatches, timeCursor, uniqueBy } from '../lib/feed';
+import { flashKey, splitMatches, uniqueBy } from '../lib/feed';
 import { ago, bjDay, bjHM, parseTime } from '../lib/format';
 import { safeUrl } from '../lib/links';
-import { usePages } from '../lib/usePages';
+import { useFeed, usePages } from '../lib/usePages';
 import { Failure } from './Failure';
 import { More } from './More';
 
@@ -38,20 +38,10 @@ export function FlashFeed({ live, fresh, now, gaps = 0 }: Props) {
     async (_, signal) => ({ items: (await api.searchFlash(query, signal)).items ?? [], next: null }),
     query !== '',
   );
-  // 首屏由实时推送给出，这里只管更早的部分
-  const older = usePages<FlashItem>(
-    `live${gaps}`,
-    async (cursor, signal) => {
-      const page = await api.flash(cursor, signal);
-      return { items: page.items ?? [], next: nextCursor(page, cursor) };
-    },
-    false,
-  );
-  const { busy, error, stale, turning, retry } = query ? search : older;
-  const items = useMemo(
-    () => uniqueBy(query ? search.items : [...live, ...older.items], flashKey),
-    [query, search.items, live, older.items],
-  );
+  const feed = useFeed(live, gaps, flashKey, api.flash);
+  const { busy, error, stale, turning, retry } = query ? search : feed;
+  const found = useMemo(() => uniqueBy(search.items, flashKey), [search.items]);
+  const items = query ? found : feed.items;
 
   const submit = (v: string) => {
     const word = v.trim();
@@ -151,7 +141,7 @@ export function FlashFeed({ live, fresh, now, gaps = 0 }: Props) {
         })}
 
         {!query && items.length > 0 && (
-          <More pages={older} from={timeCursor(live)} label="加载更早快讯" end="没有更早的内容了" />
+          <More pages={feed} label="加载更早快讯" end="没有更早的内容了" />
         )}
       </div>
     </section>

@@ -94,6 +94,15 @@ describe('深度资讯', () => {
     expect(titles()).toEqual(['早盘综述', '昨日综述']);
   });
 
+  it('翻过旧资讯以后来了新的，实时列表挤掉的那条还在，中间不缺', async () => {
+    stubApi(() => page([news('1', '昨日综述')]));
+    const view = show([news('3', '早盘综述'), news('2', '隔夜综述')]);
+    await userEvent.click(moreButton()!);
+    await screen.findByText('昨日综述');
+    view.rerender(<NewsPanel live={[news('4', '午盘综述'), news('3', '早盘综述')]} onOpen={() => undefined} />);
+    expect(titles()).toEqual(['午盘综述', '早盘综述', '隔夜综述', '昨日综述']);
+  });
+
   it('同一个关键词再按一次回车，还能接着翻页', async () => {
     stubApi((url) =>
       url.searchParams.get('cursor')

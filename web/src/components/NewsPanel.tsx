@@ -1,9 +1,9 @@
 import { useMemo, useState } from 'react';
 import type { NewsItem } from '../types';
 import { api } from '../lib/api';
-import { nextCursor, timeCursor, uniqueBy } from '../lib/feed';
+import { uniqueBy } from '../lib/feed';
 import { bjFull } from '../lib/format';
-import { usePages } from '../lib/usePages';
+import { useFeed, usePages } from '../lib/usePages';
 import { Failure } from './Failure';
 import { More } from './More';
 
@@ -13,6 +13,8 @@ interface Props {
   /** 断过几次档。变了就是换了一条列表，翻出来的旧页和游标都作废。 */
   gaps?: number;
 }
+
+const idOf = (item: NewsItem) => item.id;
 
 export function NewsPanel({ live, onOpen, gaps = 0 }: Props) {
   const [kw, setKw] = useState('');
@@ -28,21 +30,11 @@ export function NewsPanel({ live, onOpen, gaps = 0 }: Props) {
     },
     query !== '',
   );
-  // 首屏由实时推送给出，这里只管更早的部分
-  const older = usePages<NewsItem>(
-    `live${gaps}`,
-    async (cursor, signal) => {
-      const page = await api.news(cursor, signal);
-      return { items: page.items ?? [], next: nextCursor(page, cursor) };
-    },
-    false,
-  );
-  const pages = query ? search : older;
+  const feed = useFeed(live, gaps, idOf, api.news);
+  const pages = query ? search : feed;
   const { busy, error, stale, turning, retry } = pages;
-  const items = useMemo(
-    () => uniqueBy(query ? search.items : [...live, ...older.items], (n) => n.id),
-    [query, search.items, live, older.items],
-  );
+  const found = useMemo(() => uniqueBy(search.items, idOf), [search.items]);
+  const items = query ? found : feed.items;
 
   const submit = () => {
     const word = kw.trim();
@@ -121,7 +113,7 @@ export function NewsPanel({ live, onOpen, gaps = 0 }: Props) {
           </article>
         ))}
 
-        {items.length > 0 && <More pages={pages} from={timeCursor(live)} end="没有更早的内容了" />}
+        {items.length > 0 && <More pages={pages} end="没有更早的内容了" />}
       </div>
     </>
   );

@@ -173,6 +173,20 @@ describe('快讯翻页', () => {
     expect(calls.map((url) => url.searchParams.get('cursor'))).toEqual([first, 'c2']);
   });
 
+  it('翻过旧快讯以后又来了很多新的，实时列表挤掉的那些还在，中间不缺一段', async () => {
+    const range = (from: number, to: number) =>
+      Array.from({ length: from - to + 1 }, (_, i) => flash(`第 ${from - i} 条`, { time: minutesAgo(200 - from + i) }));
+    stubApi(() => page(range(90, 88)));
+    const view = show(range(100, 91));
+    await userEvent.click(moreButton()!);
+    await screen.findByText('第 88 条');
+    // 实时列表一直只留十条
+    for (const top of [106, 112]) {
+      view.rerender(<FlashFeed live={range(top, top - 9)} fresh={new Set()} now={NOW} />);
+    }
+    expect(contents()).toEqual(range(112, 88).map((item) => item.content));
+  });
+
   it('翻页失败给出原因，按钮还能再点', async () => {
     let attempt = 0;
     stubApi(() => (attempt++ === 0 ? apiError(502, '上游超时') : page([flash('旧闻')])));

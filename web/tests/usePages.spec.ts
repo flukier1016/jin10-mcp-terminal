@@ -1,8 +1,9 @@
 import { act, renderHook } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
 import { ApiError } from '../src/lib/api';
-import { usePages, type Page } from '../src/lib/usePages';
-import { deferred, type Deferred } from './support';
+import { useFeed, usePages, type Page } from '../src/lib/usePages';
+import type { Paged } from '../src/types';
+import { deferred, minutesAgo, type Deferred } from './support';
 
 /** 每次取页都交给用例决定何时返回，并记下当时用的是哪条列表、哪个游标。 */
 const setup = (initialKey = 'a', auto = true) => {
@@ -125,5 +126,95 @@ describe('可翻页的列表', () => {
     const { unmount, calls } = setup();
     unmount();
     expect(calls[0]!.signal.aborted).toBe(true);
+  });
+});
+
+describe('首屏由实时推送给出的列表', () => {
+  interface Item {
+    n: number;
+    time: string;
+  }
+  /** 从新到旧：第 from 条到第 to 条，编号差一，时间差一分钟。 */
+  const range = (from: number, to: number): Item[] =>
+    Array.from({ length: from - to + 1 }, (_, i) => ({ n: from - i, time: minutesAgo(9999 - from + i) }));
+  const numbers = (items: Item[]) => items.map((item) => item.n);
+  const keyOf = (item: Item) => String(item.n);
+
+  const show = (live: Item[]) => {
+    const calls: Array<{ cursor?: string; reply: Deferred<Paged<Item>> }> = [];
+    const hook = renderHook(
+      ({ live, gaps }) =>
+        useFeed(live, gaps, keyOf, (cursor) => {
+          const reply = deferred<Paged<Item>>();
+          calls.push({ cursor, reply });
+          return reply.promise;
+        }),
+      { initialProps: { live, gaps: 0 } },
+    );
+    return {
+      ...hook,
+      calls,
+      more: () => act(() => hook.result.current.load(hook.result.current.next ?? hook.result.current.from)),
+      reply: (index: number, items: Item[]) =>
+        act(async () => calls[index]!.reply.resolve({ items, next_cursor: null, has_more: true })),
+      shown: () => numbers(hook.result.current.items),
+    };
+  };
+
+  it('翻过旧页以后，实时列表从末尾挤掉的留在中间，不缺一段', async () => {
+    const { rerender, more, reply, shown } = show(range(100, 91));
+    more();
+    // 那一页还在路上，末尾就已经挤掉了几条
+    rerender({ live: range(105, 96), gaps: 0 });
+    await reply(0, range(90, 81));
+    for (const top of [110, 118, 126]) rerender({ live: range(top, top - 9), gaps: 0 });
+    expect(shown()).toEqual(numbers(range(126, 81)));
+
+    more();
+    await reply(1, range(80, 71));
+    expect(shown()).toEqual(numbers(range(126, 71)));
+  });
+
+  it('没取到的那一页过一阵子再重试，中间也不缺', async () => {
+    const { result, rerender, calls, more, reply, shown } = show(range(100, 91));
+    more();
+    await act(async () => calls[0]!.reply.reject(new ApiError('上游超时', 'timeout')));
+    rerender({ live: range(108, 99), gaps: 0 });
+    act(() => result.current.retry());
+    expect(calls[1]!.cursor).toBe(calls[0]!.cursor);
+    await reply(1, range(90, 81));
+    expect(shown()).toEqual(numbers(range(108, 81)));
+  });
+
+  it('没往下翻过就跟着实时列表走，挤掉的不攒着；从当时的末尾开始翻', async () => {
+    const { rerender, calls, more, reply, shown } = show(range(100, 91));
+    rerender({ live: range(105, 96), gaps: 0 });
+    expect(shown()).toEqual(numbers(range(105, 96)));
+    more();
+    expect(calls[0]!.cursor).toBe(String(Date.parse(range(96, 96)[0]!.time)));
+    await reply(0, range(95, 86));
+    expect(shown()).toEqual(numbers(range(105, 86)));
+  });
+
+  it('断过档就整个换成新的，留着的和翻出来的都不要', async () => {
+    const { rerender, more, reply, shown } = show(range(100, 91));
+    more();
+    await reply(0, range(90, 81));
+    rerender({ live: range(105, 96), gaps: 0 });
+    rerender({ live: range(500, 491), gaps: 1 });
+    expect(shown()).toEqual(numbers(range(500, 491)));
+    rerender({ live: range(505, 496), gaps: 1 });
+    expect(shown()).toEqual(numbers(range(505, 496)));
+  });
+
+  it('开着很久、攒得太多，就放下翻过的旧页，从实时列表重新往下翻', async () => {
+    const { result, rerender, more, reply, shown } = show(range(1000, 601));
+    more();
+    await reply(0, range(600, 551));
+    for (const top of [1400, 1800, 2200, 2600, 3000]) rerender({ live: range(top, top - 399), gaps: 0 });
+    expect(shown()).toEqual(numbers(range(3000, 551)));
+    rerender({ live: range(3010, 2611), gaps: 0 });
+    expect(shown()).toEqual(numbers(range(3010, 2611)));
+    expect(result.current.next).toBeUndefined();
   });
 });

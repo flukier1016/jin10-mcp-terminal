@@ -1,5 +1,7 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type { Paged } from '../types';
 import { ApiError } from './api';
+import { nextCursor, timeCursor, uniqueBy } from './feed';
 
 export interface Page<T> {
   items: T[];
@@ -78,6 +80,44 @@ export function usePages<T>(
       if (!current.busy) fetchFrom(cursor.current, current.turning, current.error);
     },
   };
+}
+
+/** 挤出来的攒到这么多，就放下翻过的旧页，从实时列表重新往下翻；不然开着几天，页面越来越重。 */
+const MAX_KEPT = 2000;
+
+/**
+ * 首屏由实时推送给出、往下翻才去取的列表。gaps 变了就是换了一条列表，翻出来的旧页和游标都作废。
+ *
+ * 实时列表只留最新的几百条，旧页是从点下去那一刻的末尾接着翻的。这以后再来新的，末尾会被挤掉：
+ * 挤出来的要留在中间，不然两段之间悄悄缺一截。
+ */
+export function useFeed<T extends { time: string }>(
+  live: T[],
+  gaps: number,
+  keyOf: (item: T) => string,
+  fetchPage: (cursor: string | undefined, signal: AbortSignal) => Promise<Paged<T>>,
+) {
+  const [round, setRound] = useState(0);
+  const older = usePages<T>(
+    `${gaps}/${round}`,
+    async (cursor, signal) => {
+      const page = await fetchPage(cursor, signal);
+      return { items: page.items ?? [], next: nextCursor(page, cursor) };
+    },
+    false,
+  );
+  const turned = older.busy || older.error !== null || older.next !== undefined;
+  const last = useRef(live);
+  const head = useMemo(() => (turned ? uniqueBy([...live, ...last.current], keyOf) : live), [live, turned, keyOf]);
+  useEffect(() => {
+    last.current = head;
+    if (head.length - live.length > MAX_KEPT) setRound((n) => n + 1);
+  }, [head, live]);
+
+  const items = useMemo(() => uniqueBy([...head, ...older.items], keyOf), [head, older.items, keyOf]);
+  /** 一页都没翻过时从哪里往下翻。 */
+  const from = useMemo(() => timeCursor(head), [head]);
+  return { ...older, items, from };
 }
 
 /** 只有一份的：详情、名单。 */
