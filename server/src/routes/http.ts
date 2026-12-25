@@ -70,9 +70,12 @@ function first(raw: unknown): string {
   return typeof value === 'string' ? value : '';
 }
 
-/** 搜索词：控制字符和连续空白压成一个空格。每个没搜过的词都要花一次额度，太长的直接拒绝。 */
+/** 搜索词：控制字符和连续空白压成一个空格，全角的字母数字换成半角。每个没搜过的词都要花一次额度，太长的直接拒绝。 */
 export function keywordOf(raw: unknown, max = 80): string {
-  const text = first(raw).replace(/[\u0000-\u001f\u007f\s]+/g, ' ').trim();
+  const text = first(raw)
+    .replace(/[\u0000-\u001f\u007f\s]+/g, ' ')
+    .replace(/[０-９Ａ-Ｚａ-ｚ]/g, (char) => char.normalize('NFKC'))
+    .trim();
   if ([...text].length > max) throw badRequest(`搜索词太长，最多 ${max} 个字`);
   return text;
 }

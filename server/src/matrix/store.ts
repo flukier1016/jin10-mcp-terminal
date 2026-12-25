@@ -616,9 +616,10 @@ export class ResearchMatrix {
     const conditions: string[] = [];
     const params: Array<string | number> = [];
 
-    // 空格隔开的几个词要同时出现。全文索引按三个字一组建，不足三个字的词只在标题、摘要和结论里找。
-    const terms = [...new Set((options.query ?? '').split(/[\s\u0000]+/).filter(Boolean))].slice(0, 8);
-    const indexed = terms.filter((term) => [...term].length >= 3);
+    // 全文索引按三个字一组建，不足三个字的词只能把标题、摘要和结论逐篇读一遍，所以最多只看八个
+    const words = termsOf(options.query ?? '').slice(0, 40);
+    const indexed = words.filter((term) => [...term].length >= 3);
+    const terms = [...indexed, ...words.filter((term) => !indexed.includes(term)).slice(0, 8)];
     if (indexed.length) {
       const match = indexed.map((term) => `"${term.replace(/"/g, '""')}"`).join(' AND ');
       conditions.push('d.doc_key IN (SELECT doc_key FROM matrix_fts WHERE matrix_fts MATCH ?)');
@@ -999,6 +1000,12 @@ function withoutSignature(address: string): string {
 function isCutFrom(title: string, full: string): boolean {
   const kept = title.replace(/(?:…|\.{3})$/, '');
   return kept !== title && full.length > kept.length && full.startsWith(kept);
+}
+
+/** 空格隔开的几个词要同时出现；引号里的算一个词，引号本身不找。 */
+function termsOf(query: string): string[] {
+  const words = query.replace(/\0/g, ' ').match(/["“「][^"“”「」]+["”」]|\S+/g) ?? [];
+  return [...new Set(words.map((word) => word.replace(/^["“”「」]+|["“”「」]+$/g, '').trim()).filter(Boolean))];
 }
 
 /** 一两个字母的英文词按整词找，搜 AI 不该出来 Thailand；其余只要包含就算。 */

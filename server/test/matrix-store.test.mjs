@@ -36,6 +36,23 @@ test('搜索：几个词要同时出现，两个字的词也能和长词一起�
   assert.equal(matrix.search({ query: '' }).total, 4);
 });
 
+test('搜索：引号里的算一个词，引号本身不找；整句英文标题贴进来，后面的词也算数', (t) => {
+  const matrix = library(t, [
+    ['1', '高盛：2027年全球展望'],
+    ['2', '全球市场展望'],
+    ['3', 'Gold price target raised to 5000 dollars per ounce by year end'],
+    ['4', 'Gold price target raised to 5000 dollars per ounce by next June'],
+  ]);
+  const found = (query) => ids(matrix.search({ query }));
+  for (const query of ['"全球展望"', '“全球展望”', '「全球展望」', '全球展望', '“全球展望', '"高盛" "全球展望"']) assert.deepEqual(found(query), ['1'], query);
+  assert.deepEqual(found('全球 展望'), ['1', '2']);
+  assert.deepEqual(found('"price target"'), ['3', '4'], '引号里可以有空格');
+  assert.deepEqual(found('"target price"'), []);
+  assert.deepEqual(found('Gold price target raised to 5000 dollars per ounce by year end'), ['3']);
+  assert.deepEqual(found('Gold price target raised to 5000 dollars per ounce by next June'), ['4']);
+  assert.equal(found('“”').length, 4, '只有一对空引号，等于没写');
+});
+
 test('搜索：百分号、下划线、引号、运算符都按字面找，不会变成通配或语法错误', (t) => {
   const matrix = library(t);
   assert.deepEqual(ids(matrix.search({ query: '%' })), ['3']);

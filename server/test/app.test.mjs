@@ -527,6 +527,13 @@ test('主题页：自己给了关键词，就不配上路径里那个主题的�
   assert.deepEqual([tesla.label, tesla.code, tesla.keyword, tesla.quote], ['特斯拉', undefined, '特斯拉', null]);
 });
 
+test('搜索词里的全角字母数字按半角搜；标点不动', async (t) => {
+  const asked = [];
+  const { get } = await site(t, { matrix: { search: ({ query }) => { asked.push(query); return { total: 0, items: [] }; } } });
+  for (const q of ['ＡＩ　２０２７', '高盛：展望，５％']) await get(`/api/matrix/search?q=${encodeURIComponent(q)}`);
+  assert.deepEqual(asked, ['AI 2027', '高盛：展望，5％']);
+});
+
 test('主题页：快讯再多也只取最新的二十五条，不把研报和资讯挤到看不见', async (t) => {
   const { get } = await site(t, { reply: (tool) => (tool === 'search_flash' ? page(Array.from({ length: 80 }, (_, i) => flash(i + 1))) : undefined), research: () => REPORTS });
   const { counts, items } = (await get('/api/topic/gold')).data;
