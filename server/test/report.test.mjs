@@ -149,6 +149,8 @@ test('Markdown 解码完才转义：藏在实体里的标签不会复活，正�
   assert.match(html, /<\/time>&lt;img src=x onerror=alert\(1\)&gt;一次编码<\/li>/);
   assert.match(html, /<\/time>利率&lt;Fed目标&gt;预期<\/li>/);
   assert.match(html, /<\/time>第一点 第二点 第三点<\/li>/);
+  assert.match(html, /<\/time>详见<a href="https:\/\/x\.example\/a\?b=1">公告<\/a>全文<\/li>/, '网页里也能点，不露出方括号');
+  assert.match(html, /<\/time>详见\[公告]\(javascript:alert\(2\)\)<\/li>/);
 });
 
 test('品种名和标题里的语法字符：两种格式都转义，表格不会多出一格', (t) => {

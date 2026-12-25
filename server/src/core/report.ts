@@ -246,12 +246,20 @@ const escapeMd = (s: string): string =>
     .replace(/<(?=[a-z/!?])/gi, '&lt;')
     .replace(/^(\d{1,9}(?=[.)]\s)|(?=#{1,6}\s|[-+]\s|>))/, '$1\\');
 
-/** 正文自带的链接只放行 http 和 https；javascript: 之类的不当链接，原样写成文字。 */
-const md = (text: string): string =>
-  text
-    .split(/\[([^[\]]+)]\((https?:\/\/[^\s()<>"|\\]+)\)/i)
-    .map((part, i) => (i % 3 === 0 ? escapeMd(part) : i % 3 === 1 ? `[${escapeMd(part)}](` : `${part})`))
-    .join('');
+/** 正文自带的 [文字](网址)。只认 http 和 https；javascript: 之类的不当链接，原样写成文字。 */
+const LINK = /\[([^[\]]+)]\((https?:\/\/[^\s()<>"|\\]+)\)/gi;
+
+function withLinks(text: string, escape: (s: string) => string, link: (label: string, url: string) => string): string {
+  let out = '';
+  let end = 0;
+  for (const found of text.matchAll(LINK)) {
+    out += escape(text.slice(end, found.index)) + link(escape(found[1]!), found[2]!);
+    end = found.index + found[0].length;
+  }
+  return out + escape(text.slice(end));
+}
+
+const md = (text: string): string => withLinks(text, escapeMd, (label, url) => `[${label}](${url})`);
 
 /** Markdown —— 可直接粘进微信/邮件/笔记。 */
 export function renderMarkdown(d: ReportData): string {
@@ -407,6 +415,7 @@ export function renderHtml(d: ReportData): string {
   const next = numbering();
   const research = researchOf(d);
   const text = (s: string) => esc(plain(s));
+  const rich = (s: string) => withLinks(s, esc, (label, url) => `<a href="${esc(url)}">${label}</a>`);
   const linked = (title: string, url: string) =>
     webUrl(url) ? `<a href="${esc(webUrl(url))}">${text(title)}</a>` : text(title);
   const cell = (v: number | null) => `<td class="n ${cls(v)}"><b>${pct(v)}</b></td>`;
@@ -549,7 +558,7 @@ export function renderHtml(d: ReportData): string {
   <div><label>下跌</label><b class="down">${d.breadth.down}</b></div>
   <div><label>持平</label><b class="flat">${d.breadth.flat}</b></div>
   <div><label>多头占比</label><b class="${!d.breadth.total ? 'flat' : d.breadth.bullPct >= 50 ? 'up' : 'down'}">${bull(d)}</b></div>
-  <div><label>覆盖品种</label><b>${d.breadth.total}</b></div>
+  <div><label>统计品种</label><b>${d.breadth.total}</b></div>
 </div>
 
 <h2>${next()}、市场概况</h2>
@@ -593,7 +602,7 @@ ${!d.calendar.released.length && !d.calendar.upcoming.length ? '<p class="dim">�
 
 <h2>${next()}、重要快讯</h2>
 <ul>
-${d.flashes.map((f) => `<li><time>${when(f.time, d)}</time>${text(f.content)}</li>`).join('')}
+${d.flashes.map((f) => `<li><time>${when(f.time, d)}</time>${rich(plain(f.content))}</li>`).join('')}
 ${!d.flashes.length ? '<li class="dim">暂无</li>' : ''}
 </ul>
 
@@ -601,7 +610,7 @@ ${
   d.news.length
     ? `<h2>${next()}、深度资讯</h2>
 <ul>
-${d.news.map((n) => `<li><time>${when(n.time, d)}</time><b>${linked(n.title, n.url)}</b>${n.introduction ? `<p>${text(n.introduction)}</p>` : ''}</li>`).join('')}
+${d.news.map((n) => `<li><time>${when(n.time, d)}</time><b>${linked(n.title, n.url)}</b>${n.introduction ? `<p>${rich(plain(n.introduction))}</p>` : ''}</li>`).join('')}
 </ul>`
     : ''
 }
@@ -616,7 +625,7 @@ ${
 }
 ${
   research.feed.length
-    ? `<h3>投研资讯流</h3><ul>${research.feed.map((i) => `<li><time>${when(i.time, d)}</time><b>${text(i.title)}</b>${i.summary ? `<p>${esc(summaryOf(i))}</p>` : ''}</li>`).join('')}</ul>`
+    ? `<h3>投研资讯流</h3><ul>${research.feed.map((i) => `<li><time>${when(i.time, d)}</time><b>${text(i.title)}</b>${i.summary ? `<p>${rich(summaryOf(i))}</p>` : ''}</li>`).join('')}</ul>`
     : ''
 }
 ${research.missing.length ? `<p class="dim">${esc(research.missing.join('、'))}这次没有取到，可稍后重新导出。</p>` : ''}`
