@@ -144,6 +144,7 @@ for (const [name, lost] of [
   ['HTTP 404', { status: 404 }],
   ['HTTP 401', { status: 401 }],
   ['HTTP 400 且正文提到 session', { status: 400, body: 'Bad Request: No valid session ID provided' }],
+  ['HTTP 400 且正文说还没初始化', { status: 400, body: 'Bad Request: Server not initialized' }],
   ['JSON-RPC -32001', { error: { code: -32001, message: 'Session not found' } }],
 ]) {
   test(`会话失效（${name}）：重新握手并重放一次，不额外计数`, async (t) => {
@@ -156,6 +157,45 @@ for (const [name, lost] of [
     assert.equal(resent, 0);
   });
 }
+
+test('报错里提到 session、说的却不是会话（例如交易时段）：最多重来一次，多花的那次记账，以后不再重来', async (t) => {
+  for (const wrong of [(n) => ({ error: { code: -32000, message: `Market session closed at 10:0${n}` } }), () => ({ status: 400, body: 'symbol feed not initialised' })]) {
+    const { fake, mcp } = await setup(t, { answer: onCall((_rpc, info) => wrong(info.seen)) });
+    let resent = 0;
+    for (let i = 0; i < 4; i++) {
+      await assert.rejects(mcp.callTool('get_quote', {}, { onResend: () => resent++ }), (err) => !/会话失效/.test(err.message));
+    }
+    assert.equal(fake.count('tools/call'), 5);
+    assert.equal(fake.count('initialize'), 2);
+    if (!wrong().status) assert.equal(resent, 1);
+    assert.ok(mcp.connected, '会话还是好的，不能丢');
+  }
+});
+
+test('会话真的失效、换一次却没好：之后不再重发，但隔一分钟仍会换会话，不会从此一直连不上', async (t) => {
+  let broken = true;
+  const { fake, mcp } = await setup(t, {
+    answer: onCall((_rpc, info) => (broken || info.session !== 'session-3' ? { error: { code: -32001, message: 'Session not found' } } : envelope('恢复了'))),
+  });
+  await assert.rejects(mcp.callTool('get_quote'), McpProtocolError);
+  broken = false; // 上游修好了，但不认之前的会话
+  await assert.rejects(mcp.callTool('get_quote'), McpProtocolError);
+  assert.equal(fake.count('tools/call'), 3);
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 60_000 });
+  await assert.rejects(mcp.callTool('get_quote'), McpProtocolError);
+  assert.equal(await mcp.callTool('get_quote'), '恢复了');
+  assert.equal(fake.count('initialize'), 3);
+});
+
+test('一批答复里既有自己的，又有一条没写编号的报错：以自己的为准，不管谁先谁后', async (t) => {
+  const stray = { jsonrpc: '2.0', id: null, error: { code: -32600, message: '看不懂' } };
+  for (const order of [(mine) => [mine, stray], (mine) => [stray, mine]]) {
+    const { mcp } = await setup(t, {
+      answer: onCall((rpc) => ({ status: 200, headers: { 'content-type': 'application/json' }, body: JSON.stringify(order({ jsonrpc: '2.0', id: rpc.id, ...envelope('好的') })) })),
+    });
+    assert.equal(await mcp.callTool('get_quote'), '好的');
+  }
+});
 
 test('一个请求的会话失效，不会误杀别的请求刚建好的新会话', async (t) => {
   let release;
@@ -358,14 +398,25 @@ test('上游发来的 ping 要应答，别的请求明说不支持，都不当�
   assert.ok(fake.requests.filter((r) => r.rpc && !r.method).every((r) => r.headers['mcp-session-id'] === 'session-1'));
 });
 
-test('推送流一连上就被关：退避要越来越长，不能每秒重连一次', async (t) => {
-  const stream = (_req, res) => res.writeHead(200, { 'content-type': 'text/event-stream' }).end();
-  const { fake, mcp } = await setup(t, { stream }, { reconnectDelayMs: 100 });
+for (const [name, body] of [['一连上就被关', ''], ['每送一条通知就被关', 'data: {"jsonrpc":"2.0","method":"notifications/message"}\n\n']]) {
+  test(`推送流${name}：退避要越来越长，不能每秒重连一次`, async (t) => {
+    const stream = (_req, res) => res.writeHead(200, { 'content-type': 'text/event-stream' }).end(body);
+    const { fake, mcp } = await setup(t, { stream }, { reconnectDelayMs: 100 });
+    mcp.openNotificationStream();
+    const gets = () => fake.requests.filter((r) => r.http === 'GET');
+    await until(() => gets().length === 3, 5_000);
+    const [a, b, c] = gets().map((r) => r.at);
+    assert.ok(c - b > (b - a) * 1.5, `第二次等待 ${c - b}ms 应明显长于第一次 ${b - a}ms`);
+  });
+}
+
+test('推送流一直 401，工具调用却好好的：只换一次会话，不一遍遍重新握手', async (t) => {
+  const { fake, mcp } = await setup(t, { stream: (_req, res) => res.writeHead(401).end() });
   mcp.openNotificationStream();
-  const gets = () => fake.requests.filter((r) => r.http === 'GET');
-  await until(() => gets().length === 3, 5_000);
-  const [a, b, c] = gets().map((r) => r.at);
-  assert.ok(c - b > (b - a) * 1.5, `第二次等待 ${c - b}ms 应明显长于第一次 ${b - a}ms`);
+  await until(() => fake.requests.filter((r) => r.http === 'GET').length === 5, 5_000);
+  assert.equal(fake.count('initialize'), 2);
+  await mcp.callToolRaw('get_quote');
+  assert.equal(fake.count('initialize'), 2);
 });
 
 test('服务端不提供推送流（405）时不再重试；关闭客户端能立刻结束等待', async (t) => {
@@ -403,7 +454,7 @@ test('推送流连上过、后来报 404：是会话过期，换新会话接着�
   mcp.openNotificationStream();
   await until(() => states.filter((s) => s === 'open').length === 2, 10_000);
   assert.ok(!states.includes('unsupported'));
-  assert.equal(fake.count('initialize'), 3);
+  assert.equal(fake.count('initialize'), 2, '换过一次还是 404，就不是会话的问题，不再换');
 });
 
 test('关闭时通知上游释放会话，之后的调用直接失败', async (t) => {

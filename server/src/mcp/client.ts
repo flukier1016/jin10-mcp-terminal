@@ -156,6 +156,9 @@ const MAX_BODY_CHARS = 16 * 1024 * 1024;
 const STREAM_STABLE_MS = 30_000;
 const STREAM_BACKOFF_MAX_MS = 60_000;
 
+/** 说不准是不是会话失效时，会话至少用满这么久才换。 */
+const DOUBTED_SESSION_MS = 60_000;
+
 /** 关闭时最多等一次没做完的握手这么久。 */
 const CLOSE_WAIT_MS = 2_000;
 
@@ -176,6 +179,10 @@ export class McpClient extends EventEmitter {
   /** 当前这次推送流连接（含断线后的等待），关闭时用它立刻叫停。 */
   private notifyAbort: AbortController | null = null;
   private lastEventId: string | null = null;
+  /** 提到“session”、说的却不是我们这个会话的报错，例如“Market session closed”指的是交易时段。 */
+  private readonly otherSessions = new Set<string>();
+  /** 当前会话是什么时候建好的。 */
+  private sessionAt = 0;
   private closed = false;
 
   constructor(options: McpClientOptions) {
@@ -299,11 +306,10 @@ export class McpClient extends EventEmitter {
     let backoff = this.opts.reconnectDelayMs;
     let asked = 0; // 上游用 retry 字段要求的重连间隔
     let connected = false; // 推送通道有没有连上过
-    let missing = 0;
+    let renewed = false; // 换过新会话了，还没连上
     while (!this.closed) {
       const { signal } = (this.notifyAbort = new AbortController());
       const openedAt = Date.now();
-      let delivered = false;
       let session: Session | null = null;
       try {
         session = await this.ensureSession();
@@ -325,34 +331,36 @@ export class McpClient extends EventEmitter {
         }
         if (!res.ok || !res.body) {
           await discard(res);
-          // 404 本来表示会话过期。换了新会话还是 404、又从没连上过，说明这个地址没有推送通道，
-          // 再试只会一遍遍重新握手，连累正常的工具调用
-          if (res.status === 404 && !connected && ++missing >= 2) {
+          // 404 和 401 可能是会话过期。换了新会话还是这样，就不是会话的问题：不再重新握手，免得连累正常的工具调用；
+          // 从没连上过又是 404 的，说明这个地址没有推送通道
+          if (res.status === 404 && renewed && !connected) {
             this.emit('notifyStream', 'unsupported');
             return;
           }
-          if (res.status === 404 || res.status === 401) this.dropSession(session, `推送流 HTTP ${res.status}`);
+          if ((res.status === 404 || res.status === 401) && !renewed) {
+            renewed = true;
+            this.dropSession(session, `推送流 HTTP ${res.status}`);
+          }
           throw new Error(`推送流 HTTP ${res.status}`);
         }
 
         connected = true;
+        renewed = false;
         this.emit('notifyStream', 'open');
         for await (const frame of sseFrames(res.body)) {
           if (frame.retryMs !== undefined) asked = Math.min(frame.retryMs, STREAM_BACKOFF_MAX_MS);
           if (!frame.complete) break; // 传到一半断了，不能算收到，下次还要请上游补发
           if (frame.id !== undefined) this.lastEventId = frame.id;
           const msg = parseJson(frame.data) as JsonRpcMessage | undefined;
-          if (!msg?.method) continue;
-          delivered = true;
-          this.notify(msg);
+          if (msg?.method) this.notify(msg);
         }
         this.emit('notifyStream', 'closed');
       } catch (err) {
         if (this.closed) return;
         this.emit('notifyStream', `error: ${errMsg(err)}`);
       }
-      // 有的网关一连上就关：不能因为“连上过”就把退避清零，否则会变成每秒一次的重连风暴
-      if (delivered || Date.now() - openedAt >= STREAM_STABLE_MS) backoff = this.opts.reconnectDelayMs;
+      // 有的网关一连上、或者每送一条通知就关：不能因此把退避清零，否则会变成每秒一次的重连风暴
+      if (Date.now() - openedAt >= STREAM_STABLE_MS) backoff = this.opts.reconnectDelayMs;
       await sleep(Math.max(backoff, asked), signal);
       backoff = Math.min(backoff * 2, STREAM_BACKOFF_MAX_MS);
     }
@@ -457,6 +465,7 @@ export class McpClient extends EventEmitter {
     this.serverInfo = result.serverInfo ?? null;
     this.serverCapabilities = result.capabilities ?? null;
     this.session = session;
+    this.sessionAt = Date.now();
     this.emit('status', 'up');
     this.emit('ready', this.info);
     return session;
@@ -474,11 +483,12 @@ export class McpClient extends EventEmitter {
       let session: Session | null = null;
       try {
         session = await this.ensureSession();
-        return await this.send<T>(session, method, params);
+        return await this.send<T>(session, method, params, replayed);
       } catch (err) {
         // 业务和协议错误是上游给出的明确答复，重试只会再要到同一个答案
         if (err instanceof McpToolError || err instanceof McpProtocolError) {
           if (billable && !session) options.onUnsent?.(); // 握手就被拒，工具调用还没发出去
+          else if (billable && replayed) options.onResend?.(); // 不是会话的问题，前一次也进了工具
           throw err;
         }
 
@@ -507,22 +517,37 @@ export class McpClient extends EventEmitter {
     }
   }
 
-  private async send<T>(session: Session, method: string, params: Record<string, unknown>): Promise<T> {
+  /** @param renewed 刚为这次请求换过新会话 */
+  private async send<T>(session: Session, method: string, params: Record<string, unknown>, renewed: boolean): Promise<T> {
     const id = this.nextId++;
     const deadline = this.deadline();
     const res = await this.post({ jsonrpc: '2.0', id, method, params }, session, deadline);
-    if (!res.ok) throw await httpError(res, method, session);
+    if (!res.ok) throw await httpError(res, method, (text) => this.blamesSession(text, session, renewed));
 
     const body = await this.readReply(res, id, session, deadline);
     if (body.error) {
-      // 各家用的错误码不一样（-32001 在官方 SDK 里还表示超时），只有文字里说到会话或初始化才算会话失效
-      if (/session|initiali[sz]/i.test(body.error.message ?? '')) {
-        throw new SessionLostError('http', `会话失效：${body.error.message}`);
-      }
+      const { message = '' } = body.error;
+      if (this.blamesSession(message, session, renewed)) throw new SessionLostError('http', `会话失效：${message}`);
       throw new McpProtocolError(body.error);
     }
     if (body.result === undefined) throw new McpTransportError('malformed', 'MCP 响应缺少 result');
     return body.result as T;
+  }
+
+  /**
+   * 这句报错是不是说我们的会话失效了。
+   *
+   * 各家用的错误码不一样（-32001 在官方 SDK 里还表示超时），说法也不统一，只能看文字里有没有提到会话或初始化。
+   * 换了新会话还是同一句，说的多半是别的，记下来以后不再为它重发，免得每次都多扣一次额度。
+   * 万一记错了也不会从此连不上：会话用满一分钟仍会换掉，只是等下一次调用再用新的。
+   */
+  private blamesSession(text: string, session: Session, renewed: boolean): boolean {
+    if (!/session|initiali[sz]/i.test(text)) return false;
+    const saying = text.replace(/\d+/g, '#').slice(0, 300);
+    if (renewed && this.otherSessions.size < 500) this.otherSessions.add(saying);
+    if (!this.otherSessions.has(saying)) return !renewed;
+    if (Date.now() - this.sessionAt >= DOUBTED_SESSION_MS) this.dropSession(session, `可能是会话失效：${saying}`);
+    return false;
   }
 
   /** 只丢弃这次请求实际用过的会话；别的请求刚握手好的新会话不受牵连。 */
@@ -702,13 +727,13 @@ function isRetryable(err: unknown, mayHaveCounted: boolean): boolean {
   return !(mayHaveCounted && (err.kind === 'timeout' || err.kind === 'malformed'));
 }
 
-/** 把非 2xx 响应转成带类型的错误；正文只截一小段留给日志。 */
-async function httpError(res: Response, what: string, session?: Session): Promise<McpTransportError> {
+/** 把非 2xx 响应转成带类型的错误；正文只截一小段留给日志。握手时还没有会话，不传 blamesSession。 */
+async function httpError(res: Response, what: string, blamesSession?: (text: string) => boolean): Promise<McpTransportError> {
   const { status } = res;
   const text = await readText(res).catch(() => '');
   const message = `${what} HTTP ${status}: ${text.slice(0, 300)}`;
   // 规范用 404 表示会话失效，也有实现回 400 并在正文里提到 session
-  if (session && (status === 404 || status === 401 || (status === 400 && /session/i.test(text)))) {
+  if (blamesSession && (status === 404 || status === 401 || (status === 400 && blamesSession(text)))) {
     return new SessionLostError('http', message, { status });
   }
   if (status === 401 || status === 403) return new McpAuthError(status);
@@ -734,8 +759,9 @@ function pickReply(
   for (const msg of (Array.isArray(payload) ? payload : [payload]) as Array<JsonRpcMessage | null | undefined>) {
     if (typeof msg !== 'object' || msg === null) continue;
     if (msg.method) onNotification(msg);
+    else if (String(msg.id) === String(wantId)) reply = msg;
     // 每个 POST 只对应一个请求，没写编号的答复（例如上游连请求都没解析出来）也只能是它的
-    else if (String(msg.id) === String(wantId) || msg.id == null) reply = msg;
+    else if (msg.id == null) reply ??= msg;
   }
   return reply;
 }
