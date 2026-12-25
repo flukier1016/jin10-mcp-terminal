@@ -11,6 +11,8 @@ export interface QuoteSnapshot {
 
 /** 停盘超过这么久再开，今开多半已经换了。午休也会超过，顶多多取一次完整报价。 */
 const SESSION_GAP_MS = 45 * 60_000;
+/** 取回来的分钟线够不到报价那一刻时，中间空着多半只是隔得久才更新一次；够隔一夜的（最短的也有十五个小时）才算停过盘。 */
+const UNSEEN_GAP_MS = 12 * 60 * 60_000;
 /** 刚开盘这段时间里，上游的完整报价自己也可能还没跟上；过了就信它。 */
 const SETTLE_MS = 10 * 60_000;
 
@@ -22,7 +24,8 @@ const SETTLE_MS = 10 * 60_000;
  */
 export function changeBase(quote: Quote): number | null {
   const base = Number(quote.close) - Number(quote.ups_price);
-  const matches = Math.abs((Number(quote.ups_price) / base) * 100 - Number(quote.ups_percent)) <= 0.02;
+  // 价格可以是负的（2020 年的原油），涨跌幅的正负跟着涨跌额走
+  const matches = Math.abs((Number(quote.ups_price) / Math.abs(base)) * 100 - Number(quote.ups_percent)) <= 0.02;
   if (quote.ups_price && quote.ups_percent && base && matches) return base;
   const open = Number(quote.open);
   return open && Number.isFinite(open) ? open : null;
@@ -36,12 +39,14 @@ export function changeBase(quote: Quote): number | null {
  */
 export function reopenedSince({ quote, seededAt }: QuoteSnapshot, bars: KlineBar[]): number | null {
   let last = parseTime(quote.time);
+  let gap = bars[0] && bars[0].time * 1000 <= last ? SESSION_GAP_MS : UNSEEN_GAP_MS;
   let reopened: number | null = null;
   for (const { time } of bars) {
     const at = time * 1000;
     if (at <= last) continue;
-    if (at - last >= SESSION_GAP_MS) reopened = time;
+    if (at - last >= gap) reopened = time;
     last = at;
+    gap = SESSION_GAP_MS;
   }
   return reopened !== null && seededAt < reopened * 1000 + SETTLE_MS ? reopened : null;
 }
@@ -75,7 +80,7 @@ export function withBars(snap: QuoteSnapshot, bars: KlineBar[], barsAt: number):
     high: session.reduce((high, b) => pick(high, b.high, Math.max), start.high),
     low: session.reduce((low, b) => pick(low, b.low, Math.min), start.low),
     ups_price: base === null ? '' : diff.toFixed(digits),
-    ups_percent: base === null ? '' : ((diff / base) * 100).toFixed(2),
+    ups_percent: base === null ? '' : ((diff / Math.abs(base)) * 100).toFixed(2),
     time: new Date(Math.max(last.time * 1000, quotedAt)).toISOString(),
   };
 }

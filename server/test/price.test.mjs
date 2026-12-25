@@ -60,6 +60,22 @@ test('停盘后重新开盘：认得出隔夜、一小时的日内停盘；连�
   assert.equal(reopenedSince(taken(0), [bar(at(900)), bar(at(901))]), at(900));
 });
 
+test('隔得久才更新一次：取回来的分钟线够不到报价那一刻时，中间的空白不当成停盘，够隔一夜才算', () => {
+  assert.equal(reopenedSince(taken(0), [bar(at(90)), bar(at(91))]), null);
+  assert.equal(settled(taken(0), [bar(at(90), '104'), bar(at(91), '105')]).ups_percent, '5.00', '涨跌照算');
+  assert.equal(reopenedSince(taken(0), [bar(at(-5)), bar(at(90)), bar(at(91))]), at(90), '够得到，就看得出中间确实停过');
+  assert.equal(reopenedSince(taken(0), [bar(at(90)), bar(at(160))]), at(160), '后面的断档照样认');
+});
+
+test('价格是负数时，涨跌幅的正负跟着涨跌额走', () => {
+  const fell = { open: '18.00', close: '-37.63', ups_price: '-55.90', ups_percent: '-305.97' };
+  assert.equal(settled(taken(0, fell), [bar(at(5), '-30.00')]).ups_percent, '-264.20');
+  const rose = { open: '-14.00', close: '10.01', ups_price: '47.64', ups_percent: '126.60' };
+  assert.equal(changeBase(quote(rose)), -37.63);
+  const next = settled(taken(0, rose), [bar(at(5), '-20.00')]);
+  assert.deepEqual([next.ups_price, next.ups_percent], ['17.63', '46.85'], '从负 37.63 涨到负 20，是涨');
+});
+
 test('开盘十分钟之后取的报价一律可信，哪怕它自带的时间还停在上一场', () => {
   const bars = [bar(at(900)), bar(at(901))];
   assert.equal(reopenedSince(taken(909), bars), at(900));

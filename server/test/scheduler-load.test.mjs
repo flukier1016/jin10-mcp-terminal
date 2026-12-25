@@ -215,7 +215,7 @@ test('额度用完的日历，零点过后几分钟内就续上', async (t) => {
   assert.ok(s.scheduler.calendar.length > 0);
 });
 
-test('报价当天用完：每小时探一次，零点前页面一直显示用完，不来回跳；零点一过恢复', async (t) => {
+test('报价当天用完：越隔越久地探一次，零点前页面一直显示用完，不来回跳；零点一过恢复', async (t) => {
   const s = await sim(t, {
     start: beijing(18),
     reply: (tool) => { if (tool === 'get_quote' && Date.now() >= beijing(19) && Date.now() < beijing(24)) throw new McpRateLimitError(tool, '今日该工具调用次数已达上限'); },
@@ -755,4 +755,24 @@ test('上游随机有两成业务错误：偶尔被拒一次的品种不会被�
     oldest = Math.max(oldest, ...[...s.scheduler.quotes.values()].map((q) => (Date.now() - q.at) / MIN));
   }
   assert.ok(oldest <= 60, `最久 ${oldest.toFixed(0)} 分钟没更新`);
+});
+
+test('每天只有一百次额度、市场一直开着：几小时才更新一次也照样算涨跌，不误当成停过盘去抢着重取', async (t) => {
+  const s = await sim(t, {
+    start: beijing(0, 1),
+    limit: 100,
+    reply: (tool, { code }) => {
+      const minute = Math.floor(Date.now() / MIN) * 60;
+      if (tool === 'get_quote') return { code, name: code, time: new Date().toISOString(), open: '100', close: '101', high: '102', low: '99', volume: 1, ups_price: '1', ups_percent: '1.00' };
+      if (tool === 'get_kline') return { code, name: code, klines: Array.from({ length: 100 }, (_, i) => bar(minute - i * 60)) };
+      return undefined;
+    },
+  });
+  let blank = 0;
+  for (let i = 0; i < 47; i++) {
+    await s.advance(30 * MIN, 30_000);
+    blank = Math.max(blank, [...s.scheduler.quotes.values()].filter((q) => q.seededAt && q.quote.ups_percent === '').length);
+  }
+  assert.equal(blank, 0, `有 ${blank} 个品种的涨跌被清空`);
+  assert.ok(longestGap(s, 'get_quote', beijing(1)) <= HOUR, '一天里一直有得用');
 });
