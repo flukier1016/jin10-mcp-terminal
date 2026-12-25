@@ -112,6 +112,9 @@ test('工具业务错误、限流、协议错误各归各类，且都不重试',
     limited: () => toolError('今日该工具调用次数已达上限'),
     limitedByStatus: () => envelope(null, 429, '今日该工具调用次数已达上限'),
     limitedByRpc: () => ({ error: { code: -32000, message: '今日该工具调用次数已达上限' } }),
+    limitedWithNumber: () => toolError('今日该工具调用次数已达 1500 次上限，请明日再试'),
+    usedUp: () => toolError('今日额度已用完'),
+    tooMany: () => toolError('K 线数量超过上限'),
     invalid: () => ({ error: { code: -32602, message: 'Invalid params' } }),
     bare: () => ({ result: { content: [{ type: 'text', text: '不是 JSON' }] } }),
   };
@@ -121,11 +124,12 @@ test('工具业务错误、限流、协议错误各归各类，且都不重试',
   await assert.rejects(mcp.callTool('broken'), (err) => isTool(err) && err.detail === '品种不存在' && err.tool === 'broken');
   await assert.rejects(mcp.callTool('status'), (err) => isTool(err) && err.detail === '内部错误');
   await assert.rejects(mcp.callTool('bare'), isTool);
-  await assert.rejects(mcp.callTool('limited'), McpRateLimitError);
-  await assert.rejects(mcp.callTool('limitedByStatus'), McpRateLimitError);
-  await assert.rejects(mcp.callTool('limitedByRpc'), McpRateLimitError);
+  await assert.rejects(mcp.callTool('tooMany'), isTool);
+  for (const tool of ['limited', 'limitedByStatus', 'limitedByRpc', 'limitedWithNumber', 'usedUp']) {
+    await assert.rejects(mcp.callTool(tool), McpRateLimitError, tool);
+  }
   await assert.rejects(mcp.callTool('invalid'), (err) => err instanceof McpProtocolError && err.code === -32602);
-  assert.equal(fake.count('tools/call'), 7);
+  assert.equal(fake.count('tools/call'), Object.keys(replies).length);
   assert.equal(fake.count('initialize'), 1, '业务错误不该牵连会话');
 });
 

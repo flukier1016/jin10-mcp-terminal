@@ -32,6 +32,18 @@ export const TOOLS = [
 
 export type Jin10Tool = (typeof TOOLS)[number];
 
+/** 报错会显示在页面上，用人看得懂的名字。 */
+const LABEL: Record<Jin10Tool, string> = {
+  get_quote: '行情',
+  get_kline: 'K 线',
+  list_flash: '快讯',
+  search_flash: '快讯搜索',
+  list_news: '资讯',
+  search_news: '资讯搜索',
+  get_news: '资讯正文',
+  list_calendar: '日历',
+};
+
 /** 调度器自己会定时轮询的工具；访客临时触发的调用在这些工具上只能用一部分额度。 */
 const POLLED: ReadonlySet<Jin10Tool> = new Set(['get_quote', 'get_kline', 'list_flash', 'list_news', 'list_calendar']);
 
@@ -61,8 +73,8 @@ export class Jin10Service {
       throw new McpRateLimitError(
         tool,
         this.ledger.canSpend(tool)
-          ? `${tool} 眼下留给手动查询的额度已用完，请过一阵再试；常规刷新不受影响`
-          : `本地额度保护：今日 ${tool} 剩余调用次数不足，北京时间零点重置`,
+          ? `留给手动查询的${LABEL[tool]}次数暂时用完了，过一阵再试；页面照常刷新`
+          : `今天的${LABEL[tool]}次数用完了，最迟北京时间零点恢复`,
       );
     }
     const count = () => this.ledger.record(tool);

@@ -90,7 +90,7 @@ test('账本：每次调用记一次；重发补记；本地额度不足时不�
   await jin10.getQuote('XAUUSD');
   assert.equal(ledger.used('get_quote'), 2, '网关 502 之后重发了一次，上游可能两次都计了数');
   await jin10.getQuote('XAUUSD');
-  await assert.rejects(jin10.getQuote('XAUUSD'), McpRateLimitError);
+  await assert.rejects(jin10.getQuote('XAUUSD'), (err) => err instanceof McpRateLimitError && err.detail === '今天的行情次数用完了，最迟北京时间零点恢复');
   assert.equal(fake.count('tools/call'), 3);
 });
 

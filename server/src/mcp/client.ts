@@ -146,7 +146,8 @@ export class McpAuthError extends McpTransportError {
 /** 会话已被上游丢弃：请求在进入工具之前就被挡下，重新握手后可以放心重放。 */
 class SessionLostError extends McpTransportError {}
 
-const RATE_LIMIT_HINT = '调用次数已达上限';
+/** 上游说当天的次数用完了。原话是“今日该工具调用次数已达上限”，中间带个数字、或者改说“已用完”也要认得。 */
+const DAILY_LIMIT = /(?:次数|额度|配额).{0,16}(?:上限|用完|用尽|耗尽|超限)/;
 
 /** 单个响应（或单帧推送）最多收这么多字符，防止异常上游把内存撑爆。 */
 const MAX_BODY_CHARS = 16 * 1024 * 1024;
@@ -216,7 +217,7 @@ export class McpClient extends EventEmitter {
 
     if (result.isError) {
       const detail = textOf(result) || '工具返回未知业务错误';
-      throw detail.includes(RATE_LIMIT_HINT)
+      throw DAILY_LIMIT.test(detail)
         ? new McpRateLimitError(name, detail)
         : new McpToolError(name, detail);
     }
@@ -231,7 +232,7 @@ export class McpClient extends EventEmitter {
 
     if (typeof envelope.status === 'number' && envelope.status !== 200) {
       const msg = envelope.message || `status=${envelope.status}`;
-      throw msg.includes(RATE_LIMIT_HINT) ? new McpRateLimitError(name, msg) : new McpToolError(name, msg);
+      throw DAILY_LIMIT.test(msg) ? new McpRateLimitError(name, msg) : new McpToolError(name, msg);
     }
     return envelope.data as T;
   }
@@ -254,7 +255,7 @@ export class McpClient extends EventEmitter {
     } catch (err) {
       // 有的服务端把限流写成 JSON-RPC 错误或 HTTP 429，而不是 isError，几种写法归成同一类
       const text = err instanceof McpProtocolError || err instanceof McpTransportError ? err.message : '';
-      if (text.includes(RATE_LIMIT_HINT)) throw new McpRateLimitError(name, RATE_LIMIT_HINT);
+      if (DAILY_LIMIT.test(text)) throw new McpRateLimitError(name, '今日该工具调用次数已达上限');
       throw err;
     }
   }

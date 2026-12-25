@@ -112,7 +112,7 @@ export class WisburgService {
   /** 智堡工具返回纯文本，这里解析原始文本而不是 structuredContent；parse 看不懂时抛错，和上游报错同等对待。 */
   private async call<T>(tool: WisburgTool, args: Record<string, unknown>, parse: (text: string) => T): Promise<T> {
     if (!this.ledger.canSpend(tool)) {
-      throw new LocalBudgetError(tool, `本地额度保护：今日 ${tool} 剩余调用次数不足`);
+      throw new LocalBudgetError(tool, '今天的智堡次数用完了，最迟北京时间零点恢复');
     }
     const count = () => this.ledger.record(tool);
     count();
