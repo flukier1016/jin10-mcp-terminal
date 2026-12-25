@@ -230,7 +230,7 @@ export function ResearchMatrix() {
           <input
             value={kw}
             aria-label="搜索研究矩阵"
-            placeholder="搜索公司、资产、宏观主题或原文结论…"
+            placeholder="搜索公司、资产、主题或结论…"
             onChange={(event) => setKw(event.target.value)}
           />
           {kw && (

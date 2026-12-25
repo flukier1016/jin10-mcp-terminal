@@ -98,6 +98,14 @@ describe('手机和平板', () => {
     expect(parseFloat(style('.matrix-grid').minWidth)).toBe(0);
   });
 
+  it('矩阵页搜索框的提示，360px 宽的手机也放得下', async () => {
+    wear(PHONE);
+    await open('矩阵');
+    const { placeholder } = screen.getByLabelText<HTMLInputElement>('搜索研究矩阵');
+    // 一个字 13px，那么宽的屏幕上输入框里只剩 225px
+    expect(placeholder.length * 13).toBeLessThanOrEqual(225);
+  });
+
   it('放不下时换行，不挤成一团：额度的标签、主题页的报价条、品种选择的搜索框', async () => {
     wear(PHONE);
     await open('终端');
@@ -122,6 +130,17 @@ describe('电脑', () => {
     const [here, ...others] = all('.wl-del').map((el) => getComputedStyle(el).opacity);
     expect(here).toBe('1');
     expect(new Set(others)).toEqual(new Set(['0']));
+  });
+
+  it('窗口窄了，按钮和时钟一起折到第二行，还靠右：导出菜单往左展开，靠左就伸出屏幕了', async () => {
+    await open('终端');
+    const end = screen.getByRole('group', { name: '终端操作' }).parentElement!;
+    expect(end.contains(all('.clock')[0]!)).toBe(true);
+    wear({ width: 1100, touch: false });
+    expect(getComputedStyle(end).marginLeft).toBe('auto');
+    // 手机上拆开：时钟留在第一行，按钮占满第二行
+    wear(PHONE);
+    expect(getComputedStyle(end).display).toBe('contents');
   });
 
   it('屏幕矮的时候图能压到 150px，不会把时间轴挤出面板', async () => {

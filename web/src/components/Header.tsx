@@ -104,37 +104,37 @@ function HeaderInner({
         </div>
       )}
 
-      <div className="spacer" />
-
-      <div className="header-actions" role="group" aria-label="终端操作">
-        {showCodes && (
-          <button type="button" className="chip" onClick={onOpenCodes}>
-            ＋ 添加品种
+      <div className="header-end">
+        <div className="header-actions" role="group" aria-label="终端操作">
+          {showCodes && (
+            <button type="button" className="chip" onClick={onOpenCodes}>
+              ＋ 添加品种
+            </button>
+          )}
+          <ExportMenu wisburgOn={wisburgOn} />
+          <button
+            type="button"
+            className={`chip${scheme === 'cn' ? ' on' : ''}`}
+            onClick={onScheme}
+            title="切换涨跌配色"
+          >
+            {scheme === 'cn' ? '红涨绿跌' : '绿涨红跌'}
           </button>
-        )}
-        <ExportMenu wisburgOn={wisburgOn} />
-        <button
-          type="button"
-          className={`chip${scheme === 'cn' ? ' on' : ''}`}
-          onClick={onScheme}
-          title="切换涨跌配色"
-        >
-          {scheme === 'cn' ? '红涨绿跌' : '绿涨红跌'}
-        </button>
-        <button
-          type="button"
-          className="chip theme-btn"
-          onClick={onTheme}
-          title={theme === 'dark' ? '切换到日间模式' : '切换到夜间模式'}
-          aria-label={theme === 'dark' ? '切换到日间模式' : '切换到夜间模式'}
-        >
-          {theme === 'dark' ? '☾ 夜间' : '☀ 日间'}
-        </button>
-      </div>
+          <button
+            type="button"
+            className="chip theme-btn"
+            onClick={onTheme}
+            title={theme === 'dark' ? '切换到日间模式' : '切换到夜间模式'}
+            aria-label={theme === 'dark' ? '切换到日间模式' : '切换到夜间模式'}
+          >
+            {theme === 'dark' ? '☾ 夜间' : '☀ 日间'}
+          </button>
+        </div>
 
-      <div className="clock">
-        <b>{bjTime(now)}</b>
-        <span>北京时间 UTC+8</span>
+        <div className="clock">
+          <b>{bjTime(now)}</b>
+          <span>北京时间 UTC+8</span>
+        </div>
       </div>
     </header>
   );

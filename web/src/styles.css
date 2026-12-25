@@ -529,6 +529,14 @@ a {
   flex: 1;
 }
 
+/* 一行放不下时，按钮和时钟一起折到第二行，也靠右：导出菜单往左展开，靠左就伸出屏幕了 */
+.header-end {
+  display: flex;
+  align-items: center;
+  gap: inherit;
+  margin-left: auto;
+}
+
 .header-actions {
   display: flex;
   align-items: center;
@@ -2746,6 +2754,9 @@ body:has(.overlay) {
 /* ── 响应式 ─────────────────────────────────────────────────── */
 
 @media (max-width: 1280px) {
+  .header {
+    gap: 10px;
+  }
   .grid {
     grid-template-columns: 232px minmax(0, 1fr) 320px;
   }
@@ -2828,9 +2839,6 @@ body:has(.overlay) {
   }
   .chart-wrap {
     height: 300px;
-  }
-  .header {
-    gap: 10px;
   }
   .quota {
     order: 10;
@@ -2915,8 +2923,9 @@ body:has(.overlay) {
   .clock span {
     display: none;
   }
-  .header > .spacer {
-    display: none;
+  /* 手机上拆开：时钟留在第一行，按钮占满第二行 */
+  .header-end {
+    display: contents;
   }
   .header-actions {
     position: relative;
