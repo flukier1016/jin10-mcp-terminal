@@ -45,4 +45,13 @@ test('正文里有上万个空行、空格或没闭合的括号时，抽取不�
     const spent = performance.now() - started;
     assert.ok(spent < 800, `${JSON.stringify(junk)} 用了 ${spent.toFixed(0)} 毫秒`);
   }
+  // 打标签的词后面跟着一大片空白或数字，判断也不能越来越慢
+  for (const word of ['美元', '人民币', '美', '美国', '国内', '央行', '日经', '未来']) {
+    for (const junk of [' ', '1', '一', '年']) {
+      const started = performance.now();
+      analyzeResearch('标题', `${word}${junk.repeat(40_000)}${word}`);
+      const spent = performance.now() - started;
+      assert.ok(spent < 800, `${word}后面跟着${JSON.stringify(junk)}，用了 ${spent.toFixed(0)} 毫秒`);
+    }
+  }
 });

@@ -43,25 +43,27 @@ test('“A股”“日股”这类短词不会从别的词里拆出来', () => {
   assert.equal(mentions('Meta股价创新高', 'A股'), false);
   assert.equal(mentions('RISK海力士', 'SK海力士'), false);
   assert.equal(mentions('沪深A股普涨', 'A股'), true);
-  for (const text of ['Nvidia股价回落', '当日股价上涨5%', '今日股市回顾', '7月10日股市收涨', '每日经济新闻报道', '近日经营数据改善', '中日经贸关系', '中东部地区电厂日耗回升', '中东欧增长放缓', '国庆黄金周出行', '资金价格上行']) {
+  for (const text of ['Nvidia股价回落', '当日股价上涨5%', '今日股市回顾', '7月10日股市收涨', '每日经济新闻报道', '近日经营数据改善', '中日经贸关系', '中东部地区电厂日耗回升', '中东欧增长放缓', '国庆黄金周出行', '资金价格上行',
+    '以上证据表明需求走弱', '恒生电子发布新品', '盐田港股份有限公司', '标普下调法国评级', '棕榈油价格上调', '铜锣湾商铺租金', '据华尔街见闻报道', '据日经报道', '周日股市休市']) {
     assert.deepEqual(TOPICS.filter((topic) => topicHits(topic, text)).map((topic) => topic.label), [], text);
     assert.deepEqual(tags('region', text), [], text);
   }
-  for (const text of ['看多日股', '本周日经225上涨2%', '2026日股展望', '东京东证指数走强']) assert.equal(hits('jp', text), 1, text);
+  for (const text of ['看多日股', '本周日经225上涨2%', '上周日股大涨', '交易日经225期货', '2026日股展望', '东京东证指数走强']) assert.equal(hits('jp', text), 1, text);
+  for (const [key, text] of [['ashare', '上证指数收涨'], ['hk', '恒生科技指数走强'], ['hk', '香港股市回暖'], ['us', '标普500创新高'], ['oil', '国际油价回落'], ['copper', '电解铜库存下降']]) assert.equal(hits(key, text), 1, text);
   assert.equal(hits('geo', '中东局势推升地缘风险'), 2);
   assert.equal(hits('gold', '金价创新高'), 1);
 });
 
 test('货币只是计价单位时，不算主题也不算地区；换成在谈汇率就都认得', () => {
   for (const [key, ...texts] of [
-    ['usd', '目标价108美元', '数十亿美元投资', '100多美元', '布伦特原油（美元/桶）', '以美元计价', '中资美元债', '中美元首会晤'],
-    ['jpy', '目标价上调至3500日元'], ['eur', '目标价50欧元'], ['gbp', '目标价25英镑'],
-    ['cny', '营收120亿元人民币', '营收人民币120亿元'],
+    ['usd', '目标价108美元', '数十亿美元投资', '100多美元', '布伦特原油（美元/桶）', '以美元计价', '中资美元债', '中美元首会晤', '股价（美元）', '单位：美元', '美元基金募资放缓', '美元树：业绩点评'],
+    ['jpy', '目标价上调至3500日元', '今日元宇宙板块走强', '今日元旦休市'], ['eur', '目标价50欧元'], ['gbp', '目标价25英镑'],
+    ['cny', '营收120亿元人民币', '营收人民币120亿元', '发行人民币普通股'],
   ]) for (const text of texts) {
     assert.equal(hits(key, text), 0, text);
     assert.deepEqual(tags('region', text), [], text);
   }
-  for (const text of ['美元反弹能否持续', '弱势美元与新兴市场', '做空美元拥挤', '美元见顶', '1美元兑人民币报7.11', '美元/日元']) assert.ok(hits('usd', text), text);
+  for (const text of ['美元反弹能否持续', '弱势美元与新兴市场', '做空美元拥挤', '美元见顶', '看多美元', '1美元兑人民币报7.11', '美元/日元', '美元首次跌破100', '2026美元展望']) assert.ok(hits('usd', text), text);
   assert.ok(hits('jpy', '美元日元升破160') && hits('cny', '美元人民币汇率'));
   assert.deepEqual(tags('region', '富国银行：维持超配评级', '', '目标价上调至108美元。'), []);
 });
@@ -70,10 +72,11 @@ test('“国内”“央行”“国债”前面写着别的国家时，不算�
   for (const text of ['扩大国内需求', '国内经济温和修复', '全国国内旅游人次', '市场预期央行降准']) assert.deepEqual(tags('region', text), ['中国'], text);
   for (const text of ['美国国内生产总值超预期', '美国国内需求稳健', '美国二季度国内最终销售走弱']) assert.deepEqual(tags('region', text), ['美国'], text);
   assert.deepEqual(tags('region', '德国内需疲弱'), []);
-  for (const text of ['关注央行动态', '预计央行下调利率', '二季度央行货币政策报告', '7月10日央行开展逆回购']) assert.equal(hits('pboc', text), 1, text);
-  for (const text of ['欧央行料再降息', '日央行加息', '印度央行按兵不动', '各国央行', '央行购金支撑金价']) assert.equal(hits('pboc', text), 0, text);
-  assert.ok(hits('ecb', '欧央行料再降息') && hits('boj', '日央行加息'));
-  for (const text of ['美国国债拍卖', '美国10年期国债', '中美国债利差', 'US Treasury yields']) assert.equal(hits('ust', text), 1, text);
+  for (const text of ['关注央行动态', '预计央行下调利率', '二季度央行货币政策报告', '7月10日央行开展逆回购', '首个工作日央行开展逆回购', '周日央行宣布降准', '其中央行净投放']) assert.equal(hits('pboc', text), 1, text);
+  for (const text of ['欧央行料再降息', '日央行加息', '印度央行按兵不动', '各国央行', '央行购金支撑金价', '中央行政区']) assert.equal(hits('pboc', text), 0, text);
+  for (const text of ['日央行加息', '本周日央行议息']) assert.equal(hits('boj', text), 1, text);
+  assert.equal(hits('ecb', '欧央行料再降息'), 1);
+  for (const text of ['美国国债拍卖', '美国财政部拍卖国债', '美国10年期国债', '中美国债利差', 'US Treasury yields']) assert.equal(hits('ust', text), 1, text);
   for (const text of ['日本国债收益率创新高', '中国国债收益率下行', '美国债务上限']) assert.equal(hits('ust', text), 0, text);
 });
 
@@ -117,7 +120,7 @@ test('英文电话会标题：长名字、带连字符的名字都认得全，�
   // 词典里有中文名的归到中文名下，分面里不会一家拆成两行
   assert.deepEqual(extractCompanies('Applied Materials 2026年第二季度业绩电话会'), ['应用材料']);
   assert.deepEqual(extractCompanies('安踏体育-首次覆盖：买入'), ['安踏体育']);
-  for (const title of ['Global Markets Outlook 2026年第二季度', 'Gold Demand Trends 2026年第二季度报告', 'Global Economic Outlook 2026年第二季度业绩前瞻', 'Emerging Markets Equities：维持超配', 'Artificial Intelligence：算力需求持续']) {
+  for (const title of ['Global Markets Outlook 2026年第二季度', 'Gold Demand Trends 2026年第二季度报告', 'Global Economic Outlook 2026年第二季度业绩前瞻', 'Emerging Markets Equities：维持超配', 'Artificial Intelligence：算力需求持续', 'Morning Brief：非农前瞻', 'FX Weekly：美元走弱', 'The Week Ahead：通胀']) {
     assert.deepEqual(extractCompanies(title), [], title);
   }
 });
@@ -135,6 +138,12 @@ test('公司分面：长短名合并、同号不同类不互相覆盖、同一�
   assert.equal(byName.Metaplanet, 1, 'Meta 不能并进 Metaplanet');
   assert.equal(byName.Meta, 1, '同一篇出现两次只算一篇');
   assert.equal(facets[0].name, 'Teck Resources');
+});
+
+test('公司分面：名字开头一样的两家公司不会并成一家', () => {
+  const titles = ['京东：业绩点评', '京东方A：面板涨价', '京东物流：业绩点评', '比亚迪：销量点评', '比亚迪电子：业绩点评'];
+  const facets = buildCompanyFacets(titles.map((title, i) => ({ id: String(i), title, time: '' })));
+  assert.deepEqual(facets.map((f) => `${f.name} ${f.count}`).sort(), ['京东 1', '京东方 1', '京东物流 1', '比亚迪 1', '比亚迪电子 1'].sort());
 });
 
 test('矩阵标签：英文研报不再一律打上 AI 标签，观点和期限照常识别', () => {

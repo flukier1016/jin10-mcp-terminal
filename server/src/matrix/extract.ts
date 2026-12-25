@@ -44,7 +44,8 @@ const REGIONS: Array<[name: string, words: RegExp, topics: string[]]> = [
     new RegExp(`中国|香港|(?<!(?:${FOREIGN})[\\d一二三四第上下去今明本半全年季度月份初末的]*)国内(?!生产总值)`, 'g'),
     ['ashare', 'hk', 'cny', 'pboc'],
   ],
-  ['美国', /美国|华尔街/g, ['fed', 'us', 'ust', 'usd']],
+  // 华尔街见闻、华尔街日报是消息来源
+  ['美国', /美国|华尔街(?!见闻|日报)/g, ['fed', 'us', 'ust', 'usd']],
   ['欧洲', /欧洲|欧元区|英国/g, ['ecb', 'eur', 'gbp']],
   ['日本', /日本/g, ['boj', 'jp', 'jpy']],
   ['亚太', /亚太|亚洲|韩国|澳大利亚|印度|东南亚/g, []],

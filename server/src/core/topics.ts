@@ -20,21 +20,27 @@ export interface Topic {
   match?: RegExp;
 }
 
-/** “今日股市”“近日经营”“7月10日央行公告”里的“日”属于前面的日期，和日本无关；“2026日股展望”不算日期。 */
-const NOT_DATE = '(?<!(?:(?<!\\d)\\d{1,2}|[一两几数今昨明当近每单首次同])\\s?)';
+/**
+ * “今日股市”“7月10日央行公告”“首个工作日央行”里的“日”属于前面的日期，和日本无关。
+ * “2026日股展望”“本周日经225”不算日期。
+ */
+const NOT_DATE =
+  '(?<!(?:(?<!\\d)\\d{1,2}|[一二两三四五六七八九十几数今昨明当近每单首次同即翌隔作易假节]|(?<![本上下])周)\\s?)';
 
 /** 外国和地区。单写“央行”“国内”默认指中国，前面紧跟着这些的不是；单字是为了“欧央行”和“德国内需”。 */
 export const FOREIGN =
-  '(?<![中我全])国|[洲欧美英德法韩泰俄澳]|日本|瑞士|瑞典|挪威|加拿大|新西兰|土耳其|印度|印尼|俄罗斯|乌克兰|波兰|匈牙利|捷克|以色列|沙特|埃及|南非|巴西|墨西哥|阿根廷|智利|越南|马来西亚|菲律宾|新加坡';
+  '(?<![中我全])国|[洲欧美英德法韩泰俄澳]|日本|瑞士|瑞典|挪威|丹麦|加拿大|新西兰|土耳其|印度|印尼|俄罗斯|乌克兰|波兰|匈牙利|捷克|以色列|沙特|埃及|南非|巴西|墨西哥|阿根廷|智利|秘鲁|哥伦比亚|越南|马来西亚|菲律宾|新加坡|台湾';
 
 /**
- * 在谈这种货币本身，而不是拿它报数：“目标价108美元”“数十亿欧元”“人民币120亿元”“以美元计价”“美元/桶”都不算。
- * “中美元首会晤”里的“美元”根本不是一个词。
+ * 在谈这种货币本身，而不是拿它报数：“目标价108美元”“人民币120亿元”“以美元计价”“美元/桶”“股价（美元）”都不算。
+ * “中美元首会晤”“今日元宇宙板块”里根本没有这个词，“美元首次跌破100”才有。
  */
-const currency = (name: string, not: string, also: string) =>
+const currency = (name: string, not = '', also = '') =>
   new RegExp(
-    `(?<![\\d一二两三四五六七八九十百千万亿几]\\s?[多余]?\\s?元?\\s?)${name}` +
-      `(?!首|计|\\s*[\\d.,]*\\s*[百千万亿元]|\\/(?!\\S{0,5}(?:元|币|镑|郎|比索|里拉|卢比))${not})|${also}`,
+    `${name}(?:兑(?!付)|汇率|指数|走势|展望)|` +
+      `(?<![\\d一二两三四五六七八九十百千万亿几]\\s?[多余]?\\s?元?\\s?|单位[：:]?\\s?)${name}` +
+      '(?!首(?![次度日季月周个只])|素|旦|宵|宇宙|器件|计|兑付|\\s?[)）]|\\s?[\\d.,]*\\s?[百千万亿元]' +
+      `|\\/(?!\\S{0,5}(?:元|币|镑|郎|比索|里拉|卢比))${not})${also}`,
     'gi',
   );
 
@@ -54,26 +60,34 @@ export const TOPICS: Topic[] = [
     match: /黄金(?!周|档|坑|时[代段间期]|[地路]段|分割|十年|年代|窗口|赛道|发展)|金价(?![格值])/g,
   },
   { key: 'silver', label: '白银', group: 'commodity', code: 'XAGUSD', keywords: ['白银'] },
-  { key: 'oil', label: '原油', group: 'commodity', code: 'USOIL', keywords: ['原油', '油价', '欧佩克'] },
+  {
+    key: 'oil', label: '原油', group: 'commodity', code: 'USOIL', keywords: ['原油', '油价', '欧佩克'],
+    // “棕榈油价格”“食用油价格”不是油价
+    match: /原油|油价(?!格)|欧佩克/g,
+  },
   { key: 'gas', label: '天然气', group: 'commodity', code: 'NGAS', keywords: ['天然气'] },
-  { key: 'copper', label: '铜', group: 'commodity', code: 'COPPER', keywords: ['铜价', '铜'] },
+  {
+    key: 'copper', label: '铜', group: 'commodity', code: 'COPPER', keywords: ['铜价', '铜'],
+    match: /铜价|(?<!青)铜(?![价锣牌仁])/g,
+  },
 
   // 外汇
   {
     key: 'usd', label: '美元', group: 'fx', keywords: ['美元', '美元指数'],
-    match: currency('美元', '|债|兑付', '美元兑(?!付)|DXY|USD(?:CNH|JPY|CHF|CAD|Index)'),
+    // 美元债、美元基金说的是募资的币种，美元树是一家公司
+    match: currency('美元', '|债|基金|树', '|DXY|USD(?:CNH|JPY|CHF|CAD|Index)'),
   },
   {
     key: 'eur', label: '欧元', group: 'fx', code: 'EURUSD', keywords: ['欧元'],
     // “欧元区通胀”讲的是宏观，不是欧元汇率
-    match: currency('欧元', '|区', 'EURUSD'),
+    match: currency('欧元', '|区', '|EURUSD'),
   },
-  { key: 'jpy', label: '日元', group: 'fx', code: 'USDJPY', keywords: ['日元'], match: currency('日元', '', 'USDJPY') },
+  { key: 'jpy', label: '日元', group: 'fx', code: 'USDJPY', keywords: ['日元'], match: currency('日元', '', '|USDJPY') },
   {
     key: 'cny', label: '人民币', group: 'fx', code: 'USDCNH', keywords: ['人民币', '离岸人民币'],
-    match: currency('人民币', '', 'USDCN[HY]'),
+    match: currency('人民币', '|普通股', '|USDCN[HY]'),
   },
-  { key: 'gbp', label: '英镑', group: 'fx', code: 'GBPUSD', keywords: ['英镑'], match: currency('英镑', '', 'GBPUSD') },
+  { key: 'gbp', label: '英镑', group: 'fx', code: 'GBPUSD', keywords: ['英镑'], match: currency('英镑', '', '|GBPUSD') },
 
   // 利率与央行
   { key: 'fed', label: '美联储', group: 'rates', keywords: ['美联储', 'FOMC', '鲍威尔'] },
@@ -84,26 +98,38 @@ export const TOPICS: Topic[] = [
   },
   {
     key: 'pboc', label: '中国央行', group: 'rates', keywords: ['中国央行', '央行', 'LPR', 'MLF'],
-    // “市场预期央行降准”说的是中国央行；“欧央行”“日央行”“多国央行”不是，“央行购金”说的是各国
+    // “市场预期央行降准”说的是中国央行；“欧央行”“日央行”“多国央行”“中央行政”不是，“央行购金”说的是各国
     match: new RegExp(
-      `中国央行|人民银行|(?<!${FOREIGN}|${NOT_DATE}日|全球|海外|境外|国外|主要|其他|新兴市场|发达市场|经济体|G\\d+|[多数家些大])央行(?!们|[购买]金)|(?<![A-Za-z])(?:LPR|MLF|PBOC)(?![A-Za-z])`,
+      `中国央行|人民银行|(?<!${FOREIGN}|${NOT_DATE}日|全球|海外|境外|国外|主要|其他|新兴市场|发达市场|经济体|G\\d+|[多数些家]|(?<![扩放加])大|(?<!其)中)央行(?!们|[购买]金)|(?<![A-Za-z])(?:LPR|MLF|PBOC)(?![A-Za-z])`,
       'gi',
     ),
   },
   {
     key: 'ust', label: '美债', group: 'rates', keywords: ['美债', '国债收益率'],
-    // 只写“国债收益率”多半是中国或日本的；“中美国债利差”“美国10年期国债”才算
-    match: /美债|美国?[\d\s一二两三五七十个年月期长中短超端的]*国债(?![务券])|(?<![A-Za-z])(?:Treasury|Treasuries|UST)(?![A-Za-z])/gi,
+    // 只写“国债收益率”多半是中国或日本的；“中美国债利差”“美国10年期国债”“美国财政部拍卖国债”才算
+    match: /美债|美(?:国(?:财政部)?(?:拍卖|标售|发行|增发)?)?[\d\s一二两三五七十个年月期长中短超端的]*国债(?![务券])|(?<![A-Za-z])(?:Treasury|Treasuries|UST)(?![A-Za-z])/gi,
   },
 
   // 股票市场
-  { key: 'ashare', label: 'A股', group: 'equity', code: '000001', keywords: ['A股', '上证'] },
-  { key: 'hk', label: '港股', group: 'equity', code: 'HSI', keywords: ['港股', '恒生'] },
-  { key: 'us', label: '美股', group: 'equity', code: 'SPX', keywords: ['美股', '标普'] },
+  {
+    key: 'ashare', label: 'A股', group: 'equity', code: '000001', keywords: ['A股', '上证'],
+    // “以上证据”“以上证券”里没有上证
+    match: /(?<![A-Za-z])A股|上证(?![据明实券书])/gi,
+  },
+  {
+    key: 'hk', label: '港股', group: 'equity', code: 'HSI', keywords: ['港股', '恒生'],
+    // “盐田港股份”和恒生电子都是内地公司
+    match: /港股(?![份权东])|恒生(?!电子)/g,
+  },
+  {
+    key: 'us', label: '美股', group: 'equity', code: 'SPX', keywords: ['美股', '标普'],
+    // “标普全球制造业PMI”和“标普下调法国评级”说的是标普公司，不是美股
+    match: /美股(?![份权东])|标普(?!全球|信评|信用|评级|将|[上下]调|确认|维持|警告)/g,
+  },
   {
     key: 'jp', label: '日股', group: 'equity', code: 'N225', keywords: ['日经', '日股'],
     match: new RegExp(
-      `${NOT_DATE}日股(?![价票东权本息])|${NOT_DATE}日经(?![济营纪过理由常历销贸]|新闻|亚洲|中文)|东证(?:股价)?指数`,
+      `${NOT_DATE}日股(?![价票东权本息份])|日经(?:225|指数|平均)|${NOT_DATE}日经(?![济营纪过理由常历销贸]|新闻|亚洲|中文|报道)|东证(?:股价)?指数`,
       'g',
     ),
   },
@@ -186,6 +212,9 @@ const COMPANIES: string[][] = [
   ['百度', 'Baidu'], ['网易', 'NetEase'], ['快手'], ['理想汽车', 'Li Auto'], ['小鹏汽车', 'XPeng'], ['蔚来', 'NIO'], ['月之暗面'],
 ];
 
+/** 词典里各占一行的就是不同的公司。京东和京东方、比亚迪和比亚迪电子只是名字的开头一样，不能当成长短写法合并。 */
+const KNOWN_COMPANIES = new Set(COMPANIES.map(([name]) => name));
+
 /**
  * 长的先匹配，匹配掉的部分不再参与后面的匹配，“阿里巴巴”就不会再多认出一个“阿里”。
  * 英文名要求前后不是字母或数字：25BP 是 25 个基点，Intelligence、Metals 也不是 Intel 和 Meta。
@@ -218,7 +247,8 @@ const NOT_COMPANY = new Set([
   // 数据与事件
   'GDP', 'PPI', 'PMI', 'PCE', '降息', '加息', '财政', '货币政策', '经济', '周报', '月报', '日报', '第三方支付',
   // 机构与人物
-  'IMF', 'OECD', 'WTO', 'IEA', 'EIA', 'BIS', '世界银行', '特朗普', '拜登', '贝森特', '拉加德', '植田和男', '马斯克',
+  'IMF', 'OECD', 'WTO', 'IEA', 'EIA', 'BIS', 'OPEC', 'OPEC+', '世界银行', '联合国', '欧盟', '白宫', '国会',
+  '特朗普', '拜登', '贝森特', '耶伦', '拉加德', '植田和男', '马斯克', '巴菲特',
   ...TOPICS.flatMap((t) => [t.label, ...t.keywords]),
 ]);
 
@@ -227,7 +257,7 @@ const GENERIC_TAIL =
 
 /** 英文短语里的这些词说明它是专题而不是公司；财报电话会的标题一定以公司名开头，不用看这个。 */
 const GENERIC_ENGLISH =
-  /\b(?:outlook|weekly|monthly|daily|update|preview|review|earnings|macro|markets?|rates|credit|debt|bonds?|equity|equities|inflation|econom\w*|trends?|stocks|sectors?|demand)\b/i;
+  /\b(?:outlook|week|weekly|monthly|daily|morning|update|preview|review|recap|wrap|briefs?|briefing|notes?|views?|insights?|charts?|monitor|earnings|macro|markets?|fx|rates|credit|debt|bonds?|equity|equities|inflation|econom\w*|trends?|stocks|sectors?|demand)\b/i;
 
 /** 英文公司名常超过 14 个字符（Constellation Energy），英文短语也一样长，标题写明是在说公司才放宽。 */
 const ABOUT_COMPANY = /业绩|财报|电话会|目标价|评级|首次覆盖|买入|增持|减持/;
@@ -327,7 +357,7 @@ function mergeAliases(facets: CompanyFacet[]): CompanyFacet[] {
     const host = kept.find((k) => {
       const a = k.name.toLowerCase();
       const b = f.name.toLowerCase();
-      if (a === b || !a.startsWith(b)) return false;
+      if (a === b || !a.startsWith(b) || (KNOWN_COMPANIES.has(k.name) && KNOWN_COMPANIES.has(f.name))) return false;
       // 中文 2 字已是完整公司名（安踏 → 安踏体育）；英文要 3 位以上，而且正好断在词尾（Stifel → Stifel Financial，Meta 不并入 Metaplanet）
       return /[一-鿿]/.test(b) ? b.length >= 2 : b.length >= 3 && !/[a-z0-9]/.test(a[b.length]!);
     });
