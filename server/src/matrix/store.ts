@@ -42,6 +42,8 @@ export type Dimension = (typeof DIMENSIONS)[number];
 export interface MatrixSyncState {
   source: string;
   cursor: string | null;
+  /** 取到断点前最后一页用的游标，空字符串是头一页；null 表示旧版本留下的，不知道。 */
+  lastPage: string | null;
   /** cursor 是页码，只在每页条数不变时有意义；0 表示旧版本留下的，不知道。 */
   pageSize: number;
   completed: boolean;
@@ -73,7 +75,7 @@ export interface MatrixStats {
   databaseBytes: number;
   byKind: Array<{ key: string; count: number }>;
   byCategory: Array<{ key: string; count: number }>;
-  sync: Array<Omit<MatrixSyncState, 'completed' | 'caughtUpAt' | 'pageSize'> & { completed: number }>;
+  sync: Array<Omit<MatrixSyncState, 'completed' | 'caughtUpAt' | 'pageSize' | 'lastPage'> & { completed: number }>;
   lastRun: MatrixRun | null;
 }
 
@@ -115,6 +117,10 @@ export class SyncBusyError extends Error {}
 /** 同步每隔这么久报一次平安；超过租期没动静，就当它已经被强行结束。 */
 export const HEARTBEAT_MS = 20_000;
 const LEASE_MS = 90_000;
+
+/** 连着三次取不到就先放一周再试：可能是还没上架，也可能是套餐后来才升级，不能从此不管。 */
+const DETAIL_REST_MS = 7 * 86_400_000;
+const DETAIL_DUE = `detail_status != 'complete' AND (detail_attempts < 3 OR updated_at < ?)`;
 
 /** 没有正文权限时，摘要最多给这么多字：有的来源把整篇正文放在摘要里。 */
 const SUMMARY_SHOWN = 1_200;
@@ -272,20 +278,16 @@ export class ResearchMatrix {
 
   markDetailError(docKey: string, error: string, countAttempt = true): void {
     this.db
-      .prepare(
-        `UPDATE matrix_documents
-         SET detail_status = 'error',
-             detail_attempts = detail_attempts + ?,
-             error = ?,
-             updated_at = ?
-         WHERE doc_key = ?`,
-      )
-      .run(countAttempt ? 1 : 0, error.slice(0, 1_000), Date.now(), docKey);
+      .prepare(`UPDATE matrix_documents SET detail_status = 'error', error = ? WHERE doc_key = ?`)
+      .run(error.slice(0, 1_000), docKey);
+    if (countAttempt) this.countDetailAttempt(docKey);
   }
 
-  /** 给一篇记一次失败，记满三次就不再取它。 */
+  /** 给一篇记一次失败，记满三次就先放下它，从这次算起过一周再试。 */
   countDetailAttempt(docKey: string): void {
-    this.db.prepare('UPDATE matrix_documents SET detail_attempts = detail_attempts + 1 WHERE doc_key = ?').run(docKey);
+    this.db
+      .prepare('UPDATE matrix_documents SET detail_attempts = detail_attempts + 1, updated_at = ? WHERE doc_key = ?')
+      .run(Date.now(), docKey);
   }
 
   /** 失败过的排到最后，免得几篇取不动的一直挡在前面。 */
@@ -294,9 +296,7 @@ export class ResearchMatrix {
       .prepare(
         `SELECT doc_key, kind, category, external_id
          FROM matrix_documents
-         WHERE kind = ?
-           AND detail_status != 'complete'
-           AND detail_attempts < 3
+         WHERE kind = ? AND ${DETAIL_DUE}
          ORDER BY
            detail_status = 'error',
            CASE category
@@ -311,18 +311,15 @@ export class ResearchMatrix {
            rowid DESC
          LIMIT ?`,
       )
-      .all(kind, Math.max(1, Math.trunc(limit))) as PendingDetail[];
+      .all(kind, Date.now() - DETAIL_REST_MS, Math.max(1, Math.trunc(limit))) as PendingDetail[];
   }
 
-  /** 还有多少篇详情没取到（试过三次仍失败的不算）。 */
+  /** 还有多少篇详情没取到（试过三次仍失败、还没到重试时间的不算）。 */
   countPending(kind: 'report' | 'article'): number {
-    const row = this.db
-      .prepare(
-        `SELECT COUNT(*) AS count FROM matrix_documents
-         WHERE kind = ? AND detail_status != 'complete' AND detail_attempts < 3`,
-      )
-      .get(kind) as { count: number };
-    return row.count;
+    return this.db
+      .prepare(`SELECT COUNT(*) FROM matrix_documents WHERE kind = ? AND ${DETAIL_DUE}`)
+      .pluck()
+      .get(kind, Date.now() - DETAIL_REST_MS) as number;
   }
 
   getSyncState(source: string): MatrixSyncState {
@@ -330,6 +327,7 @@ export class ResearchMatrix {
       | {
           source: string;
           cursor: string | null;
+          last_page: string | null;
           page_size: number;
           completed: number;
           caught_up_at: number;
@@ -344,6 +342,7 @@ export class ResearchMatrix {
       ? {
           source: row.source,
           cursor: row.cursor,
+          lastPage: row.last_page,
           pageSize: row.page_size,
           completed: Boolean(row.completed),
           caughtUpAt: row.caught_up_at,
@@ -356,6 +355,7 @@ export class ResearchMatrix {
       : {
           source,
           cursor: null,
+          lastPage: null,
           pageSize: 0,
           completed: false,
           caughtUpAt: 0,
@@ -371,11 +371,12 @@ export class ResearchMatrix {
     this.db
       .prepare(
         `INSERT INTO matrix_sync_state
-          (source, cursor, page_size, completed, caught_up_at, pages, items, calls, last_synced_at, last_error)
+          (source, cursor, last_page, page_size, completed, caught_up_at, pages, items, calls, last_synced_at, last_error)
          VALUES
-          (@source, @cursor, @pageSize, @completed, @caughtUpAt, @pages, @items, @calls, @lastSyncedAt, @lastError)
+          (@source, @cursor, @lastPage, @pageSize, @completed, @caughtUpAt, @pages, @items, @calls, @lastSyncedAt, @lastError)
          ON CONFLICT(source) DO UPDATE SET
           cursor = excluded.cursor,
+          last_page = excluded.last_page,
           page_size = excluded.page_size,
           completed = excluded.completed,
           caught_up_at = excluded.caught_up_at,
@@ -700,6 +701,9 @@ export class ResearchMatrix {
         ALTER TABLE matrix_sync_state ADD COLUMN caught_up_at INTEGER NOT NULL DEFAULT 0;
         UPDATE matrix_sync_state SET caught_up_at = last_synced_at WHERE completed = 1;
       `);
+    }
+    if (missing('matrix_sync_state', 'last_page')) {
+      this.db.exec('ALTER TABLE matrix_sync_state ADD COLUMN last_page TEXT');
     }
     if (missing('matrix_runs', 'heartbeat_at')) {
       this.db.exec('ALTER TABLE matrix_runs ADD COLUMN heartbeat_at INTEGER NOT NULL DEFAULT 0');

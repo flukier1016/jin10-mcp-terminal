@@ -74,6 +74,22 @@ const OUTAGE_PATIENCE = 3;
 /** 连着这么多篇内容本身取不到也停，多半是接口变了。 */
 const FAILURE_PATIENCE = 12;
 
+interface Tally {
+  calls: number;
+  /** 取到的新页数，重看的那一页不算；每个来源的页数上限按它算。 */
+  pages: number;
+  items: number;
+  failed: number;
+}
+
+/** 都不填就是从断点接着翻，没有断点则从头。 */
+interface WalkPlan {
+  /** 先重看这个游标的那一页，再接着往下翻。 */
+  rereadFrom?: string;
+  /** 只到头部看看：翻到整页都是这个时间之前入库的为止，原来的断点不动。 */
+  headSince?: number;
+}
+
 interface SourceSpec {
   source: string;
   tool: WisburgTool;
@@ -293,29 +309,46 @@ export class WisburgMatrixSync {
     options: NormalizedOptions,
     circuit: Circuit,
   ): Promise<{ source: string; calls: number; items: number; failed: number; done: boolean }> {
-    const tally = { calls: 0, items: 0, failed: 0 };
+    const startedAt = Date.now();
+    const tally: Tally = { calls: 0, pages: 0, items: 0, failed: 0 };
     if (options.forceLists) this.matrix.resetSyncState(spec.source);
     const saved = this.matrix.getSyncState(spec.source);
     // 每页条数变了，页码就对不上原来的位置，从头翻一遍才不会跳过一段
     if (saved.pageSize && saved.pageSize !== options.pageSize) saved.cursor = null;
-    const recheck = (state: MatrixSyncState) => ({ ...state, cursor: null, completed: false });
+    const walk = (state: MatrixSyncState, plan: WalkPlan = {}) => this.walkPages(spec, state, plan, options, circuit, tally);
+    const recheck = (state: MatrixSyncState) => walk({ ...state, cursor: null, completed: false });
 
-    let state = await this.walkPages(spec, saved.completed ? recheck(saved) : saved, options, circuit, tally);
-    // 接着上次的断点翻完之后，头部在这段时间里可能又有新内容
-    if (state.completed && !saved.completed && saved.cursor !== null) {
-      state = await this.walkPages(spec, recheck(state), options, circuit, tally);
+    let state: MatrixSyncState;
+    if (saved.completed || saved.cursor === null) {
+      state = await recheck(saved);
+    } else {
+      // 上游每撤下一篇，后面的都往前挪一位。从上次的最后一页接起，挪上来的那几篇才不会正好被跳过
+      state = await walk(saved, saved.lastPage === null ? {} : { rereadFrom: saved.lastPage });
+      if (state.completed) {
+        // 接着上次的断点翻完之后，头部在这段时间里可能又有新内容
+        if (saved.lastPage !== '') state = await recheck(state);
+      } else if (saved.lastError && state.lastError && state.pages === saved.pages) {
+        // 断点那一页上次就取不到，这次还是。先把头部的新内容补进来，断点留着下次再试，不让一页坏的挡住整个来源
+        state = await walk(state, { headSince: startedAt });
+      }
     }
-    return { source: spec.source, ...tally, done: state.completed };
+    return { source: spec.source, calls: tally.calls, items: tally.items, failed: tally.failed, done: state.completed };
   }
 
   private async walkPages(
     spec: SourceSpec,
     start: MatrixSyncState,
+    { rereadFrom, headSince }: WalkPlan,
     options: NormalizedOptions,
     circuit: Circuit,
-    tally: { calls: number; items: number; failed: number },
+    tally: Tally,
   ): Promise<MatrixSyncState> {
     let state = start;
+    let cursor = rereadFrom ?? (headSince ? '' : (start.cursor ?? ''));
+    let rereading = rereadFrom !== undefined;
+    let ended = false;
+    /** 在这之前入库的才算见过，0 表示一直翻到底。 */
+    const settledAt = headSince ? headSince - 1 : start.caughtUpAt;
     const report = (message: string) =>
       options.onProgress({
         phase: 'list',
@@ -327,40 +360,41 @@ export class WisburgMatrixSync {
         message: `${spec.source} ${message}`,
       });
     const save = (patch: Partial<MatrixSyncState>) => {
-      const now = Date.now();
-      state = { ...state, ...patch, pageSize: options.pageSize, lastSyncedAt: now };
-      if (state.completed) state = { ...state, cursor: null, caughtUpAt: now };
+      state = { ...state, ...patch, pageSize: options.pageSize, lastSyncedAt: Date.now() };
       this.matrix.saveSyncState(state);
+    };
+    /** 这一趟翻到头了：看头部的把原来的断点放回去，其余的记为全部翻完。 */
+    const finish = (patch: Partial<MatrixSyncState>) => {
+      ended = true;
+      const { cursor: at, lastPage, lastError } = start;
+      save(headSince ? { ...patch, cursor: at, lastPage, lastError } : { ...patch, completed: true, cursor: null, lastPage: null, caughtUpAt: Date.now() });
     };
 
     const seenCursors = new Set<string>();
     while (
-      tally.calls < options.maxPagesPerSource &&
+      !ended &&
+      tally.pages < options.maxPagesPerSource &&
       !options.shouldStop() &&
       !circuit.open &&
-      this.ledger.canSpend(spec.tool) &&
-      !state.completed
+      this.ledger.canSpend(spec.tool)
     ) {
-      const cursor = state.cursor ?? undefined;
       if (cursor && seenCursors.has(cursor)) {
-        save({ completed: true, lastError: `游标重复：${cursor}` });
+        finish({ lastError: `游标重复：${cursor}` });
         break;
       }
-      if (cursor) seenCursors.add(cursor);
+      seenCursors.add(cursor);
 
       let page: WisburgPage;
-      tally.calls += 1;
       try {
-        page = await spec.fetch(cursor);
+        page = await spec.fetch(cursor || undefined);
+        tally.calls += 1;
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        if (error instanceof LocalBudgetError) {
-          tally.calls -= 1;
-          break;
-        }
+        if (error instanceof LocalBudgetError) break;
+        const message = messageOf(error);
         const calls = state.calls + 1;
+        tally.calls += 1;
         if (isCursorLimit(error)) {
-          save({ completed: true, calls, lastError: '已达智堡服务端分页上限' });
+          finish({ calls, lastError: '已达智堡服务端分页上限' });
           report('已达智堡服务端分页上限');
           break;
         }
@@ -373,12 +407,12 @@ export class WisburgMatrixSync {
       }
 
       let newItems = 0;
-      let settled = state.caughtUpAt > 0;
+      let settled = settledAt > 0;
       try {
         for (const item of page.items) {
           const seen = this.matrix.firstSeenAt(sourceDescriptor(spec.source, item.id).docKey);
           if (seen === null) newItems += 1;
-          if (seen === null || seen > state.caughtUpAt) settled = false;
+          if (seen === null || seen > settledAt) settled = false;
           this.matrix.upsertWisburgItem(spec.source, item);
         }
       } catch (error) {
@@ -387,22 +421,22 @@ export class WisburgMatrixSync {
         throw error;
       }
       tally.items += newItems;
+      if (!rereading) tally.pages += 1;
 
       const next = page.next_cursor;
-      const completed =
-        !page.has_more ||
-        !next ||
-        page.items.length === 0 ||
-        next === cursor ||
-        settled;
-      save({
-        cursor: next,
-        completed,
-        pages: state.pages + 1,
+      const progress = {
+        pages: state.pages + (rereading ? 0 : 1),
         items: state.items + newItems,
         calls: state.calls + 1,
         lastError: null,
-      });
+      };
+      if (!page.has_more || !next || page.items.length === 0 || next === cursor || settled) {
+        finish(progress);
+      } else {
+        save({ ...progress, cursor: next, lastPage: cursor });
+        cursor = next;
+        rereading = false;
+      }
       report(`第 ${state.pages} 页，累计 ${state.items} 条`);
     }
     return state;

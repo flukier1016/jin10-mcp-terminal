@@ -21,10 +21,11 @@ function archive(count) {
   const docs = Array.from({ length: count }, (_, i) => ({ id: String(count - i), title: `第${count - i}篇`, time: '2026-07-01T00:00:00+08:00' }));
   const asked = [];
   let failAt = () => null;
+  let newest = count;
   return {
     asked,
     docs,
-    publish(n) { for (let i = 0; i < n; i++) docs.unshift({ id: String(docs.length + 1), title: `第${docs.length + 1}篇`, time: '2026-07-02T00:00:00+08:00' }); },
+    publish(n) { for (let i = 0; i < n; i++) docs.unshift({ id: String(++newest), title: `第${newest}篇`, time: '2026-07-02T00:00:00+08:00' }); },
     /** 让第几次列表调用失败；返回 null 表示都成功。 */
     breakOn(fn) { failAt = fn; },
     async listReports(_category, { after, first = PAGE }) {
@@ -62,7 +63,7 @@ function setup(t, wisburg, { limit = 1_000 } = {}) {
   return { matrix, ledger, run, messages, state: () => matrix.getSyncState('report:ib') };
 }
 
-test('首次同步分几次跑完：每次从断点接着翻，不重复请求已经翻过的页', async (t) => {
+test('首次同步分几次跑完：每次从断点接着翻，翻过的页里只重看最后一页', async (t) => {
   const wisburg = archive(20);
   const { matrix, run, state, messages } = setup(t, wisburg);
   const first = await run({ maxPagesPerSource: 4 });
@@ -73,11 +74,12 @@ test('首次同步分几次跑完：每次从断点接着翻，不重复请求�
   assert.equal(state().cursor, '5');
 
   await run({ maxPagesPerSource: 4 });
-  assert.deepEqual(wisburg.asked, [1, 2, 3, 4, 5, 6, 7, 8]);
+  assert.deepEqual(wisburg.asked.slice(4), [4, 5, 6, 7, 8], '重看的那一页不占这次的页数上限');
+  assert.equal(state().pages, 8);
 
   const last = await run();
   // 翻到底之后回头看一眼头页，这段时间里可能有新内容
-  assert.deepEqual(wisburg.asked.slice(8), [9, 10, 1]);
+  assert.deepEqual(wisburg.asked.slice(9), [8, 9, 10, 1]);
   assert.deepEqual(last.remaining, { lists: [], details: 0 });
   assert.equal(matrix.stats().lastRun.status, 'complete');
   assert.equal(matrix.stats().documents, 20);
@@ -198,6 +200,60 @@ test('某一页读不懂：停在原地并记为失败，下次从这一页接�
   assert.deepEqual(lost(matrix, wisburg), []);
 });
 
+test('两次之间上游撤下几篇，后面的整体往前挪：挪过断点的那几篇也不漏', async (t) => {
+  const wisburg = archive(20);
+  const { matrix, run } = setup(t, wisburg);
+  await run({ maxPagesPerSource: 1 });
+  wisburg.docs.splice(0, 1); // 断点前只有头一页时
+  await run({ maxPagesPerSource: 3 });
+  wisburg.docs.splice(2, PAGE);
+  await run();
+  assert.deepEqual(lost(matrix, wisburg), []);
+});
+
+test('断点那一页一直坏着：从第二次起先把新发布的补进来，断点留着；修好后剩下的历史一篇不漏', async (t) => {
+  const wisburg = archive(40);
+  const { matrix, run, state } = setup(t, wisburg);
+  const breakPages = (...pages) => wisburg.breakOn((_n, page) => (pages.includes(page) ? new McpToolError('list', '返回的内容看不懂') : null));
+  breakPages(8);
+  await run();
+  const day = async (options) => { wisburg.publish(PAGE + 1); wisburg.asked.length = 0; await run(options); return lost(matrix, wisburg).filter((id) => Number(id) > 40); };
+  assert.deepEqual(await day(), [], '第二次就补');
+  assert.deepEqual([state().cursor, state().completed, Boolean(state().lastError)], ['8', false, true]);
+  assert.equal(matrix.stats().lastRun.status, 'partial');
+  assert.deepEqual(await day(), []);
+  assert.ok(wisburg.asked.length <= 6, `只该看头几页，实际 ${wisburg.asked}`);
+
+  // 看头部时也停在半路：断点改到停下的地方，下次从那里接，中间不留空档
+  assert.notDeepEqual(await day({ maxPagesPerSource: 1 }), []);
+  breakPages();
+  await run();
+  assert.deepEqual(lost(matrix, wisburg), []);
+  assert.equal(state().completed, true);
+});
+
+test('发布、撤稿、坏页、断线、翻页上限随机搅在一起跑半个月：恢复后一篇都不漏', async (t) => {
+  for (let seed = 1; seed <= 40; seed++) {
+    let n = seed * 7_919;
+    const pick = (max) => { n = (n * 1_103_515_245 + 12_345) % 2_147_483_648; return Math.floor((n / 2_147_483_648) * max); };
+    const wisburg = archive(5 + pick(40));
+    const { matrix, run, state } = setup(t, wisburg);
+    for (let day = 0; day < 14; day++) {
+      if (pick(2)) wisburg.publish(pick(PAGE * 4));
+      if (!pick(3)) wisburg.docs.splice(pick(wisburg.docs.length - 3), 1);
+      const [page, wanted] = [1 + pick(8), wisburg.docs[pick(wisburg.docs.length)].id];
+      const error = pick(2) ? offline() : new McpToolError('list', '返回的内容看不懂');
+      const mode = pick(4);
+      wisburg.breakOn((_n, asked) => ((mode === 1 && asked === page) || (mode === 2 && wisburg.docs.slice((asked - 1) * PAGE, asked * PAGE).some((d) => d.id === wanted)) ? error : null));
+      await run({ maxPagesPerSource: pick(2) ? 1 + pick(5) : 100 });
+    }
+    wisburg.breakOn(() => null);
+    await run();
+    await run();
+    assert.deepEqual([lost(matrix, wisburg), state().completed], [[], true], `第 ${seed} 组`);
+  }
+});
+
 test('--reset-lists 从头重翻全部历史，补得回上游后来插到旧位置的内容', async (t) => {
   const wisburg = archive(20);
   const { matrix, run } = setup(t, wisburg);
@@ -312,7 +368,7 @@ test('上游慢得全都超时：几轮下来也不放弃任何一篇，恢复�
   assert.deepEqual([matrix.countPending('report'), matrix.stats().complete], [0, 20]);
 });
 
-test('别的都取得到、唯独一篇总超时：试三次后放弃，而且不挡在别人前面', async (t) => {
+test('别的都取得到、唯独一篇总超时：试三次后先放下，而且不挡在别人前面', async (t) => {
   const asked = [];
   const wisburg = { ...archive(6), getReport: async (id) => { asked.push(id); if (id === '1') throw timeout(); return detail(id); } };
   const { run, matrix } = setup(t, wisburg);
@@ -322,6 +378,28 @@ test('别的都取得到、唯独一篇总超时：试三次后放弃，而且�
   }
   assert.equal(asked.filter((id) => id === '1').length, 3);
   assert.deepEqual([matrix.stats().complete, matrix.countPending('report')], [12, 0]);
+});
+
+test('试过三次的先放一周再试，之后每周一次；套餐升级、正文上架以后能自己补上', async (t) => {
+  const asked = [];
+  let ready = false;
+  const { details, matrix } = withDocuments(t, 2, async (id) => {
+    asked.push(id);
+    if (id === '1' && !ready) throw new McpToolError('get-report-detail', '这一篇还没有正文');
+    return detail(id);
+  });
+  const tries = () => asked.filter((id) => id === '1').length;
+  const days = async (n) => { for (let i = 0; i < n; i++) { await details(); t.mock.timers.tick(86_400_000); } };
+  await days(6);
+  assert.equal(tries(), 3);
+  assert.equal(matrix.countPending('report'), 0, '放着的这一周不算没做完');
+  await days(8);
+  assert.equal(tries(), 4);
+  await days(7);
+  assert.equal(tries(), 5);
+  ready = true;
+  await days(8);
+  assert.deepEqual([tries(), matrix.stats().complete], [6, 2]);
 });
 
 test('没点名要详情就不去取', async (t) => {
