@@ -1,9 +1,11 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { ApiError, research, type WisburgDetail, type WisburgItem, type WisburgPage } from '../lib/api';
 import { uniqueBy } from '../lib/feed';
 import { bjFull } from '../lib/format';
 import { safeUrl } from '../lib/links';
+import { plainText } from '../lib/markdown';
 import { usePages } from '../lib/usePages';
+import { Markdown } from './Markdown';
 import { Modal } from './Modal';
 
 type Source =
@@ -57,7 +59,10 @@ export function Research({ onOpen }: Props) {
     const page = await fetchPage(source, { after, query }, signal);
     return { items: page.items ?? [], next: page.has_more ? page.next_cursor : null };
   });
-  const items = uniqueBy(loaded, (it) => it.id);
+  const items = useMemo(
+    () => uniqueBy(loaded, (it) => it.id).map((it) => ({ ...it, summary: plainText(it.summary ?? '') })),
+    [loaded],
+  );
 
   const open = (it: WisburgItem) => {
     if (source.kind === 'images') return;
@@ -208,7 +213,7 @@ export function Research({ onOpen }: Props) {
   );
 }
 
-/** 智堡详情弹层。正文是 markdown，这里做轻量渲染（标题/加粗/列表/段落）。 */
+/** 智堡详情弹层。正文是 Markdown。 */
 export function ResearchModal({
   target,
   onClose,
@@ -270,47 +275,5 @@ export function ResearchModal({
         </>
       )}
     </Modal>
-  );
-}
-
-/** 极简 markdown 渲染：只处理标题、无序列表、有序列表、加粗和段落。 */
-function Markdown({ text }: { text: string }) {
-  const blocks = text.split(/\n{2,}/).filter((b) => b.trim());
-  return (
-    <>
-      {blocks.map((b, i) => {
-        const t = b.trim();
-        const h = /^(#{1,6})\s+(.*)$/.exec(t);
-        if (h) {
-          const level = Math.min(4, h[1]!.length + 1);
-          const Tag = `h${level}` as 'h2' | 'h3' | 'h4';
-          return <Tag key={i}>{inline(h[2]!)}</Tag>;
-        }
-        if (/^\s*[*\-•]\s+/m.test(t) || /^\s*\d+\.\s+/m.test(t)) {
-          const lines = t.split(/\n/).filter((l) => l.trim());
-          return (
-            <ul key={i}>
-              {lines.map((l, j) => (
-                <li key={j}>{inline(l.replace(/^\s*(?:[*\-•]|\d+\.)\s*/, ''))}</li>
-              ))}
-            </ul>
-          );
-        }
-        return <p key={i}>{inline(t)}</p>;
-      })}
-    </>
-  );
-}
-
-function inline(s: string): React.ReactNode[] {
-  const clean = s.replace(/<(https?:\/\/[^>]+)>/g, ' ($1) ');
-  return clean.split(/(\*\*[^*]+\*\*)/g).map((part, i) =>
-    part.startsWith('**') && part.endsWith('**') ? (
-      <strong key={i} style={{ color: 'var(--fg)' }}>
-        {part.slice(2, -2)}
-      </strong>
-    ) : (
-      <span key={i}>{part}</span>
-    ),
   );
 }

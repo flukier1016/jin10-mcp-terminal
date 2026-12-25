@@ -9,6 +9,7 @@ import {
 } from '../lib/api';
 import { uniqueBy } from '../lib/feed';
 import { bjFull } from '../lib/format';
+import { plainText } from '../lib/markdown';
 import { usePages } from '../lib/usePages';
 import { Modal } from './Modal';
 
@@ -109,7 +110,14 @@ export function ResearchMatrix() {
     const end = offset + page.items.length;
     return { ...page, next: page.items.length && end < page.total ? String(end) : null };
   });
-  const items = uniqueBy(loaded, (item) => item.docKey);
+  const items = useMemo(
+    () =>
+      uniqueBy(loaded, (item) => item.docKey).map((item) => ({
+        ...item,
+        excerpt: plainText(item.conclusion || item.summary),
+      })),
+    [loaded],
+  );
 
   const topics = useMemo(
     () => facets.filter((facet) => facet.dimension === 'topic').slice(0, 14),
@@ -337,7 +345,7 @@ export function ResearchMatrix() {
                 <em>{item.detailStatus === 'complete' ? `${compact(item.charCount)} 字` : '基本信息'}</em>
               </div>
               <h2>{item.title}</h2>
-              <p>{plainMatrixText(item.conclusion || item.summary) || '等待详情同步与结论抽取。'}</p>
+              <p>{item.excerpt || '等待详情同步与结论抽取。'}</p>
               <span className="matrix-card-action">
                 {item.detailStatus === 'complete' ? '查看缓存详情' : '查看基本信息'} <span aria-hidden="true">→</span>
               </span>
@@ -369,8 +377,8 @@ export function ResearchMatrix() {
 function MatrixDetailModal({ docKey, onClose }: { docKey: string; onClose: () => void }) {
   const [data, setData] = useState<MatrixDocument | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const conclusion = plainMatrixText(data?.conclusion ?? '');
-  const summary = plainMatrixText(data?.summary ?? '');
+  const conclusion = plainText(data?.conclusion ?? '');
+  const summary = plainText(data?.summary ?? '');
 
   useEffect(() => {
     const ac = new AbortController();
@@ -449,17 +457,6 @@ function MatrixDetailModal({ docKey, onClose }: { docKey: string; onClose: () =>
       )}
     </Modal>
   );
-}
-
-/** 缓存摘要偶尔含少量 Markdown 标记；卡片与只读弹层仅需呈现干净文本。 */
-function plainMatrixText(text: string): string {
-  return text
-    .replace(/\[([^\]]+)]\([^)]+\)/g, '$1')
-    .replace(/\*\*([^*]+)\*\*/g, '$1')
-    .replace(/__([^_]+)__/g, '$1')
-    .replace(/`([^`]+)`/g, '$1')
-    .replace(/^#{1,6}\s+/gm, '')
-    .trim();
 }
 
 function Metric({ label, value }: { label: string; value: string }) {

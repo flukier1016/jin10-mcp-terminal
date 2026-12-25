@@ -278,6 +278,12 @@ describe('研究矩阵', () => {
     expect(screen.queryByRole('button', { name: /^加载/ })).toBeNull();
   });
 
+  it('卡片上的结论不露标记，数字照原样', async () => {
+    setup(() => ({ items: [doc('1', '报告甲', { conclusion: '##风险\n**-0.3%** 环比，2.5% 是预期' })], total: 1 }));
+    await screen.findByText('报告甲');
+    expect(document.querySelector('.matrix-card p')!.textContent).toBe('风险\n\n-0.3% 环比，2.5% 是预期');
+  });
+
   it('打开缓存详情，显示结论并可按 Esc 关闭', async () => {
     const calls = stubApi((url) => {
       if (url.pathname.endsWith('/stats')) return STATS;

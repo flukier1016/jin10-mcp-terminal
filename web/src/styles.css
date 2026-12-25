@@ -1433,6 +1433,11 @@ body:has(.overlay) {
   white-space: nowrap;
 }
 
+/* 正文里的换行就是换行 */
+.article {
+  white-space: pre-line;
+}
+
 .article h2 {
   font-size: 20px;
   line-height: 1.4;
@@ -2248,9 +2253,14 @@ body:has(.overlay) {
   color: var(--gold-ink);
 }
 
-.article ul {
+.article ul,
+.article ol {
   margin: 0 0 13px;
   padding-left: 20px;
+}
+
+.article ol {
+  padding-left: 26px;
 }
 
 .article li {
@@ -2258,6 +2268,63 @@ body:has(.overlay) {
   line-height: 1.8;
   color: var(--body-fg);
   margin-bottom: 5px;
+}
+
+.article li > :is(ul, ol, p, blockquote) {
+  margin: 5px 0 0;
+}
+
+.article strong {
+  color: var(--fg);
+}
+
+.article a {
+  color: var(--gold-ink);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.article code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--inset);
+  font-family: var(--mono);
+  font-size: 0.92em;
+}
+
+.article blockquote {
+  margin: 0 0 13px;
+  padding: 2px 0 2px 12px;
+  border-left: 2px solid var(--gold);
+}
+
+.article blockquote > :last-child {
+  margin-bottom: 0;
+}
+
+/* 列多的表在自己的框里横着滚，不把弹窗撑宽 */
+.article-table {
+  margin: 0 0 13px;
+  overflow-x: auto;
+}
+
+.article-table table {
+  border-collapse: collapse;
+  font-size: 12.5px;
+  line-height: 1.6;
+  color: var(--body-fg);
+}
+
+.article-table :is(th, td) {
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  text-align: left;
+  vertical-align: top;
+}
+
+.article-table th {
+  background: var(--inset);
+  color: var(--fg);
 }
 
 /* ══════════════════════════════════════════════════════════════

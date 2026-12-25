@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, topics, type CompanyFacet, type TimelineItem, type TopicDef, type TopicFeed } from '../lib/api';
 import { ago, bjFull, bjHM, fmtPct, fmtPrice, parseTime, sign } from '../lib/format';
 import { safeUrl } from '../lib/links';
+import { plainText } from '../lib/markdown';
 import type { QuoteTick } from '../lib/useStream';
 
 type Lens = 'all' | 'research' | 'market';
@@ -108,9 +109,10 @@ export function Workbench({ now, quotes, onOpenWisburg, onOpenJin10News, onPickC
   }, [defs]);
 
   const shown = useMemo(() => {
-    if (!feed) return [];
     const kinds = LENS.find((l) => l.key === lens)?.kinds ?? [];
-    return kinds.length ? feed.items.filter((i) => kinds.includes(i.kind)) : feed.items;
+    return (feed?.items ?? [])
+      .filter((i) => !kinds.length || kinds.includes(i.kind))
+      .map((i) => ({ ...i, summary: plainText(i.summary ?? '') }));
   }, [feed, lens]);
 
   const filteredFacets = useMemo(() => {

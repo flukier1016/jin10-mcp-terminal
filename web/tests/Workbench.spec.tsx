@@ -123,6 +123,12 @@ describe('主题工作台', () => {
     }
   });
 
+  it('摘要里的加粗、井号不露出来，数字照原样', async () => {
+    setup({ feed: () => feed([entry('研报丙', { summary: '**核心观点**\n## 风险\n-0.3% 环比' })]) });
+    await screen.findByText('研报丙');
+    expect(document.querySelector('.tl-sum')!.textContent).toBe('核心观点\n\n风险\n\n-0.3% 环比');
+  });
+
   it('按来源打开：快讯开新标签，资讯和研报交给弹层', async () => {
     const open = vi.spyOn(window, 'open').mockImplementation(() => null);
     const onOpenJin10News = vi.fn();
