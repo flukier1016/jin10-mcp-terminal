@@ -9,9 +9,23 @@ export function flashKey(item: FlashItem): string {
   return item.id || item.url || `${item.time}|${item.content}`;
 }
 
-/** 新条目并进缓冲区，按时间从新到旧排好，只留最近 max 条。时间认不出来的排在最后。 */
-export function mergeLatest<T extends { time: string }>(buffer: T[], fresh: T[], max: number): void {
-  const stamp = new Map([...fresh, ...buffer].map((item) => [item, parseTime(item.time) || 0]));
+/** 这一页里没见过的，和文字被上游更正过的。seen 记下每条见过的样子，只留最近 max 条。 */
+export function takeFresh<T>(page: T[], seen: Map<string, string>, keyOf: (item: T) => string, max: number): T[] {
+  const latest = new Map([...page].reverse().map((item) => [keyOf(item), item]));
+  const fresh = page.filter((item) => latest.get(keyOf(item)) === item && seen.get(keyOf(item)) !== JSON.stringify(item));
+  for (const item of fresh) seen.set(keyOf(item), JSON.stringify(item));
+  for (const key of seen.keys()) {
+    if (seen.size <= max) break;
+    seen.delete(key);
+  }
+  return fresh;
+}
+
+/** 新条目并进缓冲区，更正过的换掉原来那条，按时间从新到旧排好，只留最近 max 条。时间认不出来的排在最后。 */
+export function mergeLatest<T extends { time: string }>(buffer: T[], fresh: T[], max: number, keyOf: (item: T) => string): void {
+  const replaced = new Set(fresh.map(keyOf));
+  const kept = buffer.filter((item) => !replaced.has(keyOf(item)));
+  const stamp = new Map([...fresh, ...kept].map((item) => [item, parseTime(item.time) || 0]));
   const merged = [...stamp.keys()].sort((a, b) => stamp.get(b)! - stamp.get(a)!);
   buffer.splice(0, buffer.length, ...merged.slice(0, max));
 }

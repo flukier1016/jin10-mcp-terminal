@@ -452,3 +452,70 @@ test('停止之后不再有任何调用', async (t) => {
   await s.advance(HOUR, 10_000);
   assert.equal(s.calls.length, total);
 });
+
+test('上游更正了一条快讯：换掉原来的文字并推给页面，不会一条变两条，也不算断档', async (t) => {
+  const flash = (n, content) => ({ content, time: `2026-12-25 09:0${n}:00`, url: `https://flash.example/${n}` });
+  let items = [flash(2, '美联储降息50基点'), flash(1, '甲')];
+  const s = await sim(t, { start: beijing(9, 5), reply: (tool) => (tool === 'list_flash' ? { items, next_cursor: null, has_more: false } : undefined) });
+  const page = s.connect();
+  await s.advance(MIN);
+  items = [flash(2, '美联储降息25基点'), flash(1, '甲')];
+  await s.advance(3 * MIN);
+  assert.deepEqual(s.scheduler.latestFlash(10).map((f) => f.content), ['美联储降息25基点', '甲']);
+  const pushed = page.of('flash').slice(1);
+  assert.deepEqual(pushed.map((e) => [e.items.map((f) => f.content), e.gap]), [[['美联储降息25基点'], undefined]], '只推一次');
+});
+
+test('上游偶尔回一份空的分钟线：图上已有的不清空，也不占着通道，别人的图照常刷新', async (t) => {
+  let empty = false;
+  const s = await sim(t, {
+    start: beijing(9),
+    reply: (tool, args) => (empty && tool === 'get_kline' && args.code === 'XAUUSD' ? { code: 'XAUUSD', name: '黄金', klines: [] } : undefined),
+  });
+  const page = s.connect(['XAUUSD'], 'XAUUSD', '同一个人');
+  s.connect(['USOIL'], 'USOIL', '同一个人');
+  await s.advance(5 * MIN);
+  empty = true;
+  const mark = Date.now();
+  await s.advance(20 * MIN);
+  assert.ok(page.of('kline').every((e) => e.bars.length > 0));
+  assert.ok((await s.scheduler.kline('XAUUSD')).bars.length > 0);
+  const oil = s.calls.filter((c) => c.tool === 'get_kline' && c.code === 'USOIL' && c.at >= mark).length;
+  assert.ok(oil >= 7, `另一张图二十分钟只刷新了 ${oil} 次`);
+});
+
+test('上游偶尔回一份空的日历：当天的还留着；换了一天还是空的，才算真的没有', async (t) => {
+  let empty = false;
+  const events = [{ title: '美国GDP', pub_time: '2026-12-25 21:30' }];
+  const s = await sim(t, { start: beijing(22), reply: (tool) => (tool === 'list_calendar' ? (empty ? [] : events) : undefined) });
+  const page = s.connect();
+  await s.advance(MIN);
+  empty = true;
+  await s.advance(HOUR);
+  assert.ok(s.scheduler.calendar.length > 0 && page.of('calendar').at(-1).events.length > 0);
+  await s.advance(90 * MIN);
+  assert.deepEqual([s.scheduler.calendar.length, page.of('calendar').at(-1).events.length], [0, 0]);
+});
+
+test('上游连着通知“品种列表变了”：一分钟最多读一次，最后一次变动也不会漏', async (t) => {
+  let reads = 0;
+  let extra = [];
+  const s = await sim(t, {
+    start: beijing(9),
+    reply: (tool) => {
+      if (tool !== 'codes') return undefined;
+      reads++;
+      return [...UNIVERSE.map(({ code }) => ({ code, name: code })), ...extra];
+    },
+  });
+  await s.advance(MIN);
+  for (let i = 0; i < 300; i++) {
+    s.scheduler.refreshCodes();
+    await s.advance(200, 200);
+  }
+  extra = [{ code: 'NEW', name: '新品种' }];
+  s.scheduler.refreshCodes();
+  await s.advance(MIN + 1_000);
+  assert.ok(reads <= 4, `两分钟读了 ${reads} 次`);
+  assert.ok(s.scheduler.codes.some((c) => c.code === 'NEW'));
+});

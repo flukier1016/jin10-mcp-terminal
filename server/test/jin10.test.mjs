@@ -4,7 +4,7 @@ import test from 'node:test';
 
 import { QuotaLedger } from '../dist/core/quota.js';
 import { parseTime } from '../dist/core/time.js';
-import { flashKey, mergeLatest, pageBefore } from '../dist/core/feed.js';
+import { flashKey, mergeLatest, pageBefore, takeFresh } from '../dist/core/feed.js';
 import { parseCodes } from '../dist/core/universe.js';
 import { toPublicError } from '../dist/core/errors.js';
 import { Jin10Service } from '../dist/mcp/jin10.js';
@@ -128,8 +128,26 @@ test('快讯去重键：空编号和空链接不能让不同的快讯撞在一�
 test('缓冲区按时间从新到旧，超量丢最旧的，时间认不出的垫底', () => {
   const item = (time) => ({ time });
   const buffer = [item('2026-12-25 10:03'), item('2026-12-25 10:01')];
-  mergeLatest(buffer, [item('2026-12-25 10:02'), item('待定'), item('2026-12-25T10:04:00+08:00')], 4);
+  mergeLatest(buffer, [item('2026-12-25 10:02'), item('待定'), item('2026-12-25T10:04:00+08:00')], 4, (i) => i.time);
   assert.deepEqual(buffer.map((i) => i.time.slice(-8)), ['00+08:00', '25 10:03', '25 10:02', '25 10:01']);
+});
+
+test('挑新条目：见过的不要，文字更正过的算新的；同一页里撞了键的只留靠前那条', () => {
+  const seen = new Map();
+  const item = (id, text) => ({ id, text });
+  const take = (...page) => takeFresh(page, seen, (i) => i.id, 3).map((i) => i.text);
+  assert.deepEqual(take(item('b', '降息25基点'), item('a', '甲')), ['降息25基点', '甲']);
+  assert.deepEqual(take(item('b', '降息25基点'), item('a', '甲')), []);
+  assert.deepEqual(take(item('c', '丙'), item('b', '降息50基点'), item('a', '甲')), ['丙', '降息50基点']);
+  assert.deepEqual(take(item('b', '降息50基点')), []);
+  assert.deepEqual(take(item('d', '新'), item('d', '旧')), ['新']);
+  assert.equal(seen.size, 3, '只记最近几条');
+});
+
+test('更正过的条目换掉原来那条，不会一条变两条', () => {
+  const buffer = [{ id: 'b', time: '2026-12-25 10:02', text: '错的' }, { id: 'a', time: '2026-12-25 10:01', text: '甲' }];
+  mergeLatest(buffer, [{ id: 'b', time: '2026-12-25 10:02', text: '对的' }], 10, (i) => i.id);
+  assert.deepEqual(buffer.map((i) => i.text), ['对的', '甲']);
 });
 
 test('从缓冲区翻页：够一页就停，不多给；边界那一秒的重给一遍', () => {

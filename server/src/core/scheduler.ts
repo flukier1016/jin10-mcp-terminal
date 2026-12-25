@@ -1,10 +1,10 @@
 import { config } from '../config.js';
 import type { FetchOptions, Jin10Service } from '../mcp/jin10.js';
-import type { QuotaLedger } from './quota.js';
+import { beijingDayKey, type QuotaLedger } from './quota.js';
 import type { StreamBus } from './bus.js';
 import { McpProtocolError, McpRateLimitError, McpToolError, McpTransportError } from '../mcp/client.js';
 import { toPublicError } from './errors.js';
-import { flashKey, mergeLatest, pageBefore, unbroken } from './feed.js';
+import { flashKey, mergeLatest, pageBefore, takeFresh, unbroken } from './feed.js';
 import { quoteFromBars, reopenedSince, withBars, type QuoteSnapshot } from './price.js';
 import { parseTime } from './time.js';
 import { CORE_CODES, INSTRUMENT_BY_CODE, weightOf, type Scope } from './universe.js';
@@ -64,7 +64,7 @@ const RETRY_MAX_MS = 5 * MINUTE;
 /** 单个品种取不到时先歇这么久，之后翻倍。 */
 const BENCH_MIN_MS = MINUTE;
 const BENCH_MAX_MS = 60 * MINUTE;
-/** 内置品种接连被拒这么多次，才算上游真的不给，以后只偶尔试试；访客加进来的取不到是常事，一次就算。 */
+/** 上游接连这么多次说内置品种不行，才信它真的不给，以后只偶尔试试。 */
 const SLOW_AFTER = 3;
 /** 同一通道连续这么多个内置品种都被上游拒绝，就当成通道本身有问题，整体退避。 */
 const BAD_CODE_STREAK = 3;
@@ -127,13 +127,15 @@ export class Scheduler {
   readonly klines = new Map<string, KlineSnapshot>();
   /** 快讯滚动缓冲（按 url/id 去重）。 */
   readonly flashes: FlashItem[] = [];
-  private flashSeen = new Set<string>();
+  private readonly flashSeen = new Map<string, string>();
   readonly news: NewsItem[] = [];
-  private newsSeen = new Set<string>();
+  private readonly newsSeen = new Map<string, string>();
   /** 缓冲区从这一刻往后是连续的；更早的可能缺了一段（上游断了很久才恢复），不能当成完整的历史翻给人看。 */
   private readonly unbrokenSince = { flash: Infinity, news: Infinity };
   calendar: CalendarEvent[] = [];
+  private calendarDay = '';
   codes: QuoteCode[] = [];
+  private codesReadAt: number | undefined;
   private listed = new Set<string>();
 
   /** 正在取的数据，同一份只算一次真实调用。 */
@@ -407,11 +409,15 @@ export class Scheduler {
     return guests;
   }
 
+  /** 这张图上次问过上游到现在多久，回来是空的也算问过。 */
+  private chartAge(code: string): number {
+    return Math.min(ageOf(this.klines.get(code)?.at), ageOf(this.emptyAt.get(code)));
+  }
+
   /** 几个人在看不同的图时轮流来：先给等得最久的那个人，补他最旧的那张。不然一个人开三十张图，别人的就没得刷了。 */
   private nextChart(due: string[]): string | undefined {
     const waiting = (c: string) => Math.min(...[...this.charts.get(c)!].map((visitor) => this.servedAt.get(visitor) ?? 0));
-    const age = (c: string) => ageOf(this.klines.get(c)?.at);
-    const code = [...due].sort((a, b) => waiting(a) - waiting(b) || age(b) - age(a))[0];
+    const code = [...due].sort((a, b) => waiting(a) - waiting(b) || this.chartAge(b) - this.chartAge(a))[0];
     if (!code) return undefined;
     for (const [visitor, at] of this.servedAt) if (Date.now() - at > 60 * MINUTE) this.servedAt.delete(visitor);
     for (const visitor of this.charts.get(code)!) this.servedAt.set(visitor, Date.now());
@@ -435,10 +441,14 @@ export class Scheduler {
     return others.length ? others : ready;
   }
 
-  /** 上游一直拒绝的。刚被赦免的不算，它有一次马上重试的机会。 */
+  /**
+   * 上游一直不给的。刚被赦免的不算，它有一次马上重试的机会。
+   * 访客加进来的取不到是常事，一次就算；超时、500 在歇着之前已经数过好几轮，也是一次就算。
+   */
   private rejected(kind: 'quote' | 'kline', code: string): boolean {
-    const { failures, until } = this.benched.get(`${kind}:${code}`) ?? { failures: 0, until: 0 };
-    return failures >= (isOurs(code) ? SLOW_AFTER : 1) && until > 0;
+    const entry = this.benched.get(`${kind}:${code}`);
+    if (!entry?.until) return false;
+    return entry.failures >= (isOurs(code) && isCodeProblem(entry.err) ? SLOW_AFTER : 1);
   }
 
   /** 记下这个品种取不到，歇一会儿再试；连着失败就越歇越久。 */
@@ -551,6 +561,11 @@ export class Scheduler {
     return this.fetchOnce(`kline:${code}`, async () => {
       const series = await this.jin10.getKline(code, { count: 100 }, options);
       const snap: KlineSnapshot = { name: series.name, bars: series.klines, at: Date.now() };
+      if (!snap.bars.length) {
+        this.emptyAt.set(code, snap.at);
+        const held = this.klines.get(code);
+        if (held?.bars.length) return held; // 上游偶尔会回一份空的，画好的图不能跟着清空
+      }
       this.klines.delete(code); // 重新写入排到最后，超量时淘汰的是最久没人看的
       this.klines.set(code, snap);
       for (const old of this.klines.keys()) {
@@ -578,7 +593,7 @@ export class Scheduler {
   /** 访客要看某个品种的分钟线：和轮询共用同一份快照，够新就不再取。 */
   async kline(code: string, admit?: () => void): Promise<KlineSnapshot> {
     const snap = this.klines.get(code);
-    if (snap && ageOf(snap.at) < KLINE_FRESH_MS) return snap;
+    if (snap && this.chartAge(code) < KLINE_FRESH_MS) return snap;
     return this.onDemand('kline', code, snap, admit, () => this.fetchKline(code, { onDemand: true }));
   }
 
@@ -640,7 +655,11 @@ export class Scheduler {
 
   /** 品种列表走 resources/read，不计入工具额度；没拿到就一直退避重试，拿到后隔几小时再看一眼。 */
   private async tickCodes(): Promise<number> {
+    // 上游要是连着通知，一分钟最多读一次
+    const wait = MINUTE - ageOf(this.codesReadAt);
+    if (wait > 0) return wait;
     const codes = await this.jin10.quoteCodes();
+    this.codesReadAt = Date.now();
     this.noteSuccess();
     if (!codes.length) return 5 * MINUTE;
     const changed = JSON.stringify(codes) !== JSON.stringify(this.codes);
@@ -697,7 +716,7 @@ export class Scheduler {
     if (this.idle()) return 5_000;
     if (!this.ledger.canSpend('get_kline')) return RETRY_MAX_MS;
 
-    const due = (c: string) => this.charts.has(c) && ageOf(this.klines.get(c)?.at) >= CHART_DUE_MS;
+    const due = (c: string) => this.charts.has(c) && this.chartAge(c) >= CHART_DUE_MS;
     // 平时等完整报价来了再接着刷新；它一时拿不到，就先用分钟线把价格补上，总览不至于空着
     const wanted = (c: string) => due(c) || this.quotes.has(c) || this.stranded(c);
     const codes = [...new Set([...this.charts.keys(), ...this.targetCodes()])].filter(wanted);
@@ -738,7 +757,7 @@ export class Scheduler {
    * 停盘后重新开盘，手上的今开就是上一场的，马上补一份完整报价；拿到之前涨跌先留空。
    */
   private refreshPriceFromBars(code: string, { name, bars, at }: KlineSnapshot): void {
-    if (!bars.length) return void this.emptyAt.set(code, at);
+    if (!bars.length) return;
     const snap = this.quotes.get(code);
     if (snap && reopenedSince(snap, bars) !== null) this.reseedAt.set(code, Date.now());
     this.headStart.at.delete(code);
@@ -790,7 +809,7 @@ export class Scheduler {
     const gap = this.noteContinuity('flash', items, items.some((f) => this.flashSeen.has(flashKey(f))));
     const fresh = takeFresh(items, this.flashSeen, flashKey, 2_500);
     if (fresh.length) {
-      mergeLatest(this.flashes, fresh, 500);
+      mergeLatest(this.flashes, fresh, 500, flashKey);
       this.bus.broadcast({ type: 'flash', items: fresh, at: Date.now(), ...gap });
     }
     return this.pace('flash');
@@ -804,7 +823,7 @@ export class Scheduler {
     const gap = this.noteContinuity('news', items, items.some((n) => this.newsSeen.has(n.id)));
     const fresh = takeFresh(items, this.newsSeen, (n) => n.id, 1_000);
     if (fresh.length) {
-      mergeLatest(this.news, fresh, 200);
+      mergeLatest(this.news, fresh, 200, (n) => n.id);
       this.bus.broadcast({ type: 'news', items: fresh, at: Date.now(), ...gap });
     }
     return this.pace('news');
@@ -820,8 +839,12 @@ export class Scheduler {
   private async tickCalendar(): Promise<number> {
     if (this.idle()) return 10_000;
     if (!this.ledger.canSpend('list_calendar')) return RETRY_MAX_MS;
-    this.calendar = await this.jin10.listCalendar();
+    const events = await this.jin10.listCalendar();
     this.noteSuccess();
+    // 上游偶尔会回一份空的，当天的内容不能跟着清空
+    const today = beijingDayKey();
+    if (events.length || today !== this.calendarDay) this.calendar = events;
+    if (events.length) this.calendarDay = today;
     this.bus.broadcast({ type: 'calendar', events: this.calendar, at: Date.now() });
     return this.pace('calendar');
   }
@@ -902,17 +925,3 @@ const ageOf = (at = 0): number => {
   return age < 0 ? Infinity : age;
 };
 
-/** 挑出没见过的条目并记住它们；记录条数封顶，先忘掉最早的。 */
-function takeFresh<T>(items: T[], seen: Set<string>, keyOf: (item: T) => string, max: number): T[] {
-  const fresh = items.filter((item) => {
-    const key = keyOf(item);
-    if (seen.has(key)) return false;
-    seen.add(key);
-    return true;
-  });
-  for (const key of seen) {
-    if (seen.size <= max) break;
-    seen.delete(key);
-  }
-  return fresh;
-}
