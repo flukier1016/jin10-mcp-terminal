@@ -5,6 +5,8 @@ import { apiUrl } from '../lib/runtime';
 interface Props {
   /** 智堡不可用时隐藏"含研究"选项。 */
   wisburgOn: boolean;
+  /** 红涨绿跌还是绿涨红跌；不传就是红涨绿跌。 */
+  scheme?: 'cn' | 'western';
 }
 
 const OPTIONS = [
@@ -47,7 +49,7 @@ function save(blob: Blob, name: string) {
  * 报告在服务端用内存快照生成 —— 不消耗金十额度，可以随便点；
  * 只有勾上"含智堡研究"才会多打 2 次智堡调用。
  */
-export function ExportMenu({ wisburgOn }: Props) {
+export function ExportMenu({ wisburgOn, scheme }: Props) {
   const [open, setOpen] = useState(false);
   const [research, setResearch] = useState(wisburgOn);
   /** 正在导出的那一种；带着 error 就是没导出来。 */
@@ -100,8 +102,9 @@ export function ExportMenu({ wisburgOn }: Props) {
     if (busy) return;
     const q = new URLSearchParams({ format });
     if (research && wisburgOn) q.set('research', '1');
-    // HTML 走新标签，里面自带打印按钮
+    // HTML 走新标签，里面自带打印按钮。涨跌的颜色和页面上选的一致
     if (format === 'html') {
+      if (scheme === 'western') q.set('scheme', scheme);
       window.open(apiUrl(`/report?${q}`), '_blank', 'noopener');
       return close();
     }

@@ -118,7 +118,7 @@ function HeaderInner({
               ＋ 添加品种
             </button>
           )}
-          <ExportMenu wisburgOn={wisburgOn} />
+          <ExportMenu wisburgOn={wisburgOn} scheme={scheme} />
           <button
             type="button"
             className={`chip${scheme === 'cn' ? ' on' : ''}`}

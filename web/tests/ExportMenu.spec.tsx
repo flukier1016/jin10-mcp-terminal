@@ -69,6 +69,19 @@ describe('导出菜单的键盘操作', () => {
   });
 });
 
+it('网页报告的涨跌颜色和页面上选的一致', async () => {
+  const opened = vi.spyOn(window, 'open').mockReturnValue(null);
+  const { rerender } = render(<ExportMenu wisburgOn={false} scheme="western" />);
+  const openHtml = async () => {
+    await userEvent.click(trigger());
+    await userEvent.click(screen.getByRole('menuitem', { name: /HTML 报告/ }));
+    return new URL(String(opened.mock.lastCall![0]), 'http://x').searchParams.get('scheme');
+  };
+  expect(await openHtml()).toBe('western');
+  rerender(<ExportMenu wisburgOn={false} scheme="cn" />);
+  expect(await openHtml()).toBeNull();
+});
+
 describe('导出成文件', () => {
   const NAME = '市场日报-20260723-1200.md';
   const file = (disposition = `attachment; filename="market-report.md"; filename*=UTF-8''${encodeURIComponent(NAME)}`) =>
