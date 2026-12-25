@@ -355,6 +355,8 @@ test('调用没发出去就告诉账本退回：连接被拒、连接阶段超�
   assert.equal(await unsent(off.mcp), 1);
   const refused = await setup(t, { answer: (rpc) => (rpc.method === 'initialize' ? { status: 500 } : undefined) });
   assert.equal(await unsent(refused.mcp), 1);
+  const denied = await setup(t, { answer: (rpc) => (rpc.method === 'initialize' ? { error: { code: -32603, message: 'internal' } } : undefined) });
+  assert.equal(await unsent(denied.mcp), 1);
   const answered = await setup(t, { answer: onCall(() => ({ status: 422 })) });
   assert.equal(await unsent(answered.mcp), 0, '上游已经答复的不能退');
 

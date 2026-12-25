@@ -449,7 +449,10 @@ export class McpClient extends EventEmitter {
         return await this.send<T>(session, method, params);
       } catch (err) {
         // 业务和协议错误是上游给出的明确答复，重试只会再要到同一个答案
-        if (err instanceof McpToolError || err instanceof McpProtocolError) throw err;
+        if (err instanceof McpToolError || err instanceof McpProtocolError) {
+          if (billable && !session) options.onUnsent?.(); // 握手就被拒，工具调用还没发出去
+          throw err;
+        }
 
         // 429、422 这类是会话还好好的情况下给出的明确答复，不必重新握手
         const refused = err instanceof McpTransportError && err.status !== undefined && err.status < 500;
