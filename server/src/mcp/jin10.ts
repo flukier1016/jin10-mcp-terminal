@@ -92,9 +92,10 @@ export class Jin10Service {
   /** 资源读取不计入工具限流。 */
   async quoteCodes(): Promise<QuoteCode[]> {
     const raw = await this.mcp.readResource<unknown>('quote://codes');
-    return listOf(raw)
+    const codes = listOf(raw)
       .map((c) => ({ code: str(c.code).toUpperCase(), name: str(c.name) || str(c.code) }))
       .filter((c) => c.code);
+    return recognized('quote://codes', raw, codes);
   }
 
   async getQuote(code: string, options?: FetchOptions): Promise<Quote> {
@@ -142,24 +143,25 @@ export class Jin10Service {
         volume: Number(price(b.volume)) || 0,
       });
     }
-    return { code, name: str(raw.name) || code, klines: [...byTime.values()].sort((a, b) => a.time - b.time) };
+    const klines = recognized('get_kline', raw, [...byTime.values()]).sort((a, b) => a.time - b.time);
+    return { code, name: str(raw.name) || code, klines };
   }
 
   async listFlash(cursor?: string, options?: FetchOptions): Promise<Paged<FlashItem>> {
-    return pageOf(await this.call('list_flash', cursor ? { cursor } : {}, options), toFlash);
+    return pageOf('list_flash', await this.call('list_flash', cursor ? { cursor } : {}, options), toFlash);
   }
 
   /** search_flash 最多 150 条且不支持翻页，服务端不返回分页字段时补齐。 */
   async searchFlash(keyword: string): Promise<Paged<FlashItem>> {
-    return pageOf(await this.call('search_flash', { keyword }), toFlash);
+    return pageOf('search_flash', await this.call('search_flash', { keyword }), toFlash);
   }
 
   async listNews(cursor?: string, options?: FetchOptions): Promise<Paged<NewsItem>> {
-    return pageOf(await this.call('list_news', cursor ? { cursor } : {}, options), toNews);
+    return pageOf('list_news', await this.call('list_news', cursor ? { cursor } : {}, options), toNews);
   }
 
   async searchNews(keyword: string, cursor?: string): Promise<Paged<NewsItem>> {
-    return pageOf(await this.call('search_news', cursor ? { keyword, cursor } : { keyword }), toNews);
+    return pageOf('search_news', await this.call('search_news', cursor ? { keyword, cursor } : { keyword }), toNews);
   }
 
   async getNews(id: string): Promise<NewsDetail> {
@@ -173,7 +175,7 @@ export class Jin10Service {
 
   async listCalendar(options?: FetchOptions): Promise<CalendarEvent[]> {
     const raw = await this.call('list_calendar', {}, options);
-    return listOf(Array.isArray(raw) ? raw : record(raw)?.items)
+    const events = listOf(Array.isArray(raw) ? raw : record(raw)?.items)
       .filter((e) => str(e.title))
       .map((e) => ({
         pub_time: str(e.pub_time),
@@ -185,6 +187,7 @@ export class Jin10Service {
         revised: figure(e.revised),
         affect_txt: str(e.affect_txt),
       }));
+    return recognized('list_calendar', raw, events);
   }
 }
 
@@ -217,13 +220,25 @@ function toNews(raw: Raw): NewsItem | null {
   return { id, title, introduction: str(raw.introduction), time: str(raw.time), url: str(raw.url) };
 }
 
+/**
+ * 明明有内容，却一条都认不出来，多半是上游换了格式。当成取不到：日志里有，页面也会说是哪一类；
+ * 悄悄当成“没有内容”的话，额度照花，谁都看不出哪里不对。
+ */
+function recognized<T>(source: string, raw: unknown, read: T[]): T[] {
+  const lists = Array.isArray(raw) ? [raw] : Object.values(record(raw) ?? {});
+  if (!read.length && lists.some((list) => Array.isArray(list) && list.length > 0)) {
+    throw new McpToolError(source, '数据源返回的内容认不出来，可能换了格式');
+  }
+  return read;
+}
+
 /** 有的工具直接返回数组，有的带分页信封；没有游标就不能再翻，不管上游怎么写 has_more。 */
-function pageOf<T>(raw: unknown, convert: (item: Raw) => T | null): Paged<T> {
+function pageOf<T>(source: string, raw: unknown, convert: (item: Raw) => T | null): Paged<T> {
   const page = Array.isArray(raw) ? { items: raw } : (record(raw) ?? {});
   const { items, next_cursor: cursor, has_more: more } = page as { items?: unknown; next_cursor?: unknown; has_more?: unknown };
   const next = typeof cursor === 'number' || (typeof cursor === 'string' && cursor) ? cursor : null;
   return {
-    items: listOf(items).map(convert).filter((x) => x !== null),
+    items: recognized(source, raw, listOf(items).map(convert).filter((x) => x !== null)),
     next_cursor: next,
     has_more: next !== null && more !== false,
   };

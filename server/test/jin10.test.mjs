@@ -76,6 +76,21 @@ test('日历：不是数组也不报错，没公布的数值统一是 null', asy
   for (const junk of [null, undefined, 'x', {}]) assert.deepEqual(await service(junk).jin10.listCalendar(), []);
 });
 
+test('有内容却一条都认不出来，是上游换了格式：当成取不到，不能悄悄显示成没有内容', async () => {
+  const renamed = { list: [{ content: '快讯', title: '标题', id: 1 }], has_more: true };
+  const fields = { items: [{ text: '快讯', headline: '标题' }] };
+  for (const odd of [renamed, fields, [{ text: '快讯' }]]) {
+    const { jin10 } = service(odd);
+    for (const read of [() => jin10.listFlash(), () => jin10.searchFlash('x'), () => jin10.listNews(), () => jin10.searchNews('x'), () => jin10.listCalendar(), () => jin10.quoteCodes()]) {
+      await assert.rejects(read(), (err) => err instanceof McpToolError && /认不出来/.test(err.detail), `${read} ${JSON.stringify(odd)}`);
+    }
+  }
+  await assert.rejects(service({ name: '黄金', klines: [{ t: 1_780_000_000, c: '1' }] }).jin10.getKline('XAUUSD'), McpToolError);
+  for (const empty of [{ items: null }, { items: [] }, [], { items: [], next_cursor: null, tags: [] }, '暂无数据']) {
+    assert.deepEqual((await service(empty).jin10.listFlash()).items, [], JSON.stringify(empty));
+  }
+});
+
 test('资讯详情：上游没给就报错；列表里没带编号时用请求的编号', async () => {
   assert.equal((await service({ title: 'A', content: '正文' }).jin10.getNews('42')).id, '42');
   await assert.rejects(service(null).jin10.getNews('42'), McpToolError);
