@@ -16,15 +16,14 @@ export function createMatrixRouter(
     return router;
   }
   const isAdmin = (req: Request) => authorized(req.headers.authorization, options.adminToken);
+  /** 只给管理员看的结果不能留在公共缓存里。 */
+  const cacheable = (req: Request, seconds: number) => (isAdmin(req) ? 'private, no-store' : `public, max-age=${seconds}`);
 
   router.get('/stats', (req, res) => {
     const stats = matrix.stats();
-    if (isAdmin(req)) {
-      res.setHeader('Cache-Control', 'private, no-store');
-      return res.json(ok(stats));
-    }
+    res.setHeader('Cache-Control', cacheable(req, 15));
+    if (isAdmin(req)) return res.json(ok(stats));
     const { sync, lastRun, ...totals } = stats;
-    res.setHeader('Cache-Control', 'public, max-age=15');
     return res.json(
       ok({
         ...totals,
@@ -55,6 +54,7 @@ export function createMatrixRouter(
   router.get('/search', (req, res) => {
     const data = matrix.search({
       query: keywordOf(req.query.q),
+      includeContent: options.publicContent || isAdmin(req),
       kind: keywordOf(req.query.kind),
       category: keywordOf(req.query.category),
       topic: keywordOf(req.query.topic),
@@ -66,21 +66,18 @@ export function createMatrixRouter(
       // 上限只防离谱的数字。定得比库还小，翻到那里就会一直重复同一页
       offset: intOf(req.query.offset, 0, 0, 10_000_000),
     });
-    res.setHeader('Cache-Control', 'public, max-age=15');
+    res.setHeader('Cache-Control', cacheable(req, 15));
     res.json(ok(data));
   });
 
   router.get('/document/:docKey', (req, res) => {
-    const admin = isAdmin(req);
     const wantsContent = flagOf(req.query.content);
-    if (wantsContent && !admin && !options.publicContent) {
+    if (wantsContent && !isAdmin(req) && !options.publicContent) {
       throw new HttpError(403, 'forbidden', '完整正文未公开；请使用 MATRIX_ADMIN_TOKEN');
     }
     const document = matrix.getDocument(String(req.params.docKey), wantsContent);
     if (!document) throw notFound('文档不存在');
-    // 上游详情里的原始字段可能带正文片段，和正文同一个权限
-    if (!wantsContent) delete document.fields;
-    res.setHeader('Cache-Control', wantsContent || admin ? 'private, no-store' : 'public, max-age=30');
+    res.setHeader('Cache-Control', wantsContent ? 'private, no-store' : cacheable(req, 30));
     res.json(ok(document));
   });
 

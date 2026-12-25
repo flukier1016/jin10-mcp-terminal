@@ -45,6 +45,29 @@ test('搜索：百分号、下划线、引号、运算符都按字面找，不�
   }
 });
 
+test('没有正文权限时，只搜得到看得见的文字；有权限的连正文一起搜', (t) => {
+  const matrix = library(t, []);
+  const summary = `${'摘'.repeat(1_199)}😀截掉的尾巴`;
+  matrix.upsertWisburgItem('report:company', { id: '1', title: '某公司：点评', summary, time: '2026-07-01' });
+  matrix.upsertDetail('report:company:1', {
+    id: '1', title: '某公司：点评', time: '', url: 'https://files.example/1.pdf?sign=abc', fields: { note: '原始字段' },
+    content: `## 结论\n维持增持评级，盈利有望改善，回调就是买点。\n\n## 细节\n${'背景介绍。'.repeat(40)}管理层尚未对外披露的毛利率测算。`,
+  });
+  const hits = (query, includeContent) => matrix.search({ query, ...(includeContent ? { includeContent } : {}) }).total;
+  for (const query of ['增持评级', '某公司 增持评级', '评级', '摘摘摘 盈利有望']) assert.deepEqual([hits(query), hits(query, true)], [1, 1], query);
+  for (const query of ['尚未对外披露', '某公司 毛利率', '截掉的尾巴', '摘😀截']) assert.deepEqual([hits(query), hits(query, true)], [0, 1], query);
+  assert.deepEqual([hits('尾巴'), hits('尾巴', true)], [0, 1], '两个字的词也一样');
+
+  const [open] = matrix.search({ query: '某公司' }).items;
+  const [full] = matrix.search({ query: '某公司', includeContent: true }).items;
+  assert.deepEqual([open.url, open.summary], ['', `${'摘'.repeat(1_199)}😀…`]);
+  assert.deepEqual([full.url, full.summary], ['https://files.example/1.pdf?sign=abc', summary]);
+  const { tags, ...document } = matrix.getDocument('report:company:1');
+  assert.deepEqual([document.url, document.summary, document.content, document.fields], ['', open.summary, undefined, undefined]);
+  assert.ok(tags.length > 0);
+  assert.equal(matrix.getDocument('report:company:1', true).fields.note, '原始字段');
+});
+
 test('翻页稳定：发布时间全部相同也不重不漏', (t) => {
   const matrix = library(t, Array.from({ length: 25 }, (_, i) => [String(i + 1), `第${i + 1}篇`, '']));
   const seen = [];
@@ -72,7 +95,7 @@ test('重复同步同一篇：不产生第二条，补到的正文不会被列�
   assert.equal(doc.detailStatus, 'complete');
   assert.match(doc.content, /逢低布局/);
   assert.equal(doc.publishedAt, '2026-07-01T00:00:00+08:00', '新数据没带时间时保留原来的');
-  assert.equal(matrix.search({ query: '逢低布局' }).total, 1);
+  assert.equal(matrix.search({ query: '逢低布局', includeContent: true }).total, 1);
   assert.equal(matrix.stats().documents, 4);
 });
 
@@ -197,9 +220,12 @@ test('一篇的正文、标签、索引要么一起写成，要么一个都不�
 
 test('重建索引：重新抽标签，并清掉旧版本留下的重复索引', (t) => {
   const matrix = library(t);
+  const rows = () => matrix.db.prepare('SELECT COUNT(*) FROM matrix_fts').pluck().get();
   matrix.db.exec("INSERT INTO matrix_fts (doc_key, title) SELECT doc_key, title FROM matrix_documents; DELETE FROM matrix_tags; UPDATE matrix_documents SET conclusion = '旧规则抽的'");
-  assert.equal(matrix.search({ query: '降息预期升温' }).items.length, 2, '先造出重复');
+  assert.equal(rows(), 8, '先造出重复');
+  assert.deepEqual(ids(matrix.search({ query: '降息预期升温' })), ['1'], '有重复索引时也只出现一次');
   assert.equal(matrix.reindex(), 4);
+  assert.equal(rows(), 4);
   assert.deepEqual(ids(matrix.search({ query: '降息预期升温' })), ['1']);
   assert.deepEqual(ids(matrix.search({ topic: '黄金' })), ['3', '4']);
   assert.equal(matrix.db.prepare("SELECT COUNT(*) FROM matrix_documents WHERE conclusion = '旧规则抽的'").pluck().get(), 0);
@@ -207,7 +233,7 @@ test('重建索引：重新抽标签，并清掉旧版本留下的重复索引',
   assert.equal(matrix.search({ query: '降息预期升温' }).total, 0, '重建之后还能定位到要换掉的那一行');
 });
 
-test('旧库里存的结论就是全文：没重建索引、只读打开，给出去的也最多一半', (t) => {
+test('旧库里存的结论就是全文：打开时重抽一遍，看得到和搜得到的都最多一半；只读部署不动源文件', (t) => {
   const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'jin10-old-')), 'matrix.sqlite');
   t.after(() => fs.rmSync(path.dirname(file), { recursive: true, force: true }));
   const short = '央行连续十八个月增持黄金。实际利率见顶回落。我们维持超配评级。目标价上调至每盎司四千五百美元。';
@@ -220,18 +246,27 @@ test('旧库里存的结论就是全文：没重建索引、只读打开，给�
   writer.close();
   const raw = new Database(file);
   raw.prepare(`UPDATE matrix_documents SET conclusion = ? WHERE external_id != '3'`).run(short);
+  raw.prepare(`UPDATE matrix_fts SET conclusion = ? WHERE doc_key != 'report:ib:3'`).run(short);
+  raw.exec('PRAGMA user_version = 2');
   raw.close();
+  const source = fs.readFileSync(file);
 
-  const matrix = new ResearchMatrix(file, { readOnly: true });
-  t.after(() => matrix.close());
-  const listed = new Map(matrix.search().items.map((i) => [i.externalId, i]));
-  assert.equal('content' in JSON.parse(JSON.stringify(listed.get('1'))), false, '列表里不带正文');
-  for (const id of ['1', '2']) {
-    for (const { conclusion } of [listed.get(id), matrix.getDocument(`report:ib:${id}`)]) {
-      assert.ok(conclusion.length > 0 && conclusion.length <= short.length / 2 + 1, `${id}：${conclusion}`);
+  for (const readOnly of [true, false]) {
+    const matrix = new ResearchMatrix(file, { readOnly });
+    const listed = new Map(matrix.search().items.map((i) => [i.externalId, i]));
+    for (const id of ['1', '2']) {
+      for (const { conclusion } of [listed.get(id), matrix.getDocument(`report:ib:${id}`)]) {
+        assert.ok(conclusion.length > 0 && conclusion.length <= short.length / 2 + 1, `${id}：${conclusion}`);
+      }
     }
+    assert.equal(listed.get('3').conclusion, '维持超配评级，央行购金仍是主线，回调就是买点。');
+    const pieces = short.split('。').filter(Boolean);
+    const found = pieces.filter((query) => matrix.search({ query }).total > 0);
+    assert.ok(found.length < pieces.length, `全文每一句都搜得到：${found}`);
+    assert.equal(matrix.search({ query: pieces.at(-1), includeContent: true }).total, 2);
+    matrix.close();
+    if (readOnly) assert.ok(fs.readFileSync(file).equals(source), '源文件被改过');
   }
-  assert.equal(listed.get('3').conclusion, '维持超配评级，央行购金仍是主线，回调就是买点。');
 });
 
 test('记下的索引行号过期了，也不会误删别的文档的索引', (t) => {

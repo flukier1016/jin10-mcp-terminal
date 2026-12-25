@@ -260,8 +260,9 @@ CORS_ORIGIN=https://terminal.example.com npm start
   `VITE_*` 变量会进入浏览器构建产物，禁止放 Token。
 - **仓库里没有密钥和数据**：`.env` 与本地缓存库 `.data/` 都被排除在 Git 和镜像之外；测试会扫描仓库，出现真实密钥格式或本机绝对路径就失败。
 - **智堡默认硬关闭（fail-closed）**：即使环境里残留旧 Token，不显式开启 `WISBURG_LIVE_ENABLED=true` 也不会发起任何请求。
-- **研究全文默认不公开**：`MATRIX_PUBLIC_CONTENT=false` 时公网只返回元数据、标签和结论；受控读取用 `MATRIX_ADMIN_TOKEN`，按常量时间比对。
+- **研究全文默认不公开**：`MATRIX_PUBLIC_CONTENT=false` 时，访客只看得到标题、摘要（最多 1200 字）、标签和结论，也只能搜到这些文字；正文和原文地址要带 `MATRIX_ADMIN_TOKEN` 才给，口令按常量时间比对。
   对外提供缓存前，请先确认原账户条款允许在权限结束后继续保存、加工或展示；不要把数据库提交到公开仓库。
+- **实时研究没有单独的口令**：开启 `WISBURG_LIVE_ENABLED` 后，主题页和 `/api/research/*` 会把智堡的研报全文直接给打开网页的人，不受上面两个设置限制。对外公开的部署请保持关闭，或者在前面加一层登录。
 - **浏览器侧加固**：禁止被别的网页嵌入、不嗅探内容类型、HSTS；关闭 `X-Powered-By`。
 
 <details>
@@ -331,7 +332,7 @@ WISBURG_LIVE_ENABLED=true npm run matrix:sync -- \
 | GET | `/api/companies` | 仅实时连接开启时生成智堡公司分面；关闭时返回空分面 |
 | GET | `/api/research/*` | 缓存模式固定返回 `410 Gone`，不连接智堡 |
 | GET | `/api/matrix/stats` · `/api/matrix/facets` · `/api/matrix/grid` | Matrix 规模、分面与二维聚合 |
-| GET | `/api/matrix/search?q=&topic=&company=&region=&horizon=&stance=` | 本地全文搜索与多维筛选，不消耗智堡额度；`limit` / `offset` 翻页 |
+| GET | `/api/matrix/search?q=&topic=&company=&region=&horizon=&stance=` | 本地检索与多维筛选，不消耗智堡额度；带管理员口令或公开了全文时，连正文一起搜。两个字的词只在标题、摘要和结论里找；`limit` / `offset` 翻页 |
 | GET | `/api/matrix/document/:docKey` | 单条研究；`?content=1` 读取全文时受 Matrix 权限保护 |
 
 出错时统一返回 `{ "ok": false, "error": { "kind", "message" } }`，`message` 可以直接给人看，不会带出上游原文、地址或堆栈：

@@ -21,6 +21,8 @@ export interface MatrixDocumentInput {
 
 export interface MatrixSearchOptions {
   query?: string;
+  /** 连正文一起搜。没有正文权限的只能搜看得到的那部分，不然一个词一个词地试，就能把全文问出来。 */
+  includeContent?: boolean;
   kind?: string;
   category?: string;
   topic?: string;
@@ -113,7 +115,10 @@ export class SyncBusyError extends Error {}
 export const HEARTBEAT_MS = 20_000;
 const LEASE_MS = 90_000;
 
-const SCHEMA_VERSION = 2;
+/** 没有正文权限时，摘要最多给这么多字：有的来源把整篇正文放在摘要里。 */
+const SUMMARY_SHOWN = 1_200;
+
+const SCHEMA_VERSION = 3;
 const CREATE_FTS = `
   CREATE VIRTUAL TABLE IF NOT EXISTS matrix_fts USING fts5(
     doc_key UNINDEXED,
@@ -171,9 +176,10 @@ export class ResearchMatrix {
         // Railway Volume 上传的文件归 root 所有；WAL 数据库即使只查询也要创建 -shm。
         // 仅在可写的临时副本上归并日志，再锁死连接，持久卷上的源文件全程不变。
         db.pragma('journal_mode = DELETE');
-        db.pragma('query_only = ON');
         // 文件是好的 SQLite 但不是矩阵库（传错文件）时，在启动时就说清楚，而不是每次查询都报错
         db.prepare('SELECT 1 FROM matrix_documents LIMIT 1').get();
+        if (db.pragma('user_version', { simple: true }) !== SCHEMA_VERSION) db.transaction(() => this.refreshOldRows())();
+        db.pragma('query_only = ON');
       } else {
         db.pragma('journal_mode = WAL');
         db.pragma('synchronous = NORMAL');
@@ -510,21 +516,22 @@ export class ResearchMatrix {
   search(options: MatrixSearchOptions = {}): { items: Array<Record<string, unknown>>; total: number } {
     const limit = boundedInteger(options.limit, 30, 1, 100);
     const offset = boundedInteger(options.offset, 0, 0, Number.MAX_SAFE_INTEGER);
+    const full = options.includeContent ?? false;
     const conditions: string[] = [];
     const params: Array<string | number> = [];
-    let from = 'matrix_documents d';
 
-    // 空格隔开的几个词要同时出现。全文索引按三个字一组建，不足三个字的词改用模糊匹配。
+    // 空格隔开的几个词要同时出现。全文索引按三个字一组建，不足三个字的词只在标题、摘要和结论里找。
     const terms = [...new Set((options.query ?? '').split(/[\s\u0000]+/).filter(Boolean))].slice(0, 8);
     const indexed = terms.filter((term) => [...term].length >= 3);
     if (indexed.length) {
-      from += ' JOIN matrix_fts f ON f.doc_key = d.doc_key';
-      conditions.push('matrix_fts MATCH ?');
+      conditions.push('d.doc_key IN (SELECT doc_key FROM matrix_fts WHERE matrix_fts MATCH ?)');
       params.push(indexed.map((term) => `"${term.replace(/"/g, '""')}"`).join(' AND '));
     }
+    const summary = full ? 'd.summary' : `SUBSTR(d.summary, 1, ${SUMMARY_SHOWN})`;
     for (const term of terms) {
-      if (indexed.includes(term)) continue;
-      conditions.push(`(d.title LIKE ? ESCAPE '\\' OR d.summary LIKE ? ESCAPE '\\' OR d.conclusion LIKE ? ESCAPE '\\')`);
+      // 索引里有正文，没有正文权限的话，命中的词还得真的看得见才算
+      if (full && indexed.includes(term)) continue;
+      conditions.push(`(d.title LIKE ? ESCAPE '\\' OR ${summary} LIKE ? ESCAPE '\\' OR d.conclusion LIKE ? ESCAPE '\\')`);
       const like = `%${term.replace(/[\\%_]/g, '\\$&')}%`;
       params.push(like, like, like);
     }
@@ -556,32 +563,24 @@ export class ResearchMatrix {
     }
 
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
-    const total = Number(
-      (
-        this.db.prepare(`SELECT COUNT(DISTINCT d.doc_key) AS count FROM ${from} ${where}`).get(...params) as {
-          count: number;
-        }
-      ).count,
-    );
+    const total = this.db
+      .prepare(`SELECT COUNT(*) FROM matrix_documents d ${where}`)
+      .pluck()
+      .get(...params) as number;
 
     const rows = this.db
       .prepare(
         `SELECT d.doc_key, d.kind, d.category, d.external_id, d.title, d.published_at,
                 d.summary, d.conclusion, d.image, d.url, d.detail_status, d.char_count,
-                d.fetched_at, d.updated_at,
-                CASE WHEN LENGTH(d.conclusion) * ${RECHECK_RATIO} > d.char_count THEN d.content ELSE '' END AS content
-         FROM ${from}
+                d.fetched_at, d.updated_at
+         FROM matrix_documents d
          ${where}
          ORDER BY d.published_at DESC, d.doc_key DESC
          LIMIT ? OFFSET ?`,
       )
-      .all(...params, limit, offset) as Array<Omit<DocumentRow, 'fields_json' | 'error'>>;
+      .all(...params, limit, offset) as Array<Omit<DocumentRow, 'content' | 'fields_json' | 'error'>>;
 
-    const items = rows.map(({ content, ...row }) => ({
-      ...camelDocument({ ...row, conclusion: currentConclusion({ ...row, content }) }),
-      tags: this.tagsFor(row.doc_key),
-    }));
-    return { items, total };
+    return { items: rows.map((row) => ({ ...present(row, full), tags: this.tagsFor(row.doc_key) })), total };
   }
 
   getDocument(docKey: string, includeContent = false): Record<string, unknown> | null {
@@ -589,9 +588,12 @@ export class ResearchMatrix {
       | DocumentRow
       | undefined;
     if (!row) return null;
-    const document = camelDocument({ ...row, conclusion: currentConclusion(row) });
-    if (!includeContent) delete document.content;
-    return { ...document, fields: safeJson(row.fields_json), tags: this.tagsFor(docKey) };
+    return {
+      ...present(row, includeContent),
+      // 上游详情里的原始字段可能带正文片段，和正文同一个权限
+      ...(includeContent ? { content: row.content, fields: safeJson(row.fields_json) } : {}),
+      tags: this.tagsFor(docKey),
+    };
   }
 
   /** 建表和升级。放在一个事务里：要么全做完，要么没动过；两个进程同时打开旧库时，后到的等前一个做完。 */
@@ -604,6 +606,7 @@ export class ResearchMatrix {
         if (version() === SCHEMA_VERSION) return;
         this.createTables();
         this.upgradeTables();
+        this.refreshOldRows();
         this.db.pragma(`user_version = ${SCHEMA_VERSION}`);
       })
       .immediate();
@@ -700,6 +703,26 @@ export class ResearchMatrix {
           FROM (SELECT rowid AS id, doc_key FROM matrix_fts) AS f
           WHERE f.doc_key = matrix_documents.doc_key;
       `);
+    }
+  }
+
+  /**
+   * 旧版本存下的结论，按现在的规则重抽一遍。只读部署在临时副本上做，源文件不动。
+   *
+   * 结论人人看得到、搜得到，而旧规则抽出来的可能就是全文，不能等人想起来重建索引。
+   * 标签不在这里重算：要把每篇正文过一遍，库大了要几分钟，留给 matrix:reindex。
+   */
+  private refreshOldRows(): void {
+    // 正文有结论二十倍长的，不可能是全文，不用费这个事
+    const keys = this.db
+      .prepare('SELECT doc_key FROM matrix_documents WHERE char_count > 0 AND LENGTH(conclusion) * 20 > char_count')
+      .pluck()
+      .all() as string[];
+    const read = this.db.prepare('SELECT summary, content FROM matrix_documents WHERE doc_key = ?');
+    const write = this.db.prepare('UPDATE matrix_documents SET conclusion = ? WHERE doc_key = ?');
+    for (const key of keys) {
+      const { summary, content } = read.get(key) as { summary: string; content: string };
+      write.run(extractConclusion(summary, content), key);
     }
   }
 
@@ -867,15 +890,8 @@ export function sourceDescriptor(
   throw new Error(`未知矩阵来源 ${source}`);
 }
 
-/**
- * 给人看的结论。旧规则抽出来的可能就是全文，而缓存专用的库只读，没重建过索引就一直留着旧的，
- * 所以读的时候按现在的规则重抽一遍。正文有结论二十倍长的，不可能是全文，就不费这个事了。
- */
-const RECHECK_RATIO = 20;
-const currentConclusion = ({ summary, conclusion, content }: Pick<DocumentRow, 'summary' | 'conclusion' | 'content'>): string =>
-  content && conclusion.length * RECHECK_RATIO > content.length ? extractConclusion(summary, content) : conclusion;
-
-function camelDocument(row: Partial<DocumentRow> & { doc_key: string }): Record<string, unknown> {
+/** 给人看的样子，不含正文。没有正文权限时，原文地址（可能带签名）也不给，摘要只给前面一段。 */
+function present(row: Omit<DocumentRow, 'content' | 'fields_json' | 'error'>, full: boolean): Record<string, unknown> {
   return {
     docKey: row.doc_key,
     kind: row.kind,
@@ -883,16 +899,22 @@ function camelDocument(row: Partial<DocumentRow> & { doc_key: string }): Record<
     externalId: row.external_id,
     title: row.title,
     publishedAt: row.published_at,
-    summary: row.summary,
+    summary: full ? row.summary : clip(row.summary),
     conclusion: row.conclusion,
-    content: row.content,
     image: row.image,
-    url: row.url,
+    url: full ? row.url : '',
     detailStatus: row.detail_status,
     charCount: row.char_count,
     fetchedAt: row.fetched_at,
     updatedAt: row.updated_at,
   };
+}
+
+/** 按字数截，和检索里的 SUBSTR 一致，也不会把表情符号切成两半。 */
+function clip(text: string): string {
+  if (text.length <= SUMMARY_SHOWN) return text;
+  const chars = [...text];
+  return chars.length > SUMMARY_SHOWN ? `${chars.slice(0, SUMMARY_SHOWN).join('')}…` : text;
 }
 
 function safeJson(value: string): unknown {

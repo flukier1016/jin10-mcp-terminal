@@ -329,7 +329,7 @@ function library(t) {
   const matrix = new ResearchMatrix(':memory:');
   t.after(() => matrix.close());
   for (let i = 1; i <= 3; i++) matrix.upsertWisburgItem('report:ib', { id: String(i), title: `黄金观察第${i}篇`, summary: '短期偏强，美国通胀回落', time: at(i) });
-  matrix.upsertDetail('report:ib:1', { id: '1', title: '黄金观察第1篇', time: at(1), content: '## 结论\n机密正文只给管理员看，维持增持评级。', fields: { internal: '内部字段' } });
+  matrix.upsertDetail('report:ib:1', { id: '1', title: '黄金观察第1篇', time: at(1), content: `## 结论\n机密正文只给管理员看，维持增持评级。\n\n## 附录\n${'背景说明。'.repeat(20)}这一句只在正文里出现。`, fields: { internal: '内部字段' } });
   matrix.finishRun(matrix.startRun({}), 'failed', {}, '连接 https://10.0.0.7 失败');
   matrix.saveSyncState({ ...matrix.getSyncState('feed'), lastError: '连接 https://10.0.0.7 失败' });
   return matrix;
@@ -398,6 +398,12 @@ test('研究矩阵：正文、原始字段、内部报错只给管理员，且�
   for (const headers of [{}, { Authorization: 'Bearer wrong' }, { Authorization: 'let-me-in' }, { Authorization: 'Bearer ' }]) {
     assert.equal((await get(`${url}?content=1`, { headers })).status, 403);
   }
+  const search = '/api/matrix/search?q=只在正文里出现';
+  assert.equal((await get(search)).data.total, 0, '正文里的词，没口令搜不到');
+  const found = await get(search, admin);
+  assert.equal(found.data.total, 1);
+  assert.match(found.headers.get('cache-control'), /private, no-store/);
+
   const full = await get(`${url}?content=1`, admin);
   assert.match(full.data.content, /机密正文/);
   assert.equal(full.data.fields.internal, '内部字段');
@@ -409,6 +415,17 @@ test('研究矩阵：正文、原始字段、内部报错只给管理员，且�
   const full2 = await get('/api/matrix/stats', admin);
   assert.match(full2.text, /10\.0\.0\.7/);
   assert.match(full2.headers.get('cache-control'), /private, no-store/);
+});
+
+test('研究矩阵：部署的人选择公开全文后，不用口令也能搜正文、看正文', async (t) => {
+  const { publicContent } = config.matrix;
+  config.matrix.publicContent = true;
+  t.after(() => { config.matrix.publicContent = publicContent; });
+  const { get } = await site(t, { matrix: library(t) });
+  assert.equal((await get('/api/matrix/search?q=只在正文里出现')).data.total, 1);
+  const { status, data } = await get('/api/matrix/document/report:ib:1?content=1');
+  assert.equal(status, 200);
+  assert.match(data.content, /只在正文里出现/);
 });
 
 test('没有设管理员口令时，空口令不能当成口令用', async (t) => {

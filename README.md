@@ -53,7 +53,7 @@ npm run build && npm start  # single-process production build on 8080
 npm run verify              # type checks, build, server and web tests
 ```
 
-Wisburg live access is **disabled by default**: a token alone does not enable it. Enable `WISBURG_LIVE_ENABLED=true` only when you have valid access and intend to connect. For a cached-only deployment, keep `WISBURG_LIVE_ENABLED=false`, `WISBURG_MATRIX_AUTO_SYNC=false`, `MATRIX_READ_ONLY=true` and `MATRIX_PUBLIC_CONTENT=false`. Cached research is not committed to Git or included in the image. Check the provider's terms before retaining, processing or displaying it, and do not publish full text by default. Configuration, deployment and local matrix commands are documented in [the Chinese README](README.zh-CN.md).
+Wisburg live access is **disabled by default**: a token alone does not enable it. Enable `WISBURG_LIVE_ENABLED=true` only when you have valid access and intend to connect. For a cached-only deployment, keep `WISBURG_LIVE_ENABLED=false`, `WISBURG_MATRIX_AUTO_SYNC=false`, `MATRIX_READ_ONLY=true` and `MATRIX_PUBLIC_CONTENT=false`. Cached research is not committed to Git or included in the image. With public content off, visitors can see and search only titles, summaries, tags and extracted conclusions; full text needs `MATRIX_ADMIN_TOKEN`. That switch does not cover live access: once it is enabled, anyone who can open the site can read the reports it fetches, so keep it off on public deployments or put a login in front. Check the provider's terms before retaining, processing or displaying research. Configuration, deployment and local matrix commands are documented in [the Chinese README](README.zh-CN.md).
 
 Docker demo:
 
