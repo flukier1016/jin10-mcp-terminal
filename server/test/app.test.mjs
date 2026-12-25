@@ -435,6 +435,12 @@ test('没有设管理员口令时，空口令不能当成口令用', async (t) =
   }
 });
 
+test('主题页：两个分类里恰好同号的两篇都在，同一篇出现在两个来源里只算一次', async (t) => {
+  const research = (tool) => (tool === 'list-company-reports' ? '[7] 紫金矿业与黄金\n  date: 2026-07-22T12:00:00+08:00' : REPORTS);
+  const { get } = await site(t, { reply: () => page([]), research });
+  assert.deepEqual((await get('/api/topic/gold')).data.items.map((i) => i.title), ['高盛：黄金目标价上调', '紫金矿业与黄金']);
+});
+
 test('主题页：几个来源合在一起按时间排；有来源没取到就写明，并很快重试', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: START });
   let down = true;

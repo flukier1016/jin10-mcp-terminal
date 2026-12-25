@@ -227,10 +227,10 @@ async function gather(jin10: Jin10Service, wisburg: WisburgService | null, keywo
       : []),
   ]);
 
-  // 同一条内容可能同时出现在资讯流与投行研报里（id 相同），按 source+id 去重
+  // 同一条内容可能同时出现在资讯流与投行研报里，编号和标题都一样；只看编号的话，两个分类里恰好同号的会丢掉一篇
   const unique = new Map<string, TimelineItem>();
   for (const item of values) {
-    const key = `${item.source}:${item.kind === 'news' ? 'news:' : ''}${item.id}`;
+    const key = `${item.source}:${item.id}:${item.title}`;
     if (!unique.has(key)) unique.set(key, item);
   }
   const items = [...unique.values()].sort((a, b) => b.ts - a.ts);
