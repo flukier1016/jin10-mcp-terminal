@@ -91,6 +91,7 @@ test('格式坏掉的请求回 400 和一句人话，不带堆栈和请求原文
     ['/api/news/search?keyword[a]=1'],
     ['/api/news/..%2f..%2fetc%2fpasswd'],
     ['/api/report?format=exe'],
+    ['/api/report?scheme=blue'],
   ]) {
     const res = await get(url, init);
     assert.equal(res.status, 400, `${url} ${res.text.slice(0, 80)}`);

@@ -322,7 +322,7 @@ WISBURG_LIVE_ENABLED=true npm run matrix:sync -- \
 | POST | `/api/stream/:id/subscribe` | 不断线改订阅 `{"codes":["A"],"focus":"A"}`，`codes` 必填，空数组表示清空；`id` 取自 `hello` 里的 `streamId` |
 | GET | `/api/health` | 健康检查，进程活着就是 `200`；`upstream`（`up` `down` `connecting`）和 `matrix`（`ok` `unavailable`）说明各部分状态 |
 | GET | `/api/config` | 前端需要的运行配置 |
-| GET | `/api/report?format=html\|md\|json` | **导出市场日报**。缓存模式忽略 `research=1`，不会调用智堡；其余参数：`flash=`、`news=`、`star=`、`download=1` |
+| GET | `/api/report?format=html\|md\|json` | **导出市场日报**。缓存模式忽略 `research=1`，不会调用智堡；其余参数：`flash=`、`news=`、`star=`、`download=1`，网页版可用 `scheme=western` 换成绿涨红跌 |
 | GET | `/api/universe` | 品种分类元数据 + 覆盖度 |
 | POST | `/api/scope` | 临时切换覆盖范围 `{"scope":"core"\|"full"}`，只有一个人开着页面时才行，否则返回 409 |
 | GET | `/api/quota` | 额度快照 |

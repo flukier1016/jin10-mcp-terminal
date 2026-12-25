@@ -409,8 +409,9 @@ export function renderMarkdown(d: ReportData): string {
 const esc = (s: string): string =>
   s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 
-/** 自包含 HTML —— 浏览器直接打开即可打印成 PDF，样式按 A4 排版。 */
-export function renderHtml(d: ReportData): string {
+/** 自包含 HTML —— 浏览器直接打开即可打印成 PDF，样式按 A4 排版。scheme 和页面上的开关一致：cn 红涨绿跌，western 绿涨红跌。 */
+export function renderHtml(d: ReportData, scheme: 'cn' | 'western' = 'cn'): string {
+  const [rise, fall] = scheme === 'cn' ? ['#d81e3c', '#06865c'] : ['#06865c', '#d81e3c'];
   const cls = (v: number | null) => trend(v, 'up', 'down', 'flat', 'flat');
   const next = numbering();
   const research = researchOf(d);
@@ -485,7 +486,7 @@ export function renderHtml(d: ReportData): string {
 <title>市场日报 ${d.bjStamp.slice(0, 10)} · 金十实时终端</title>
 <style>
   :root{--fg:#14181f;--dim:#5c6473;--mute:#8b93a2;--line:#dfe4ec;--bg:#fff;--panel:#f7f9fc;
-        --up:#d81e3c;--down:#06865c;--flat:#8b93a2;--gold:#a86a06}
+        --up:${rise};--down:${fall};--flat:#8b93a2;--gold:#a86a06}
   *{box-sizing:border-box}
   body{margin:0;padding:32px 28px 60px;background:var(--bg);color:var(--fg);
        font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;

@@ -19,6 +19,7 @@ export function createReportRouter(scheduler: Scheduler, wisburg: WisburgService
 
   router.get('/report', async (req, res) => {
     const format = oneOf(req.query.format, ['html', 'md', 'markdown', 'json'], 'html', 'format');
+    const scheme = oneOf(req.query.scheme, ['cn', 'western'], 'cn', 'scheme');
     const data = buildReport(scheduler, {
       flashLimit: intOf(req.query.flash, 40, 1, 200),
       newsLimit: intOf(req.query.news, 10, 0, 50),
@@ -55,7 +56,7 @@ export function createReportRouter(scheduler: Scheduler, wisburg: WisburgService
     }
     if (format === 'html') {
       res.type('text/html; charset=utf-8').setHeader('Content-Disposition', attach('html'));
-      return res.send(renderHtml(data));
+      return res.send(renderHtml(data, scheme));
     }
     res.type('text/markdown; charset=utf-8').setHeader('Content-Disposition', attach('md'));
     return res.send(renderMarkdown(data));

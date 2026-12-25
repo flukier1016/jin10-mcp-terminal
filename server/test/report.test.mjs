@@ -234,6 +234,11 @@ test('/api/report：网页、Markdown、JSON 三种格式都能导出，类型�
   }
   const download = await fetch(`${base}/api/report?format=md&download=1`);
   assert.match(download.headers.get('content-disposition'), /^attachment;/);
+
+  const colors = async (query) => /--up:(#\w+);--down:(#\w+);/.exec(await (await fetch(`${base}/api/report${query}`)).text())?.slice(1);
+  const [red, green] = await colors('');
+  assert.deepEqual([red, green], ['#d81e3c', '#06865c'], '默认红涨绿跌');
+  assert.deepEqual(await colors('?scheme=western'), [green, red], '页面切成绿涨红跌的，导出的也一样');
 });
 
 test('“影响较小”不标涨跌色；利多、利空各归各', (t) => {
