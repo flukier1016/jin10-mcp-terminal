@@ -1,7 +1,8 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type KeyboardEvent } from 'react';
 import type { QuoteTick } from '../lib/useStream';
 import { ApiError, setScope, type Coverage, type UniverseMeta } from '../lib/api';
 import { ago, fmtInterval, fmtPct, fmtPrice, sign, toNumber } from '../lib/format';
+import { stepRow } from '../lib/grid';
 
 interface Props {
   meta: UniverseMeta | null;
@@ -90,6 +91,25 @@ function HeatCell({ cell, now, onPick }: { cell: Cell; now: number; onPick: (cod
       <span className="heat-age num">{at ? ago(at, now) : '等待数据'}</span>
     </button>
   );
+}
+
+/** 方向键在热力格之间走：左右按顺序，上下按画出来的位置。Tab 照样一格一格走。 */
+function walkHeat(e: KeyboardEvent<HTMLElement>) {
+  const cells = [...e.currentTarget.querySelectorAll<HTMLElement>('.heat-cell')];
+  const at = cells.indexOf(document.activeElement as HTMLElement);
+  const row = (dir: 1 | -1) => stepRow(cells.map((c) => c.getBoundingClientRect()), at, dir);
+  const to: Record<string, () => number> = {
+    ArrowLeft: () => Math.max(0, at - 1),
+    ArrowRight: () => at + 1,
+    ArrowUp: () => row(-1),
+    ArrowDown: () => row(1),
+  };
+  const next = to[e.key];
+  // 带修饰键的是浏览器的快捷键，例如 Alt+← 是后退
+  if (at < 0 || !next || e.altKey || e.ctrlKey || e.metaKey) return;
+  // 不拦下来的话，页面会跟着滚
+  e.preventDefault();
+  cells[next()]?.focus();
 }
 
 /** 覆盖范围按钮的提示：刷新多快照实际的数说，不写死。 */
@@ -335,7 +355,7 @@ export function Overview({ meta, coverage, quotes, now, onPick }: Props) {
       </section>
 
       {/* ── 热力矩阵 ────────────────────────────────────────── */}
-      <div className="ov-heat">
+      <div className="ov-heat" role="group" aria-label="热力图，可以用方向键走" onKeyDown={walkHeat}>
         {groups.map((g) => (
           <section className="panel" key={g.key}>
             <div className="panel-head">

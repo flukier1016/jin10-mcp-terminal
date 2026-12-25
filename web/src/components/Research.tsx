@@ -4,6 +4,7 @@ import { uniqueBy } from '../lib/feed';
 import { bjFull } from '../lib/format';
 import { safeUrl } from '../lib/links';
 import { usePages } from '../lib/usePages';
+import { Modal } from './Modal';
 
 type Source =
   | { kind: 'feed'; label: string }
@@ -104,22 +105,30 @@ export function Research({ onOpen }: Props) {
           </div>
         </div>
 
-        <div className="kw-row">
+        <div className="kw-row" role="group" aria-label="研究栏目">
           {SOURCES.map((s, i) => (
-            <button key={s.label} className={`kw${i === idx ? ' on' : ''}`} onClick={() => setIdx(i)}>
+            <button
+              key={s.label}
+              type="button"
+              className={`kw${i === idx ? ' on' : ''}`}
+              aria-pressed={i === idx}
+              onClick={() => setIdx(i)}
+            >
               {s.label}
             </button>
           ))}
         </div>
 
-        <div className="kw-row" style={{ borderBottom: 'none' }}>
+        <div className="kw-row" style={{ borderBottom: 'none' }} role="group" aria-label="热词">
           <span style={{ fontSize: 11, color: 'var(--fg-mute)', fontFamily: 'var(--mono)', alignSelf: 'center' }}>
             热词
           </span>
           {HOT.map((h) => (
             <button
               key={h}
+              type="button"
               className={`kw${query === h ? ' on' : ''}`}
+              aria-pressed={query === h}
               onClick={() => {
                 const next = query === h ? '' : h;
                 setKw(next);
@@ -163,7 +172,7 @@ export function Research({ onOpen }: Props) {
           )}
 
           {!busy && !error && !items.length && (
-            <div className="empty">{query ? `「${query}」没有结果` : '暂无内容'}</div>
+            <div className="empty">{query ? `“${query}”没有结果` : '暂无内容'}</div>
           )}
 
           {items.map((it) => (
@@ -224,60 +233,45 @@ export function ResearchModal({
     return () => ac.abort();
   }, [target]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
-
   const url = safeUrl(data?.url);
 
   return (
-    <div className="overlay" onClick={onClose}>
-      <div
-        className="modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="research-modal-title"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="modal-head">
-          <span className="panel-title" id="research-modal-title">
-            智堡 · {target.kind === 'article' ? '文章' : '研报'}
-          </span>
+    <Modal
+      title={`智堡 · ${target.kind === 'article' ? '文章' : '研报'}`}
+      closeLabel="关闭智堡详情"
+      onClose={onClose}
+      bodyClass="article"
+      head={
+        <>
           <div className="spacer" />
           {url && (
             <a className="chip" href={url} target="_blank" rel="noreferrer noopener">
               原文 ↗
             </a>
           )}
-          <button type="button" className="close" onClick={onClose} aria-label="关闭智堡详情">
-            ×
-          </button>
+        </>
+      }
+    >
+      {err && <div className="err">{err}</div>}
+      {!data && !err && (
+        <div style={{ display: 'grid', gap: 11 }}>
+          <div className="skel" style={{ width: '74%', height: 20 }} />
+          {[...Array(8)].map((_, i) => (
+            <div key={i} className="skel" style={{ width: `${97 - (i % 3) * 9}%` }} />
+          ))}
         </div>
-        <div className="modal-body article">
-          {err && <div className="err">{err}</div>}
-          {!data && !err && (
-            <div style={{ display: 'grid', gap: 11 }}>
-              <div className="skel" style={{ width: '74%', height: 20 }} />
-              {[...Array(8)].map((_, i) => (
-                <div key={i} className="skel" style={{ width: `${97 - (i % 3) * 9}%` }} />
-              ))}
-            </div>
-          )}
-          {data && (
-            <>
-              <h2>{data.title}</h2>
-              <div className="meta">
-                <span>{data.time ? bjFull(data.time) : ''}</span>
-                <span>ID {data.id}</span>
-              </div>
-              <Markdown text={data.content ?? ''} />
-            </>
-          )}
-        </div>
-      </div>
-    </div>
+      )}
+      {data && (
+        <>
+          <h2>{data.title}</h2>
+          <div className="meta">
+            <span>{data.time ? bjFull(data.time) : ''}</span>
+            <span>ID {data.id}</span>
+          </div>
+          <Markdown text={data.content ?? ''} />
+        </>
+      )}
+    </Modal>
   );
 }
 

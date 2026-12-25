@@ -27,14 +27,15 @@ export function CalendarPanel({ events, now }: Props) {
     if (scrolled.current || !nextRef.current || !bodyRef.current) return;
     scrolled.current = true;
     const top = nextRef.current.offsetTop - bodyRef.current.offsetTop - 60;
-    bodyRef.current.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
+    const calm = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    bodyRef.current.scrollTo({ top: Math.max(0, top), behavior: calm ? 'auto' : 'smooth' });
   }, [nextIdx]);
 
   let lastDay = '';
 
   return (
     <>
-      <div className="panel-body" ref={bodyRef}>
+      <div className="panel-body" ref={bodyRef} tabIndex={0} role="region" aria-label="财经日历">
         <div className="cal-row head">
           <span>时间</span>
           <span>重要性</span>

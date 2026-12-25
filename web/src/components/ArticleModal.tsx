@@ -3,6 +3,7 @@ import type { NewsDetail } from '../types';
 import { api, ApiError } from '../lib/api';
 import { bjFull } from '../lib/format';
 import { safeUrl } from '../lib/links';
+import { Modal } from './Modal';
 
 interface Props {
   id: string;
@@ -33,66 +34,50 @@ export function ArticleModal({ id, onClose }: Props) {
     return () => ac.abort();
   }, [id]);
 
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
-
   const url = safeUrl(data?.url);
 
   return (
-    <div className="overlay" onClick={onClose}>
-      <div
-        className="modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="article-modal-title"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="modal-head">
-          <span className="panel-title" id="article-modal-title">
-            资讯详情
-          </span>
+    <Modal
+      title="资讯详情"
+      closeLabel="关闭资讯详情"
+      onClose={onClose}
+      bodyClass="article"
+      head={
+        <>
           <div className="spacer" />
           {url && (
             <a className="chip" href={url} target="_blank" rel="noreferrer noopener">
               金十原文 ↗
             </a>
           )}
-          <button type="button" className="close" onClick={onClose} aria-label="关闭资讯详情">
-            ×
-          </button>
+        </>
+      }
+    >
+      {err && <div className="err">{err}</div>}
+
+      {!data && !err && (
+        <div style={{ display: 'grid', gap: 11 }}>
+          <div className="skel" style={{ width: '72%', height: 20 }} />
+          <div className="skel" style={{ width: '40%' }} />
+          {[...Array(7)].map((_, i) => (
+            <div key={i} className="skel" style={{ width: `${98 - (i % 3) * 8}%` }} />
+          ))}
         </div>
+      )}
 
-        <div className="modal-body article">
-          {err && <div className="err">{err}</div>}
-
-          {!data && !err && (
-            <div style={{ display: 'grid', gap: 11 }}>
-              <div className="skel" style={{ width: '72%', height: 20 }} />
-              <div className="skel" style={{ width: '40%' }} />
-              {[...Array(7)].map((_, i) => (
-                <div key={i} className="skel" style={{ width: `${98 - (i % 3) * 8}%` }} />
-              ))}
-            </div>
-          )}
-
-          {data && (
-            <>
-              <h2>{data.title}</h2>
-              <div className="meta">
-                <span>{bjFull(data.time)}</span>
-                <span>ID {data.id}</span>
-              </div>
-              {data.introduction && <div className="intro">{data.introduction}</div>}
-              {paragraphs(data.content ?? '').map((p, i) => (
-                <p key={i}>{p}</p>
-              ))}
-            </>
-          )}
-        </div>
-      </div>
-    </div>
+      {data && (
+        <>
+          <h2>{data.title}</h2>
+          <div className="meta">
+            <span>{bjFull(data.time)}</span>
+            <span>ID {data.id}</span>
+          </div>
+          {data.introduction && <div className="intro">{data.introduction}</div>}
+          {paragraphs(data.content ?? '').map((p, i) => (
+            <p key={i}>{p}</p>
+          ))}
+        </>
+      )}
+    </Modal>
   );
 }

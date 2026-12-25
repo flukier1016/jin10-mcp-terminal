@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FocusEvent } from 'react';
 import { Header } from './components/Header';
 import { Sidebar, VIEWS, type View } from './components/Sidebar';
 import { Watchlist } from './components/Watchlist';
@@ -31,6 +31,11 @@ const LS_THEME = 'jin10.theme';
 const META_RETRY_MS = 5_000;
 /** 没有 K 线时始终用同一个空数组，图表才不会每秒重装一次。 */
 const NO_BARS: KlineBar[] = [];
+
+/** 键盘走到的东西要整个露出来。浏览器自己只管完全看不见的，露着一条边的就不动了。 */
+const reveal = ({ target }: FocusEvent<HTMLElement>) => {
+  if (target.matches(':focus-visible')) target.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+};
 
 /** 首次访问跟随系统的深色偏好，之后以用户显式选择为准。 */
 function initialTheme(): 'dark' | 'light' {
@@ -173,7 +178,7 @@ export default function App() {
   };
 
   return (
-    <div className="app">
+    <div className="app" onFocus={reveal}>
       <div className="topbar">
         <Header
           conn={stream.conn}
@@ -234,13 +239,18 @@ export default function App() {
 
                 <section className="panel" style={{ flex: '1 1 42%' }}>
                   <div className="panel-head">
-                    <div className="tabs">
-                      <button className={`tab${tab === 'calendar' ? ' on' : ''}`} onClick={() => setTab('calendar')}>
-                        财经日历
-                      </button>
-                      <button className={`tab${tab === 'news' ? ' on' : ''}`} onClick={() => setTab('news')}>
-                        深度资讯
-                      </button>
+                    <div className="tabs" role="group" aria-label="切换日历和资讯">
+                      {(['calendar', 'news'] as const).map((key) => (
+                        <button
+                          key={key}
+                          type="button"
+                          className={`tab${tab === key ? ' on' : ''}`}
+                          aria-pressed={tab === key}
+                          onClick={() => setTab(key)}
+                        >
+                          {key === 'calendar' ? '财经日历' : '深度资讯'}
+                        </button>
+                      ))}
                     </div>
                     <span className="panel-sub">
                       {tab === 'calendar' ? `本周 ${stream.calendar.length} 项` : `${stream.news.length} 篇`}

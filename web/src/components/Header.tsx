@@ -69,6 +69,7 @@ function HeaderInner({
       {polled.length > 0 && (
         <div
           className="quota"
+          role="group"
           title={demo ? '演示模式额度仅用于验证界面' : '金十限制每个工具每天 1500 次调用，按北京时间自然日重置'}
           aria-label="数据工具额度"
         >
@@ -105,7 +106,7 @@ function HeaderInner({
 
       <div className="spacer" />
 
-      <div className="header-actions" aria-label="终端操作">
+      <div className="header-actions" role="group" aria-label="终端操作">
         {showCodes && (
           <button type="button" className="chip" onClick={onOpenCodes}>
             ＋ 添加品种
@@ -117,7 +118,6 @@ function HeaderInner({
           className={`chip${scheme === 'cn' ? ' on' : ''}`}
           onClick={onScheme}
           title="切换涨跌配色"
-          aria-pressed={scheme === 'cn'}
         >
           {scheme === 'cn' ? '红涨绿跌' : '绿涨红跌'}
         </button>
@@ -127,7 +127,6 @@ function HeaderInner({
           onClick={onTheme}
           title={theme === 'dark' ? '切换到日间模式' : '切换到夜间模式'}
           aria-label={theme === 'dark' ? '切换到日间模式' : '切换到夜间模式'}
-          aria-pressed={theme === 'light'}
         >
           {theme === 'dark' ? '☾ 夜间' : '☀ 日间'}
         </button>

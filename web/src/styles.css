@@ -187,9 +187,11 @@ button:disabled {
   cursor: not-allowed;
 }
 
-:where(button, a, input, [role='button']):focus-visible {
+:where(button, a, input, [role='button'], [tabindex='0']):focus-visible {
   outline: 2px solid var(--gold);
   outline-offset: 2px;
+  /* 滚到边上时，给焦点框留出位置 */
+  scroll-margin: 6px;
 }
 input {
   font: inherit;
@@ -1038,7 +1040,8 @@ a.chip {
   font-family: var(--mono);
   transition: opacity 0.14s;
 }
-.flash-item:hover .flash-link {
+.flash-item:hover .flash-link,
+.flash-link:focus-visible {
   opacity: 1;
 }
 /* 字小，四周多接住几个像素才好点 */
@@ -1214,8 +1217,10 @@ a.chip {
   background: var(--inset);
   transition: border-color 0.14s;
 }
+/* 输入框自己不画焦点框，由外面这层加粗成 2px 的金边 */
 .search:focus-within {
   border-color: var(--gold);
+  box-shadow: 0 0 0 1px var(--gold);
 }
 /* 留白算在输入框里，点到边上也能打字 */
 .search input {
@@ -1323,6 +1328,15 @@ a.chip {
 .modal-body {
   overflow-y: auto;
   padding: 18px;
+}
+/* 能滚的框外面有裁剪，焦点框画在里面才看得全 */
+:is(.modal-body, .panel-body, .news-item, .wb-quote):focus-visible {
+  outline-offset: -3px;
+}
+
+/* 弹窗开着时，底下的页面不跟着滚 */
+body:has(.overlay) {
+  overflow: hidden;
 }
 
 .close {
@@ -1912,14 +1926,8 @@ a.chip {
   gap: 12px;
   padding: 11px 15px;
   border-bottom: 1px solid var(--line);
-  cursor: pointer;
   position: relative;
   transition: background 0.13s;
-}
-
-/* 没有原文可打开的条目只是文字，不给点击的手势 */
-.tl-item:not([role='button']) {
-  cursor: default;
 }
 
 .tl-item::before {
@@ -1996,6 +2004,7 @@ a.chip {
 
 .tl-chip {
   position: relative;
+  z-index: 1;
   min-height: 24px;
   padding: 1px 8px;
   border-radius: 99px;
@@ -2024,6 +2033,26 @@ a.chip {
   color: var(--fg);
   word-break: break-word;
   white-space: pre-line;
+}
+
+/* 标题是按钮，点击范围和焦点框都铺满整条 */
+.tl-open {
+  display: block;
+  width: 100%;
+  padding: 0;
+  text-align: left;
+}
+.tl-open::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+}
+.tl-open:focus-visible {
+  outline: none;
+}
+.tl-open:focus-visible::after {
+  outline: 2px solid var(--gold);
+  outline-offset: -3px;
 }
 
 .tl-sum {
@@ -2443,7 +2472,9 @@ a.chip {
 .matrix-chips {
   display: flex;
   gap: 6px;
-  padding-top: 10px;
+  /* 能横着滚的框会裁掉两头和底下的焦点框，四周让出 4px，再用负边距抵掉 */
+  margin: 0 -4px -4px;
+  padding: 10px 4px 4px;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -2806,6 +2837,8 @@ a.chip {
     width: 100%;
     max-width: 100vw;
     overflow-x: hidden;
+    /* 导航吸在顶上，往回走的焦点要停在它下面 */
+    scroll-padding-top: 58px;
   }
   .header {
     display: grid;
@@ -3202,6 +3235,9 @@ a.chip {
   *::before,
   *::after {
     animation-duration: 0.001ms !important;
+    /* 一直循环的（心跳点、骨架屏）只压短时长会变成狂闪，得同时只播一次 */
+    animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
+    scroll-behavior: auto !important;
   }
 }

@@ -211,7 +211,7 @@ export function Chart({ code, bars, livePrice, digits, scheme, theme, loading }:
 
   return (
     <div className="chart-wrap">
-      <div className="chart-host" ref={hostRef} />
+      <div className="chart-host" ref={hostRef} role="img" aria-label={`${code} 分钟 K 线图`} />
       {!bars.length && <div className="chart-empty">{loading ? '加载 K 线…' : '暂无 K 线数据'}</div>}
     </div>
   );

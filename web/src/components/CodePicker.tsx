@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState } from 'react';
 import type { QuoteCode } from '../types';
+import { Modal } from './Modal';
 
 interface Props {
   codes: QuoteCode[];
@@ -18,12 +19,6 @@ const GROUPS: Array<{ label: string; test: (c: QuoteCode) => boolean }> = [
 
 export function CodePicker({ codes, selected, onToggle, onClose }: Props) {
   const [kw, setKw] = useState('');
-
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && onClose();
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
 
   const groups = useMemo(() => {
     const q = kw.trim().toUpperCase();
@@ -45,24 +40,17 @@ export function CodePicker({ codes, selected, onToggle, onClose }: Props) {
   }, [codes, kw]);
 
   return (
-    <div className="overlay" onClick={onClose}>
-      <div
-        className="modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="code-picker-title"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="modal-head">
-          <span className="panel-title" id="code-picker-title">
-            添加品种
-          </span>
+    <Modal
+      title="添加品种"
+      closeLabel="关闭品种选择器"
+      onClose={onClose}
+      head={
+        <>
           <div className="search">
             <span style={{ color: 'var(--fg-mute)', fontSize: 12 }} aria-hidden="true">
               ⌕
             </span>
             <input
-              autoFocus
               value={kw}
               aria-label="搜索品种代码或名称"
               placeholder="搜索代码或名称，如 XAU / 黄金"
@@ -70,45 +58,40 @@ export function CodePicker({ codes, selected, onToggle, onClose }: Props) {
             />
           </div>
           <span className="panel-sub">已选 {selected.length}</span>
-          <button type="button" className="close" onClick={onClose} aria-label="关闭品种选择器">
-            ×
-          </button>
-        </div>
-
-        <div className="modal-body">
-          {!codes.length && <div className="empty">品种列表加载中…（来自 MCP 资源 quote://codes）</div>}
-          {groups.map((g) => (
-            <div key={g.label} style={{ marginBottom: 18 }}>
-              <div
-                style={{
-                  fontSize: 11,
-                  letterSpacing: '0.09em',
-                  color: 'var(--fg-mute)',
-                  fontFamily: 'var(--mono)',
-                  marginBottom: 8,
-                }}
+        </>
+      }
+    >
+      {!codes.length && <div className="empty">品种列表加载中…（来自 MCP 资源 quote://codes）</div>}
+      {groups.map((g) => (
+        <div key={g.label} style={{ marginBottom: 18 }}>
+          <div
+            style={{
+              fontSize: 11,
+              letterSpacing: '0.09em',
+              color: 'var(--fg-mute)',
+              fontFamily: 'var(--mono)',
+              marginBottom: 8,
+            }}
+          >
+            {g.label}
+          </div>
+          <div className="code-grid">
+            {g.items.map((c) => (
+              <button
+                type="button"
+                key={c.code}
+                className={`code-cell${selected.includes(c.code) ? ' on' : ''}`}
+                onClick={() => onToggle(c.code)}
+                title={`${c.code} · ${c.name}`}
+                aria-pressed={selected.includes(c.code)}
               >
-                {g.label}
-              </div>
-              <div className="code-grid">
-                {g.items.map((c) => (
-                  <button
-                    type="button"
-                    key={c.code}
-                    className={`code-cell${selected.includes(c.code) ? ' on' : ''}`}
-                    onClick={() => onToggle(c.code)}
-                    title={`${c.code} · ${c.name}`}
-                    aria-pressed={selected.includes(c.code)}
-                  >
-                    <b>{c.code}</b>
-                    <span>{c.name}</span>
-                  </button>
-                ))}
-              </div>
-            </div>
-          ))}
+                <b>{c.code}</b>
+                <span>{c.name}</span>
+              </button>
+            ))}
+          </div>
         </div>
-      </div>
-    </div>
+      ))}
+    </Modal>
   );
 }

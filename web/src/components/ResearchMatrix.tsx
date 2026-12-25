@@ -10,6 +10,7 @@ import {
 import { uniqueBy } from '../lib/feed';
 import { bjFull } from '../lib/format';
 import { usePages } from '../lib/usePages';
+import { Modal } from './Modal';
 
 const CATEGORY_LABEL: Record<string, string> = {
   ib: '投行研报',
@@ -148,6 +149,7 @@ export function ResearchMatrix() {
                           setFilters((current) => ({ ...current, topic: same ? '' : row, stance: same ? '' : column }));
                         }}
                         aria-label={`${row}，${column}，${count} 篇`}
+                        aria-pressed={topic === row && stance === column}
                       >
                         {count || '·'}
                       </button>
@@ -213,8 +215,13 @@ export function ResearchMatrix() {
             搜索
           </button>
         </form>
-        <div className="matrix-chips" aria-label="矩阵筛选">
-          <button type="button" className={!category ? 'on' : ''} onClick={() => setFilter('category', '')}>
+        <div className="matrix-chips" role="group" aria-label="按类别筛选">
+          <button
+            type="button"
+            className={!category ? 'on' : ''}
+            aria-pressed={!category}
+            onClick={() => setFilter('category', '')}
+          >
             全部 {number(stats?.documents)}
           </button>
           {categories.slice(0, 8).map((item) => (
@@ -222,18 +229,20 @@ export function ResearchMatrix() {
               type="button"
               key={item.key}
               className={category === item.key ? 'on' : ''}
+              aria-pressed={category === item.key}
               onClick={() => setFilter('category', category === item.key ? '' : item.key)}
             >
               {CATEGORY_LABEL[item.key] ?? item.key} {number(item.count)}
             </button>
           ))}
         </div>
-        <div className="matrix-chips compact">
+        <div className="matrix-chips compact" role="group" aria-label="按主题筛选">
           {topics.map((item) => (
             <button
               type="button"
               key={item.value}
               className={topic === item.value ? 'on' : ''}
+              aria-pressed={topic === item.value}
               onClick={() => setFilter('topic', topic === item.value ? '' : item.value)}
             >
               {item.value} {number(item.count)}
@@ -338,86 +347,71 @@ function MatrixDetailModal({ docKey, onClose }: { docKey: string; onClose: () =>
     return () => ac.abort();
   }, [docKey]);
 
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => event.key === 'Escape' && onClose();
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
-
   return (
-    <div className="overlay" onClick={onClose}>
-      <div
-        className="modal matrix-detail-modal"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="matrix-detail-title"
-        onClick={(event) => event.stopPropagation()}
-      >
-        <div className="modal-head">
-          <span className="panel-title" id="matrix-detail-title">
-            缓存研究详情
-          </span>
+    <Modal
+      title="缓存研究详情"
+      closeLabel="关闭缓存研究详情"
+      onClose={onClose}
+      className="matrix-detail-modal"
+      bodyClass="matrix-detail-body"
+      head={
+        <>
           <div className="spacer" />
           {data && (
             <span className={`matrix-detail-state${data.detailStatus === 'complete' ? ' complete' : ''}`}>
               {data.detailStatus === 'complete' ? '详情已缓存' : '仅有元数据'}
             </span>
           )}
-          <button type="button" className="close" onClick={onClose} aria-label="关闭缓存研究详情">
-            ×
-          </button>
+        </>
+      }
+    >
+      {error && <div className="err">{error}</div>}
+      {!data && !error && (
+        <div className="matrix-detail-loading">
+          <div className="skel" style={{ width: '76%', height: 22 }} />
+          <div className="skel" style={{ width: '42%' }} />
+          {[...Array(5)].map((_, index) => (
+            <div key={index} className="skel" style={{ width: `${98 - (index % 3) * 9}%` }} />
+          ))}
         </div>
+      )}
 
-        <div className="modal-body matrix-detail-body">
-          {error && <div className="err">{error}</div>}
-          {!data && !error && (
-            <div className="matrix-detail-loading">
-              <div className="skel" style={{ width: '76%', height: 22 }} />
-              <div className="skel" style={{ width: '42%' }} />
-              {[...Array(5)].map((_, index) => (
-                <div key={index} className="skel" style={{ width: `${98 - (index % 3) * 9}%` }} />
-              ))}
-            </div>
+      {data && (
+        <>
+          <h2>{data.title}</h2>
+          <div className="meta matrix-detail-meta">
+            <span>{CATEGORY_LABEL[data.category] ?? data.category}</span>
+            <span>{data.publishedAt ? bjFull(data.publishedAt) : '时间未知'}</span>
+            <span>ID {data.externalId}</span>
+          </div>
+
+          {conclusion && (
+            <section className="matrix-detail-section">
+              <h3>原文结论抽取</h3>
+              <p>{conclusion}</p>
+            </section>
+          )}
+          {summary && summary !== conclusion && (
+            <section className="matrix-detail-section">
+              <h3>缓存摘要</h3>
+              <p>{summary}</p>
+            </section>
           )}
 
-          {data && (
-            <>
-              <h2>{data.title}</h2>
-              <div className="meta matrix-detail-meta">
-                <span>{CATEGORY_LABEL[data.category] ?? data.category}</span>
-                <span>{data.publishedAt ? bjFull(data.publishedAt) : '时间未知'}</span>
-                <span>ID {data.externalId}</span>
-              </div>
+          <div className="matrix-detail-note">
+            {data.detailStatus === 'complete'
+              ? `已缓存 ${number(data.charCount)} 个正文字符；公网部署只展示结构化结论和摘要，完整正文仍受访问保护。`
+              : '当前快照只有元数据，智堡实时权限已关闭，因此无法继续回源补齐正文。'}
+          </div>
 
-              {conclusion && (
-                <section className="matrix-detail-section">
-                  <h3>原文结论抽取</h3>
-                  <p>{conclusion}</p>
-                </section>
-              )}
-              {summary && summary !== conclusion && (
-                <section className="matrix-detail-section">
-                  <h3>缓存摘要</h3>
-                  <p>{summary}</p>
-                </section>
-              )}
-
-              <div className="matrix-detail-note">
-                {data.detailStatus === 'complete'
-                  ? `已缓存 ${number(data.charCount)} 个正文字符；公网部署只展示结构化结论和摘要，完整正文仍受访问保护。`
-                  : '当前快照只有元数据，智堡实时权限已关闭，因此无法继续回源补齐正文。'}
-              </div>
-
-              <div className="matrix-detail-tags" aria-label="研究标签">
-                {data.tags.map((tag) => (
-                  <span key={`${tag.dimension}:${tag.value}`}>{tag.value}</span>
-                ))}
-              </div>
-            </>
-          )}
-        </div>
-      </div>
-    </div>
+          <div className="matrix-detail-tags" role="group" aria-label="研究标签">
+            {data.tags.map((tag) => (
+              <span key={`${tag.dimension}:${tag.value}`}>{tag.value}</span>
+            ))}
+          </div>
+        </>
+      )}
+    </Modal>
   );
 }
 

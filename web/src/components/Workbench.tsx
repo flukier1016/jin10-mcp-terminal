@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, topics, type CompanyFacet, type TimelineItem, type TopicDef, type TopicFeed } from '../lib/api';
 import { ago, bjFull, bjHM, fmtPct, fmtPrice, parseTime, sign } from '../lib/format';
 import { safeUrl } from '../lib/links';
@@ -23,7 +23,7 @@ interface Props {
 /**
  * 主题工作台。
  *
- * 左侧按「品种 / 主题」和「公司」两个维度分面。缓存模式只显示金十盘面；
+ * 左侧按“品种 / 主题”和“公司”两个维度分面。缓存模式只显示金十盘面；
  * 智堡实时研究开启后才合并研究观点。主题若对应可交易品种，顶部直接给出实时报价。
  */
 export function Workbench({ now, quotes, onOpenWisburg, onOpenJin10News, onPickCode }: Props) {
@@ -138,13 +138,18 @@ export function Workbench({ now, quotes, onOpenWisburg, onOpenJin10News, onPickC
       {/* ── 左侧分面 ─────────────────────────────────────── */}
       <aside className="panel wb-side">
         <div className="panel-head">
-          <div className="tabs">
-            <button className={`tab${dim === 'topic' ? ' on' : ''}`} onClick={() => setDim('topic')}>
-              品种 / 主题
-            </button>
-            <button className={`tab${dim === 'company' ? ' on' : ''}`} onClick={() => setDim('company')}>
-              公司
-            </button>
+          <div className="tabs" role="group" aria-label="按什么挑选">
+            {(['topic', 'company'] as const).map((by) => (
+              <button
+                key={by}
+                type="button"
+                className={`tab${dim === by ? ' on' : ''}`}
+                aria-pressed={dim === by}
+                onClick={() => setDim(by)}
+              >
+                {by === 'topic' ? '品种 / 主题' : '公司'}
+              </button>
+            ))}
           </div>
         </div>
 
@@ -156,7 +161,9 @@ export function Workbench({ now, quotes, onOpenWisburg, onOpenJin10News, onPickC
                 {list.map((t) => (
                   <button
                     key={t.key}
+                    type="button"
                     className={`wb-facet${!company && active === t.key ? ' on' : ''}`}
+                    aria-current={!company && active === t.key ? 'true' : undefined}
                     onClick={() => {
                       setCompany(null);
                       setActive(t.key);
@@ -210,7 +217,9 @@ export function Workbench({ now, quotes, onOpenWisburg, onOpenJin10News, onPickC
                 {filteredFacets.map((f) => (
                   <button
                     key={f.name}
+                    type="button"
                     className={`wb-facet${company === f.name ? ' on' : ''}`}
+                    aria-current={company === f.name ? 'true' : undefined}
                     onClick={() => setCompany(f.name)}
                     title={f.refs
                       .slice(0, 4)
@@ -241,13 +250,15 @@ export function Workbench({ now, quotes, onOpenWisburg, onOpenJin10News, onPickC
       <section className="panel wb-main">
         <div className="panel-head" style={{ flexWrap: 'wrap', gap: 10 }}>
           <span className="panel-title">{company ? `公司 · ${company}` : feed?.label || '…'}</span>
-          {feed?.keyword && <span className="wb-kw">关键词「{feed.keyword}」</span>}
+          {feed?.keyword && <span className="wb-kw">关键词“{feed.keyword}”</span>}
           <div className="spacer" />
-          <div className="tabs">
+          <div className="tabs" role="group" aria-label="只看哪一类">
             {LENS.map((l) => (
               <button
                 key={l.key}
+                type="button"
                 className={`tab${lens === l.key ? ' on' : ''}`}
+                aria-pressed={lens === l.key}
                 onClick={() => setLens(l.key)}
                 disabled={l.key === 'research' && !wisburgOn}
                 title={l.key === 'research' && !wisburgOn ? '智堡实时连接已关闭；历史内容请使用矩阵' : undefined}
@@ -264,7 +275,7 @@ export function Workbench({ now, quotes, onOpenWisburg, onOpenJin10News, onPickC
 
         {/* 主题对应可交易品种时，把实时报价摆在最上面 */}
         {q && feed?.code && (
-          <button className="wb-quote" onClick={() => onPickCode(feed.code!)} title="在终端页打开这个品种">
+          <button type="button" className="wb-quote" onClick={() => onPickCode(feed.code!)} title="在终端页打开这个品种">
             <div>
               <b>{q.name}</b>
               <span>{feed.code}</span>
@@ -307,17 +318,6 @@ export function Workbench({ now, quotes, onOpenWisburg, onOpenJin10News, onPickC
                 <article
                   key={`${it.source}-${it.kind}-${it.id || `${it.time}|${it.title}`}`}
                   className={`tl-item ${it.source}`}
-                  {...(open && {
-                    role: 'button',
-                    tabIndex: 0,
-                    'aria-label': `打开${it.kindLabel}：${it.title}`,
-                    onClick: open,
-                    onKeyDown: (event: KeyboardEvent) => {
-                      if (event.target !== event.currentTarget || (event.key !== 'Enter' && event.key !== ' ')) return;
-                      event.preventDefault();
-                      open();
-                    },
-                  })}
                 >
                   <div className="tl-time">
                     <b>{bjHM(it.time)}</b>
@@ -331,8 +331,7 @@ export function Workbench({ now, quotes, onOpenWisburg, onOpenJin10News, onPickC
                           type="button"
                           key={c}
                           className="tl-chip"
-                          onClick={(e) => {
-                            e.stopPropagation();
+                          onClick={() => {
                             setDim('company');
                             setCompany(c);
                           }}
@@ -342,7 +341,19 @@ export function Workbench({ now, quotes, onOpenWisburg, onOpenJin10News, onPickC
                       ))}
                       <time>{bjFull(it.time)}</time>
                     </div>
-                    <div className="tl-title">{it.title}</div>
+                    {/* 点击范围用 ::after 铺满整条，上面的公司名浮在它前面，各点各的 */}
+                    {open ? (
+                      <button
+                        type="button"
+                        className="tl-title tl-open"
+                        aria-label={`打开${it.kindLabel}：${it.title}`}
+                        onClick={open}
+                      >
+                        {it.title}
+                      </button>
+                    ) : (
+                      <div className="tl-title">{it.title}</div>
+                    )}
                     {it.summary && <p className="tl-sum">{it.summary}</p>}
                   </div>
                 </article>

@@ -6,6 +6,7 @@ import { FakeEventSource } from './support';
 
 // jsdom 没有实现元素滚动，补一个空动作
 Element.prototype.scrollTo = () => undefined;
+Element.prototype.scrollIntoView = () => undefined;
 
 beforeEach(() => {
   FakeEventSource.all = [];

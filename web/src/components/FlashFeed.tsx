@@ -80,9 +80,15 @@ export function FlashFeed({ live, fresh, now, gaps = 0 }: Props) {
         </div>
       </div>
 
-      <div className="kw-row">
+      <div className="kw-row" role="group" aria-label="热词">
         {HOT.map((h) => (
-          <button key={h} className={`kw${query === h ? ' on' : ''}`} onClick={() => submit(query === h ? '' : h)}>
+          <button
+            key={h}
+            type="button"
+            className={`kw${query === h ? ' on' : ''}`}
+            aria-pressed={query === h}
+            onClick={() => submit(query === h ? '' : h)}
+          >
             {h}
           </button>
         ))}
@@ -93,7 +99,7 @@ export function FlashFeed({ live, fresh, now, gaps = 0 }: Props) {
       <div className="panel-body" ref={bodyRef}>
         {query && !busy && !error && (
           <div style={{ padding: '7px 13px', fontSize: 11, color: 'var(--fg-mute)', fontFamily: 'var(--mono)' }}>
-            「{query}」命中 {items.length} 条{items.length >= 150 ? '（上限 150）' : ''}
+            “{query}”命中 {items.length} 条{items.length >= 150 ? '（上限 150）' : ''}
           </div>
         )}
 

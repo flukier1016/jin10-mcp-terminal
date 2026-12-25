@@ -68,6 +68,15 @@ describe('顶栏', () => {
     expect(screen.getByRole('status').textContent).toBe(label);
   });
 
+  it('主题和配色按钮的名字会跟着状态变，不再另外标“已按下”，两样说法不会打架', () => {
+    const view = render(<Header {...base} />);
+    const names = () => ['切换到日间模式', '切换到夜间模式', '红涨绿跌', '绿涨红跌'].filter((name) => screen.queryByRole('button', { name }));
+    expect(names()).toEqual(['切换到日间模式', '红涨绿跌']);
+    view.rerender(<Header {...base} theme="light" scheme="western" />);
+    expect(names()).toEqual(['切换到夜间模式', '绿涨红跌']);
+    expect(document.querySelectorAll('[aria-pressed]')).toHaveLength(0);
+  });
+
   it('页面连着但数据源断了：不再亮绿色的 LIVE，读屏听得出是数据源暂停', () => {
     const view = render(<Header {...base} paused />);
     const badge = screen.getByRole('status');

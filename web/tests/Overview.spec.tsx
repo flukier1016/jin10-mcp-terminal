@@ -185,6 +185,30 @@ describe('热力格', () => {
     expect(onPick).toHaveBeenCalledTimes(1);
   });
 
+  it('方向键在格子之间走：左右按顺序，上下按画出来的位置，两头停住', () => {
+    render(<Overview {...base} quotes={quotes({ XAUUSD: '0.4', DJI: '0.2', N225: '0.1' })} />);
+    // 全球大宗两格在左上，美国在它右边，日本在左下
+    const at: Record<string, [number, number]> = { 黄金: [0, 0], 原油: [100, 0], 道指: [300, 0], 日经: [0, 200] };
+    const name = (el: Element | null) => el!.querySelector('.heat-name')!.textContent!;
+    for (const cell of document.querySelectorAll<HTMLElement>('.heat-cell')) {
+      const [left, top] = at[name(cell)]!;
+      cell.getBoundingClientRect = () => ({ left, top, right: left + 90 }) as DOMRect;
+    }
+    const press = (key: string, extra = {}) => {
+      const goesOn = fireEvent.keyDown(document.activeElement!, { key, ...extra });
+      return [name(document.activeElement), goesOn ? '页面照常处理' : '不滚页面'];
+    };
+    document.querySelector<HTMLElement>('.heat-cell')!.focus();
+    expect(press('ArrowLeft')).toEqual(['黄金', '不滚页面']);
+    expect(press('ArrowRight')).toEqual(['原油', '不滚页面']);
+    expect(press('ArrowRight')).toEqual(['道指', '不滚页面']);
+    expect(press('ArrowDown')).toEqual(['日经', '不滚页面']);
+    expect(press('ArrowRight')).toEqual(['日经', '不滚页面']);
+    expect(press('ArrowUp')).toEqual(['黄金', '不滚页面']);
+    // Alt+→ 是浏览器的前进，不能拦
+    expect(press('ArrowRight', { altKey: true })).toEqual(['黄金', '页面照常处理']);
+  });
+
   it('分组开关标明现在选的是哪个', () => {
     render(<Overview {...base} />);
     const pressed = () =>
