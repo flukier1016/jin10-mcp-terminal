@@ -14,6 +14,9 @@ const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
 const BEIJING_OFFSET_MS = 8 * HOUR_MS;
 
+/** 轮询再慢也不该慢过这个间隔；除非剩下的次数按它也撑不到零点，那就均匀铺开。 */
+export const SLOWEST_MS = 5 * MINUTE_MS;
+
 /** 补齐落下的品种最多动用这么多的富余。比默认给访客的三成多留一截，访客把他们那份用光了，换日、开盘也还能马上补。 */
 const SPRINT_RATIO = 0.5;
 
@@ -40,6 +43,8 @@ export class QuotaLedger {
   private presumedShare = 0;
   /** 被上游明确拒绝（今日额度耗尽）的工具 → 停到什么时候再探一次。到点了也先留着，探通才算恢复。 */
   private blocked = new Map<string, number>();
+  /** 工具 → 接连被拒了几次。 */
+  private refusals = new Map<string, number>();
   /** 工具 → 上次探通的时间。账本文件里比这更早的封停已经不作数。 */
   private reopened = new Map<string, number>();
   private persistenceError: string | null = null;
@@ -65,12 +70,14 @@ export class QuotaLedger {
 
   /**
    * 按计划的节奏，这时候额度还应该剩几成。和 suggestIntervalMs 是同一条曲线：
-   * 铺满 24 小时是匀速；铺得更短时，先按剩余额度的固定比例花（越花越慢），离零点不到那么久了再匀速花完。
+   * 铺满 24 小时是匀速；铺得更短时，先按剩余额度的固定比例花（越花越慢），离零点不到那么久了再匀速花完，
+   * 中途总会留够按最慢的间隔跑到零点的次数。
    */
   private plannedLeft(): number {
     const left = msUntilBeijingMidnight();
     const span = Math.min(this.sustainHours * HOUR_MS, DAY_MS);
-    return Math.exp(-(DAY_MS - Math.max(left, span)) / span) * Math.min(1, left / span);
+    const curve = Math.exp(-(DAY_MS - Math.max(left, span)) / span) * Math.min(1, left / span);
+    return Math.max(curve, Math.min(left / DAY_MS, left / SLOWEST_MS / this.budget));
   }
 
   private roll(): void {
@@ -81,6 +88,7 @@ export class QuotaLedger {
       this.synced = {};
       this.presumedShare = 0;
       this.blocked.clear();
+      this.refusals.clear();
       this.persist();
     }
   }
@@ -136,13 +144,16 @@ export class QuotaLedger {
   /**
    * 上游回了“今日该工具调用次数已达上限”，本地先停下来。
    *
-   * 不直接封到明天：刚过零点就被拒，多半只是两边时钟差几秒，封一整天太冤；
-   * 其余时候每小时探一次，代价最多二十几次被拒的调用，换来额度恢复后自动续上。
+   * 不直接封到明天：刚过零点就被拒，多半只是两边时钟差几秒，封一整天太冤。
+   * 先隔五分钟探一次，之后越隔越久，最长一小时：代价最多二十几次被拒的调用，换来额度恢复后自动续上。
    */
   markExhausted(tool: string): void {
     this.roll();
+    const refusals = (this.refusals.get(tool) ?? 0) + 1;
+    this.refusals.set(tool, refusals);
     const sinceMidnight = DAY_MS - msUntilBeijingMidnight();
-    this.blocked.set(tool, Date.now() + Math.min(HOUR_MS, Math.max(2 * MINUTE_MS, sinceMidnight)));
+    const wait = Math.min(HOUR_MS, 5 * MINUTE_MS * 2 ** (refusals - 1), Math.max(2 * MINUTE_MS, sinceMidnight));
+    this.blocked.set(tool, Date.now() + wait);
     this.persist();
   }
 
@@ -150,6 +161,7 @@ export class QuotaLedger {
   markAvailable(tool: string): void {
     if (!this.blocked.has(tool) || this.isBlocked(tool)) return;
     this.blocked.delete(tool);
+    this.refusals.delete(tool);
     this.reopened.set(tool, Date.now());
     this.persist();
   }
@@ -164,18 +176,20 @@ export class QuotaLedger {
    *
    * 额度零点清零、过期作废，所以要铺满的时长取“sustainHours 小时”和“离零点还有多久”里较短的：
    * 默认 24 小时下全天稳定在同一个间隔（64 秒），既不会提前断供，也不会剩一大截白白作废。
-   * 小于 24 时起步更快，随后随余额放慢；大于 24 表示只肯用掉一部分（48 = 每天最多用一半）。
+   * 小于 24 时起步更快，随后随余额放慢；大于 24 表示只肯用掉一部分（48 = 每天用一半左右）。
    *
-   * 余额只剩按 slowest 的间隔勉强能撑到零点那么多时，不管哪个档位都改成均匀铺到零点，
-   * 宁可几个小时一次也不提前断供。
+   * 剩下的次数连按最慢的间隔都撑不到零点时，不管哪个档位都改成均匀铺到零点，宁可几个小时一次也不提前断供。
    */
-  suggestIntervalMs(tool: string, min: number, slowest: number): number {
-    const planned = this.budget * Math.min(1, 24 / this.sustainHours);
-    const left = Math.min(this.spendable(tool), planned * (1 - this.presumedShare) - this.used(tool));
-    if (left <= 0) return slowest;
+  suggestIntervalMs(tool: string, min: number): number {
+    if (!this.spendable(tool)) return SLOWEST_MS;
     const toMidnight = msUntilBeijingMidnight();
-    const horizon = left <= toMidnight / slowest ? toMidnight : Math.min(this.sustainHours * HOUR_MS, toMidnight);
-    return Math.max(min, Math.min(toMidnight, Math.round(horizon / left)));
+    const even = toMidnight / Math.max(1, this.spendable(tool) - this.budget * this.presumedShare);
+    if (even >= SLOWEST_MS) return Math.round(even);
+
+    const planned = this.budget * Math.min(1, 24 / this.sustainHours) * (1 - this.presumedShare) - this.used(tool);
+    const horizon = Math.min(this.sustainHours * HOUR_MS, toMidnight);
+    const pace = planned > 0 ? horizon / planned : SLOWEST_MS;
+    return Math.round(Math.max(min, Math.min(SLOWEST_MS, pace)));
   }
 
   snapshot(tools: Array<{ tool: string; intervalMs: number }>): QuotaSnapshot {

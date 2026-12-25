@@ -10,7 +10,7 @@ import { beijing } from '../test-support/sim.mjs';
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
-const LIMITS = [30_000, 300_000];
+const FASTEST = 30_000;
 
 const at = (t, now) => t.mock.timers.enable({ apis: ['Date'], now });
 const spend = (ledger, tool, n) => { for (let i = 0; i < n; i++) ledger.record(tool); };
@@ -46,7 +46,7 @@ test('安全垫不能花；花到底就停，过零点自动恢复', (t) => {
 test('间隔：按计划花时全天不变；超支就放慢，省下来就加快；始终在上下限之内', (t) => {
   at(t, beijing(0));
   const ledger = new QuotaLedger(1500, 0.1, 24);
-  const pace = () => ledger.suggestIntervalMs('get_quote', ...LIMITS);
+  const pace = () => ledger.suggestIntervalMs('get_quote', FASTEST);
   assert.equal(pace(), 64_000);
 
   t.mock.timers.tick(12 * HOUR);
@@ -59,7 +59,7 @@ test('间隔：按计划花时全天不变；超支就放慢，省下来就加�
   assert.equal(pace(), 300_000, '花光了用最长间隔');
 
   t.mock.timers.tick(12 * HOUR - 1_000);
-  assert.equal(ledger.suggestIntervalMs('list_news', ...LIMITS), 30_000, '临近零点也不能快过下限');
+  assert.equal(ledger.suggestIntervalMs('list_news', FASTEST), 30_000, '临近零点也不能快过下限');
 });
 
 test('SUSTAIN_HOURS 小于 24 起步更快但不会提前花光；大于 24 只用掉相应比例', (t) => {
@@ -67,12 +67,12 @@ test('SUSTAIN_HOURS 小于 24 起步更快但不会提前花光；大于 24 只�
   const run = (sustain) => {
     t.mock.timers.setTime(beijing(0));
     const ledger = new QuotaLedger(1500, 0.1, sustain);
-    const first = ledger.suggestIntervalMs('get_quote', 1_000, 3_600_000);
+    const first = ledger.suggestIntervalMs('get_quote', 1_000);
     let last = first;
     while (Date.now() < beijing(23, 30)) {
       assert.ok(ledger.canSpend('get_quote'), `SUSTAIN_HOURS=${sustain} 在 ${new Date().toISOString()} 就断供了`);
       ledger.record('get_quote');
-      last = ledger.suggestIntervalMs('get_quote', 1_000, 3_600_000);
+      last = ledger.suggestIntervalMs('get_quote', 1_000);
       t.mock.timers.tick(last);
     }
     return { first, last, used: ledger.used('get_quote') };
@@ -94,7 +94,7 @@ const drain = (t, ledger, used = 0) => {
     if (used >= ledger.budget || !ledger.canSpend('get_quote')) return { used, ranOut: new Date(Date.now() + 8 * HOUR).toISOString().slice(11, 16) };
     ledger.record('get_quote');
     used++;
-    t.mock.timers.tick(ledger.suggestIntervalMs('get_quote', ...LIMITS));
+    t.mock.timers.tick(ledger.suggestIntervalMs('get_quote', FASTEST));
   }
   return { used, ranOut: null };
 };
@@ -106,7 +106,7 @@ test('丢了账本，按这一档原本的花法预记：SUSTAIN_HOURS 调小时
     const before = new QuotaLedger(1500, 0.1, sustain);
     while (Date.now() < beijing(hour)) {
       before.record('get_quote');
-      t.mock.timers.tick(before.suggestIntervalMs('get_quote', ...LIMITS));
+      t.mock.timers.tick(before.suggestIntervalMs('get_quote', FASTEST));
     }
     const after = new QuotaLedger(1500, 0.1, sustain, tempFile(t));
     assert.equal(drain(t, after, before.used('get_quote')).ranOut, null, `SUSTAIN_HOURS=${sustain}，${hour} 点丢账本`);
@@ -120,7 +120,7 @@ test('SUSTAIN_HOURS 调小时，没人手动查过的话，手动查询白天一
     const ledger = new QuotaLedger(1500, 0.1, sustain, undefined, 0.3);
     while (Date.now() < beijing(20)) {
       ledger.record('get_kline');
-      t.mock.timers.tick(ledger.suggestIntervalMs('get_kline', ...LIMITS));
+      t.mock.timers.tick(ledger.suggestIntervalMs('get_kline', FASTEST));
       assert.ok(ledger.canSpend('get_kline', true), `SUSTAIN_HOURS=${sustain}，${new Date(Date.now() + 8 * HOUR).toISOString().slice(11, 16)} 被拒`);
     }
   }
@@ -135,7 +135,7 @@ test('每天只有几十次额度时，开机铺满一屏之后省着用到零�
   assert.ok(used >= 43, `一天只用了 ${used} 次`);
 });
 
-test('上游说用完了：停一小时再探，不等到明天；探通之前界面一直按已用完显示', (t) => {
+test('上游说用完了：先停五分钟再探，之后越隔越久，最长一小时；探通之前界面一直按已用完显示', (t) => {
   at(t, beijing(10));
   const ledger = new QuotaLedger(1500, 0.1, 24);
   const shown = () => {
@@ -145,19 +145,67 @@ test('上游说用完了：停一小时再探，不等到明天；探通之前�
   spend(ledger, 'get_quote', 400); // 同一个 token 还在别处用，本地只数到 400
   ledger.markExhausted('get_quote');
   assert.equal(ledger.canSpend('get_quote'), false);
-  assert.equal(ledger.suggestIntervalMs('get_quote', ...LIMITS), 300_000);
+  assert.equal(ledger.suggestIntervalMs('get_quote', FASTEST), 300_000);
   assert.deepEqual(shown(), [1500, 0, 0]);
   ledger.markAvailable('get_quote'); // 封停前就发出去的请求这时才答，不算恢复
   assert.equal(ledger.canSpend('get_quote'), false);
 
-  t.mock.timers.tick(HOUR - 1);
-  assert.equal(ledger.canSpend('get_quote'), false);
-  t.mock.timers.tick(1);
-  assert.equal(ledger.canSpend('get_quote'), true);
+  const restsFor = (minutes) => {
+    t.mock.timers.tick(minutes * MIN - 1);
+    assert.equal(ledger.canSpend('get_quote'), false);
+    t.mock.timers.tick(1);
+    assert.equal(ledger.canSpend('get_quote'), true, `这次该停 ${minutes} 分钟`);
+    assert.deepEqual(shown(), [1500, 0, 0]);
+  };
+  for (const minutes of [5, 10, 20, 40, 60]) {
+    restsFor(minutes);
+    ledger.markExhausted('get_quote');
+  }
+  restsFor(60);
   assert.equal(ledger.used('get_quote'), 400);
-  assert.deepEqual(shown(), [1500, 0, 0]);
   ledger.markAvailable('get_quote');
   assert.deepEqual(shown(), [400, 1100, 950]);
+
+  ledger.markExhausted('get_quote');
+  restsFor(5); // 中间通过，就从头算起
+});
+
+test('间隔随用量平滑变长：不会用到某一次就从几分钟一下子变成几小时', (t) => {
+  at(t, beijing(0));
+  for (const sustain of [0.5, 1, 6, 12, 24, 48, 168]) {
+    for (const hour of [0, 9, 14, 20, 23]) {
+      t.mock.timers.setTime(beijing(hour));
+      const ledger = new QuotaLedger(1500, 0.1, sustain);
+      const paces = [];
+      for (let used = 0; used < ledger.budget; used++) {
+        paces.push(ledger.suggestIntervalMs('get_quote', FASTEST));
+        ledger.record('get_quote');
+      }
+      const jump = paces.slice(1).findIndex((pace, i) => pace < paces[i] || pace > Math.max(6 * MIN, paces[i] * 2));
+      assert.equal(jump, -1, `SUSTAIN_HOURS=${sustain}，${hour} 点，用到第 ${jump + 1} 次：${paces[jump]} 变成 ${paces[jump + 1]}`);
+    }
+  }
+});
+
+test('有人集中手动查询一小时：不管哪个档位，轮询都还能跑到零点，不会停上几小时', (t) => {
+  at(t, beijing(0));
+  for (const sustain of [1, 2, 3, 4, 6, 12, 24]) {
+    for (const hour of [9, 14, 20]) {
+      t.mock.timers.setTime(beijing(0));
+      const ledger = new QuotaLedger(1500, 0.1, sustain, undefined, 0.3);
+      let slowest = 0;
+      while (Date.now() < beijing(23, 45)) {
+        assert.ok(ledger.canSpend('get_kline'), `SUSTAIN_HOURS=${sustain}，${hour} 点查的，${new Date(Date.now() + 8 * HOUR).toISOString().slice(11, 16)} 断供`);
+        ledger.record('get_kline');
+        const busy = Date.now() >= beijing(hour) && Date.now() < beijing(hour + 1);
+        while (busy && ledger.canSpend('get_kline', true)) ledger.record('get_kline');
+        const pace = ledger.suggestIntervalMs('get_kline', FASTEST);
+        slowest = Math.max(slowest, pace);
+        t.mock.timers.tick(pace);
+      }
+      assert.ok(slowest <= 8 * MIN, `SUSTAIN_HOURS=${sustain}，${hour} 点查的，之后最慢 ${(slowest / MIN).toFixed(0)} 分钟一次`);
+    }
+  }
 });
 
 test('刚过零点就被拒，多半是两边时钟差几秒：两分钟后就再试，不能丢掉一整天', (t) => {
@@ -199,17 +247,17 @@ test('找不到账本：按已经过去的时间预记，只影响节奏，不�
   at(t, beijing(12));
   const file = tempFile(t);
   const first = new QuotaLedger(1500, 0.1, 24, file);
-  assert.equal(first.suggestIntervalMs('get_quote', ...LIMITS), 64_000, '不知道上午用了多少，就不能加速');
+  assert.equal(first.suggestIntervalMs('get_quote', FASTEST), 64_000, '不知道上午用了多少，就不能加速');
   assert.equal(first.used('get_quote'), 0);
   first.record('get_quote');
-  assert.ok(new QuotaLedger(1500, 0.1, 24, file).suggestIntervalMs('get_quote', ...LIMITS) >= 64_000);
+  assert.ok(new QuotaLedger(1500, 0.1, 24, file).suggestIntervalMs('get_quote', FASTEST) >= 64_000);
   const saved = fs.readFileSync(file);
   t.mock.timers.tick(12 * HOUR);
-  assert.equal(first.suggestIntervalMs('get_quote', ...LIMITS), 64_000, '新的一天重新算');
+  assert.equal(first.suggestIntervalMs('get_quote', FASTEST), 64_000, '新的一天重新算');
 
   fs.writeFileSync(file, saved);
   t.mock.timers.tick(6 * HOUR);
-  assert.ok(new QuotaLedger(1500, 0.1, 24, file).suggestIntervalMs('get_quote', ...LIMITS) < 50_000, '昨天的预记不带到今天');
+  assert.ok(new QuotaLedger(1500, 0.1, 24, file).suggestIntervalMs('get_quote', FASTEST) < 50_000, '昨天的预记不带到今天');
 });
 
 for (const [name, limit, sustain] of [['SUSTAIN_HOURS=1', 1500, 1], ['SUSTAIN_HOURS=3', 1500, 3], ['每天只有 200 次', 200, 24]]) {
@@ -219,7 +267,7 @@ for (const [name, limit, sustain] of [['SUSTAIN_HOURS=1', 1500, 1], ['SUSTAIN_HO
     for (let left = 24 * HOUR - MIN; left > 0; ) {
       assert.ok(ledger.canSpend('get_quote'), `离零点还有 ${(left / HOUR).toFixed(1)} 小时就用光了`);
       ledger.record('get_quote');
-      const wait = Math.min(left, ledger.suggestIntervalMs('get_quote', ...LIMITS));
+      const wait = Math.min(left, ledger.suggestIntervalMs('get_quote', FASTEST));
       t.mock.timers.tick(wait);
       left -= wait;
     }
@@ -235,11 +283,11 @@ test('重启后接着当天的计数和封停时间', (t) => {
   assert.deepEqual(first.persistenceStatus, { enabled: true, ok: true, error: null });
   assert.equal(fs.readdirSync(path.dirname(file)).length, 1, '不留临时文件');
 
-  t.mock.timers.tick(30 * MIN);
+  t.mock.timers.tick(3 * MIN);
   const second = new QuotaLedger(100, 0.1, 24, file, 0.3);
   assert.equal(second.used('get_kline'), 27);
   assert.equal(second.canSpend('get_quote'), false);
-  t.mock.timers.tick(30 * MIN);
+  t.mock.timers.tick(2 * MIN);
   assert.equal(second.canSpend('get_quote'), true);
 
   t.mock.timers.tick(24 * HOUR);
@@ -266,7 +314,7 @@ test('状态文件损坏不影响启动，下次写入时重建', (t) => {
     fs.writeFileSync(file, junk);
     const ledger = new QuotaLedger(100, 0.1, 24, file);
     assert.equal(ledger.used('get_quote'), 0, junk);
-    if (!junk.endsWith('}')) assert.ok(ledger.suggestIntervalMs('get_quote', ...LIMITS) >= 900_000, '读不出来就当今天已经用掉一部分，不加速');
+    if (!junk.endsWith('}')) assert.ok(ledger.suggestIntervalMs('get_quote', FASTEST) >= 900_000, '读不出来就当今天已经用掉一部分，不加速');
     ledger.record('get_quote');
     assert.equal(ledger.persistenceStatus.ok, true, junk);
     assert.equal(new QuotaLedger(100, 0.1, 24, file).used('get_quote'), 1, junk);

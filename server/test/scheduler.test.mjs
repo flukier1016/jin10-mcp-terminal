@@ -7,7 +7,7 @@ import test from 'node:test';
 
 import { config } from '../dist/config.js';
 import { UNIVERSE, weightOf } from '../dist/core/universe.js';
-import { McpToolError, McpTransportError } from '../dist/mcp/client.js';
+import { McpRateLimitError, McpToolError, McpTransportError } from '../dist/mcp/client.js';
 import { bar, beijing, offline, simulate } from '../test-support/sim.mjs';
 
 const MIN = 60_000;
@@ -230,17 +230,21 @@ test('访客把临时额度用光之后，只有手动查询被拒，常规刷�
 });
 
 test('K 线额度用完时，正在看的品种改由报价通道重点照看，覆盖度也不再假装有两条通道', async (t) => {
-  const s = await sim(t, { start: beijing(10) });
+  let spent = false;
+  const s = await sim(t, {
+    start: beijing(10),
+    reply: (tool) => { if (spent && tool === 'get_kline') throw new McpRateLimitError(tool, '今日该工具调用次数已达上限'); },
+  });
   await s.advance(2 * MIN);
   const both = s.scheduler.coverage().cycleMs;
   s.connect(['XAUUSD'], 'XAUUSD');
-  await s.advance(MIN);
-  s.ledger.markExhausted('get_kline');
+  spent = true;
+  await s.advance(2 * MIN);
   assert.ok(s.scheduler.coverage().cycleMs > both * 1.8);
 
   const from = Date.now();
   await s.advance(50 * MIN);
-  assert.equal(s.count('get_kline', from + 1), 0);
+  assert.ok(s.count('get_kline', from + 1) <= 4, `五十分钟里又问了 ${s.count('get_kline', from + 1)} 次`);
   assert.ok(s.calls.filter((c) => c.code === 'XAUUSD' && c.at > from).length >= 8, '50 分钟里至少该刷新 8 次');
 });
 

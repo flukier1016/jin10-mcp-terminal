@@ -284,7 +284,7 @@ export class Scheduler {
   }
 
   private pace(key: PollKey): number {
-    return this.ledger.suggestIntervalMs(TOOL_OF[key], config.poll[key].min, RETRY_MAX_MS);
+    return this.ledger.suggestIntervalMs(TOOL_OF[key], config.poll[key].min);
   }
 
   /** 有人来、有人走、有人换品种。进出本身不动用额度；有该补的内置品种就马上补，新打开的图表另走 `openChart`。 */
