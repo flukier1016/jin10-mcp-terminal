@@ -2,6 +2,7 @@ import '../test-support/env.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { toPublicError } from '../dist/core/errors.js';
 import { QuotaLedger } from '../dist/core/quota.js';
 import { McpRateLimitError, McpToolError, McpTransportError } from '../dist/mcp/client.js';
 import {
@@ -90,10 +91,10 @@ test('详情：没有小节标题、没有编号时也有正文和编号', () =>
 });
 
 test('分清三种“限制”：账户限流、翻页到底、本地额度不足', () => {
-  for (const err of [new Error('429 Too Many Requests'), new McpRateLimitError('x', '调用次数已达上限'), new McpTransportError('http', 'x', { status: 429 }), new Error('请求过于频繁，请稍后再试')]) {
+  for (const err of [new Error('429 Too Many Requests'), new McpRateLimitError('x', '调用次数已达上限'), new McpTransportError('http', 'x', { status: 429 }), new Error('请求过于频繁，请稍后再试'), new Error('API error [429]'), new Error('HTTP/1.1 429'), new Error('Rate limit exceeded')]) {
     assert.equal(isAccountLimit(err), true, err.message);
   }
-  for (const err of [new Error('分页游标超出限制'), new Error('API error [1004]'), new LocalBudgetError('x', '本地额度保护'), new Error('研报 14290 不存在'), new McpTransportError('timeout', 'x')]) {
+  for (const err of [new Error('分页游标超出限制'), new Error('API error [1004]'), new LocalBudgetError('x', '本地额度保护'), new Error('研报 14290 不存在'), new Error('report 429 not found'), new Error('Corporate Limited not found'), new McpTransportError('timeout', 'x')]) {
     assert.equal(isAccountLimit(err), false, err.message);
   }
   assert.equal(isCursorLimit(new Error('cursor out of range')), true);
@@ -125,11 +126,13 @@ test('上游限流后，整个账户的入口一起停；翻页超限只是普�
 });
 
 test('看不懂的列表按失败算，不当成翻到底；明说没有内容的才是空页', async () => {
-  for (const text of ['服务繁忙，请刷新页面', '<html><body>502</body></html>', 'Found 100 reports:\n\n(97090) 格式变了', '{"error":"internal"}']) {
+  const broken = ['服务繁忙，请刷新页面', '<html><body>502</body></html>', 'Found 100 reports:\n\n(97090) 格式变了', '{"error":"internal"}'];
+  const denied = ['您没有权限访问该接口', '暂无访问权限，请升级套餐', '服务暂时没有响应，请稍后重试', '当前账号没有开通研报服务', 'No permission to access this data', 'No response from data source', 'Internal error: no more connections'];
+  for (const text of [...broken, ...denied]) {
     await assert.rejects(service(() => say(text)).wisburg.listReports('ib', { after: '5' }), (err) => err instanceof McpToolError && !(err instanceof McpRateLimitError), text);
     await assert.rejects(service(() => say(text)).wisburg.listImages(), McpToolError, text);
   }
-  for (const text of ['Found 0 reports:', 'No reports found.', '没有更多内容', '--- Page Info ---\nNext cursor: null']) {
+  for (const text of ['Found 0 reports:', 'Found 0 reports for "黄金".\nTry another keyword', 'No reports found.', 'No more data', '没有更多内容', '没有更多了。', '暂无数据', '未找到相关研报', '没有找到符合条件的报告', '--- Page Info ---\nNext cursor: null']) {
     assert.deepEqual((await service(() => say(text)).wisburg.listReports('ib')).items, [], text);
   }
 });
@@ -140,6 +143,16 @@ test('详情只收真正的那一篇：提示语、别的编号都不能存成�
   assert.equal((await reply('# 没写编号的\n\n正文')).id, '97090');
   await assert.rejects(reply('服务维护中'), McpToolError);
   await assert.rejects(reply('# 别的文章\n\n- ID: 97091\n\n正文'), /要的是 97090，返回的却是 97091/);
+  await assert.rejects(reply('# 联储观察\n\n- ID: 97090\n\n## Content\n'), /还没有正文/);
+  assert.equal((await reply('# 联储观察\n\n- ID: 97090\n- URL: https://files.example/a.pdf\n')).url, 'https://files.example/a.pdf', '只有原文地址的也算完整');
+});
+
+test('看不懂的原文只进日志，不给访客看；上游写给人看的报错保留原话', async () => {
+  const failure = (text, isError) => service(() => say(text, isError)).wisburg.listFeed().catch((err) => err);
+  const odd = await failure('系统维护中，值班：某工 分机 8000，库 pg-main-02 主从切换');
+  assert.match(odd.message, /pg-main-02/);
+  assert.equal(toPublicError(odd).message, '数据源返回的内容看不懂，请稍后再试');
+  assert.equal(toPublicError(await failure('关键词太短', true)).message, '关键词太短');
 });
 
 test('限流提示就算是一句普通文本，也按限流处理', async () => {

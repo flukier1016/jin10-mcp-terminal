@@ -335,7 +335,7 @@ WISBURG_LIVE_ENABLED=true npm run matrix:sync -- \
 | GET | `/api/matrix/search?q=&topic=&company=&region=&horizon=&stance=` | 本地检索与多维筛选，不消耗智堡额度；带管理员口令或公开了全文时，连正文一起搜。两个字的词只在标题、摘要和结论里找；`limit` / `offset` 翻页 |
 | GET | `/api/matrix/document/:docKey` | 单条研究；`?content=1` 读取全文时受 Matrix 权限保护 |
 
-出错时统一返回 `{ "ok": false, "error": { "kind", "message" } }`，`message` 可以直接给人看，不会带出上游原文、地址或堆栈：
+出错时统一返回 `{ "ok": false, "error": { "kind", "message" } }`，`message` 可以直接给人看。数据源写给用户的提示保留原话，看着像地址、路径、密钥、堆栈的，以及看不懂的内容，都换成通用说法，原文只进服务端日志：
 
 | 状态码 | `kind` | 含义 |
 |---|---|---|

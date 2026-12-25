@@ -88,8 +88,9 @@ export class LocalBudgetError extends McpRateLimitError {}
 
 /** 翻到了智堡允许的最深一页。文案里带“限制”二字，但和调用次数无关。 */
 const CURSOR_LIMIT = /分页游标超出限制|cursor.{0,20}(?:limit|range)|API error \[1004]/i;
+/** 光有 429 这个数字不算，它也可能是研报编号；得写明是状态码。 */
 const RATE_LIMIT =
-  /\b429\b|too many requests|rate.?limit|(?:次数|额度|频率|频繁).{0,12}(?:上限|超限|限制|用完|耗尽|稍后)|已达.{0,8}上限/i;
+  /\b(?:status|code|error|http(?:\/[\d.]+)?)\W{0,4}429\b|^\W*429\W*$|too many requests|\brate.?limit|(?:次数|额度|频率|频繁).{0,12}(?:上限|超限|限制|用完|耗尽|稍后)|已达.{0,8}上限/i;
 
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
@@ -186,8 +187,13 @@ export class WisburgService {
 
 // ── 看得懂才收 ──────────────────────────────────────────────────
 
-/** 明说没有内容的说法。 */
-const EMPTY_PAGE = /Found\s+0\b|\bno\b[^\n]{0,40}\b(?:found|results?|data|items?|more)\b|没有|暂无|未找到|未查询到|无数据/i;
+const EMPTY_PHRASES = [
+  'Found 0\\b[^\\n]*',
+  'No (?:more |matching |relevant )*(?:reports?|articles?|images?|items?|results?|records?|data|content)(?: (?:were |was )?(?:found|available))?',
+  '(?:暂无|没有|未|无)(?:找到|查到|查询到|搜到)?(?:更多|任何|相关|匹配|符合条件|的)*(?:数据|内容|结果|报告|研报|文章|图表|资讯|条目|记录|了)',
+];
+/** 第一行整句就是在说没有内容。只看有没有“没有”两个字的话，“您没有权限”也会被当成翻到底。 */
+const EMPTY_PAGE = new RegExp(`^(?:${EMPTY_PHRASES.join('|')})[。.!！]?\\s*(?:\\n|$)`, 'i');
 
 /**
  * 一条都没解析出来时，只有明说没有内容、或者带着分页信息的才算空页。
@@ -206,13 +212,23 @@ function detailOf(tool: WisburgTool, text: string, id: string): WisburgDetail {
   if (!detail.title && !detail.fields.id) throw unreadable(tool, text);
   const got = /\d+/.exec(detail.id)?.[0];
   if (got && Number(got) !== Number(id)) throw new McpToolError(tool, `要的是 ${id}，返回的却是 ${got}`);
+  // 正文可能还没上架，当成取到了就再也不会回来补；只给一个原文地址的算完整
+  if (!detail.content && !detail.url) throw new McpToolError(tool, '这一篇还没有正文');
   return detail;
 }
 
 /** 限流提示有时不带错误标记，就是一句普通文本。 */
 function unreadable(tool: WisburgTool, text: string): Error {
   const head = text.replace(/\s+/g, ' ').slice(0, 80);
-  return RATE_LIMIT.test(head) ? new McpRateLimitError(tool, head) : new McpToolError(tool, `返回的内容看不懂：${head}`);
+  return RATE_LIMIT.test(head) ? new McpRateLimitError(tool, head) : new UnreadableError(tool, head);
+}
+
+/** 看不懂的原文可能是上游内部的提示，只进日志和同步记录，不给访客看。 */
+class UnreadableError extends McpToolError {
+  constructor(tool: string, head: string) {
+    super(tool, '数据源返回的内容看不懂，请稍后再试');
+    this.message = `[${tool}] 返回的内容看不懂：${head}`;
+  }
 }
 
 // ── 文本解析 ────────────────────────────────────────────────────
