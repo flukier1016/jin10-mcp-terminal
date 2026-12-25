@@ -299,6 +299,16 @@ test('外汇换日不停盘：一个品种的今开变了，别的外汇几分�
   assert.ok(s.count('get_quote') - before <= FX.length + 6);
 });
 
+test('外汇换日时，有几个品种上游慢十分钟才给新的今开：每隔几分钟再要，不等到下一轮', async (t) => {
+  const slow = new Set(['USDCHF', 'NZDUSD', 'USDCAD', 'EURUSD']);
+  const s = await sim(t, { start: beijing(3), reply: fxQuotes((code) => (Date.now() >= beijing(5) + (slow.has(code) ? 10 * MIN : 0) ? 100.5 : 100)) });
+  await s.advance(2 * HOUR, 5_000);
+  const before = s.count('get_quote');
+  const took = await minutesUntil(s, () => FX.every((c) => s.scheduler.quotes.get(c).quote.open === '100.50'), 60);
+  assert.ok(took <= 14, `换日后 ${took.toFixed(1)} 分钟才全部换新`);
+  assert.ok(s.count('get_quote') - before <= FX.length + 5 * slow.size + 14);
+});
+
 test('有个外汇品种的今开每次都不一样：整组重取一小时最多一次，不会把额度烧光', async (t) => {
   let n = 0;
   const s = await sim(t, { start: beijing(3), reply: fxQuotes((code) => (code === 'EURUSD' ? 100 + (++n % 2) / 10 : 100)) });

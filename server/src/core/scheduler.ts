@@ -79,6 +79,8 @@ const CODES_REFRESH_MS = 6 * 60 * MINUTE;
 const RESEED_MS = 3 * MINUTE;
 /** 外汇换日时整组重取一遍，隔这么久才能再来一次：万一哪个品种的今开老在变，也花不了多少额度。 */
 const FX_ROLL_MS = 60 * MINUTE;
+/** 换日后有的品种上游要慢几分钟才给新的今开，最多追这么久：也可能它的今开真的没变。 */
+const FX_SETTLE_MS = 15 * MINUTE;
 
 /**
  * 额度感知的轮询调度器。
@@ -144,7 +146,8 @@ export class Scheduler {
   private readonly emptyAt = new Map<string, number>();
   /** 今开还是上一场的品种，以及从什么时候起该重取。 */
   private readonly reseedAt = new Map<string, number>();
-  private fxRolledAt = -Infinity;
+  /** 最近一次外汇换日：哪些品种还没看到新的今开；第二个品种也变了，才算真的换日。 */
+  private fxRoll = { at: -Infinity, real: false, waiting: new Set<string>() };
   /** 冲刺取回来的品种各垫多少年龄，见 stagger。 */
   private readonly headStart = { seededAt: new Map<string, number>(), at: new Map<string, number>() };
   private staggered = 0;
@@ -461,10 +464,10 @@ export class Scheduler {
       const at = Date.now();
       const snap = { quote, at, seededAt: at };
       const sprint = this.unseeded(code);
-      this.noteFxRoll(code, this.quotes.get(code)?.quote.open, quote.open);
-      // 刚开盘时上游给的可能还是上一场的报价，隔几分钟再要一次
-      if (reopenedSince(snap, bars) === null) this.reseedAt.delete(code);
-      else this.reseedAt.set(code, at + RESEED_MS);
+      // 刚开盘、刚换日时上游给的可能还是上一场的报价，隔几分钟再要一次
+      const behind = this.behindFxRoll(code, this.quotes.get(code)?.quote.open, quote.open);
+      if (behind || reopenedSince(snap, bars) !== null) this.reseedAt.set(code, at + RESEED_MS);
+      else this.reseedAt.delete(code);
       // 完整报价常比分钟线慢几分钟，直接换上去价格会往回跳
       this.publishQuote(code, withBars(snap, bars, barsAt), at);
       this.headStart.seededAt.delete(code);
@@ -657,16 +660,28 @@ export class Scheduler {
   }
 
   /**
-   * 外汇换日不停盘，从分钟线上看不出来，上游也没写明几点换。只能看今开：有一个变了，说明已经换日，
-   * 别的外汇马上跟着重取，不然要等各自轮到，最长半小时还在按昨天的今开算涨跌。
+   * 外汇换日不停盘，从分钟线上看不出来，上游也没写明几点换。只能看今开：有一个变了，别的外汇马上跟着重取，
+   * 不然要等各自轮到，最长半小时还在按昨天的今开算涨跌。第二个也变了，就是真的换日，还给着旧今开的隔几分钟再要。
+   *
+   * 返回这个品种是不是还没跟上。
    */
-  private noteFxRoll(code: string, before: string | undefined, open: string): void {
+  private behindFxRoll(code: string, before: string | undefined, open: string): boolean {
     const isFx = (c: string) => INSTRUMENT_BY_CODE.get(c)?.asset === 'fx';
-    if (!before || !open || Number(before) === Number(open) || !isFx(code)) return;
+    if (!before || !open || !isFx(code)) return false;
     const now = Date.now();
-    if (now - this.fxRolledAt < FX_ROLL_MS) return;
-    this.fxRolledAt = now;
-    for (const c of this.quotes.keys()) if (c !== code && isFx(c)) this.reseedAt.set(c, now);
+    const { at, real, waiting } = this.fxRoll;
+    const changed = Number(before) !== Number(open);
+    if (now - at < FX_SETTLE_MS && waiting.has(code)) {
+      if (!changed) return real;
+      waiting.delete(code);
+      if (!real) for (const c of waiting) if (!this.reseedAt.has(c)) this.reseedAt.set(c, now + RESEED_MS);
+      this.fxRoll.real = true;
+    } else if (changed && now - at >= FX_ROLL_MS) {
+      const others = [...this.quotes.keys()].filter((c) => c !== code && isFx(c));
+      this.fxRoll = { at: now, real: false, waiting: new Set(others) };
+      for (const c of others) this.reseedAt.set(c, now);
+    }
+    return false;
   }
 
   private publishQuote(code: string, quote: Quote, seededAt?: number): void {
