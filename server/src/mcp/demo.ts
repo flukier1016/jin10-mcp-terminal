@@ -10,6 +10,7 @@ import type {
   Quote,
   QuoteCode,
 } from '../types.js';
+import { McpToolError } from './client.js';
 import type { Jin10Client, Jin10Tool } from './jin10.js';
 
 const BASE_PRICE: Record<string, number> = {
@@ -55,6 +56,14 @@ const FLASH_TEXT = [
   '国际油价延续反弹，交易员关注库存与供应端最新信号。',
   '离岸人民币流动性平稳，主要期限隐含波动率小幅回落。',
   '美债收益率曲线趋陡，长端对财政与通胀风险更为敏感。',
+  '现货白银跟随黄金小幅波动，铜价在区间内整理。',
+  '天然气库存变化符合季节规律，原油近月合约成交活跃。',
+  '日元与日经指数走势背离，市场等待日本央行会议。',
+  '欧洲央行官员讲话未给出新指引，欧元与英镑窄幅波动。',
+  '美联储官员重申依赖数据，非农就业报告公布前交投清淡。',
+  '中国央行开展逆回购操作，A股与港股早盘涨跌互现。',
+  '美股盘前小幅波动，AI 算力相关板块成交占比居前。',
+  '关税与地缘消息交织，避险品种波动加大。',
 ];
 
 const NEWS: NewsItem[] = [
@@ -179,23 +188,20 @@ function flashes(): FlashItem[] {
   }));
 }
 
+/** 搜不到就是空的。拿不相干的内容充数，看的人会以为搜索坏了。 */
 function filterFlash(keyword: string): FlashItem[] {
-  const all = flashes();
   const q = keyword.trim().toLowerCase();
-  if (!q) return all;
-  const hits = all.filter((item) => item.content.toLowerCase().includes(q));
-  return hits.length ? hits : all.slice(0, 3);
+  return flashes().filter((item) => item.content.toLowerCase().includes(q));
 }
 
 function filterNews(keyword: string): NewsItem[] {
   const q = keyword.trim().toLowerCase();
-  if (!q) return NEWS;
-  const hits = NEWS.filter((item) => `${item.title}${item.introduction}`.toLowerCase().includes(q));
-  return hits.length ? hits : NEWS.slice(0, 2);
+  return NEWS.filter((item) => `${item.title}${item.introduction}`.toLowerCase().includes(q));
 }
 
 function detailOf(id: string): NewsDetail {
-  const item = NEWS.find((entry) => entry.id === id) ?? NEWS[0]!;
+  const item = NEWS.find((entry) => entry.id === id);
+  if (!item) throw new McpToolError('get_news', '这条资讯不存在');
   return {
     ...item,
     content:
