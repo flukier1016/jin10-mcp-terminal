@@ -57,7 +57,7 @@ export const TOPICS: Topic[] = [
   {
     key: 'gold', label: '黄金', group: 'commodity', code: 'XAUUSD', keywords: ['黄金', '金价'],
     // “黄金周”“黄金时段”和“资金价格”“租金价格”都不是在说黄金
-    match: /黄金(?!周|档|坑|时[代段间期]|[地路]段|分割|十年|年代|窗口|赛道|发展)|金价(?![格值])/g,
+    match: /黄金(?!周|档|坑|时[代段间期刻]|[地路]段|分割|十年|年代|窗口|赛道|发展)|金价(?![格值])/g,
   },
   { key: 'silver', label: '白银', group: 'commodity', code: 'XAGUSD', keywords: ['白银'] },
   {
@@ -191,7 +191,7 @@ const COMPANIES: string[][] = [
   ['SpaceX'], ['OpenAI'], ['Anthropic'], ['Coinbase'], ['Snowflake'], ['Dell', '戴尔'], ['HPE'], ['Cisco', '思科'],
   // 半导体供应链
   ['台积电', 'TSMC'], ['SK海力士', 'SK Hynix', 'SK hynix'], ['三星', 'Samsung'], ['美光', 'Micron'], ['阿斯麦', 'ASML'],
-  ['应用材料', 'Applied Materials'], ['中芯国际', 'SMIC'], ['海光信息'], ['寒武纪'], ['京东方', '京东方面板'],
+  ['应用材料', 'Applied Materials'], ['中芯国际', 'SMIC'], ['海光信息'], ['寒武纪'], ['京东方', '京东方面板', '京东方面临'],
   // 消费
   ['耐克', 'Nike'], ['Lululemon', 'lululemon'], ['阿迪达斯', 'Adidas'], ['星巴克', 'Starbucks'], ['麦当劳', 'McDonald'],
   ['安踏体育', '安踏'], ['李宁'], ['滔搏'], ['宝胜'], ['茅台'], ['五粮液'], ['农夫山泉'], ['蜜雪冰城'],
