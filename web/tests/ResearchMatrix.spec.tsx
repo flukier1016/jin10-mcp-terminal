@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import { ResearchMatrix } from '../src/components/ResearchMatrix';
 import type { MatrixDocument, MatrixTag } from '../src/lib/api';
 import { LOOKS, contrast } from './contrast';
+import { LAPTOP, wear } from './styles';
 import { apiError, deferred, settle, stubApi } from './support';
 
 const TAGS: MatrixTag[] = [
@@ -110,6 +111,13 @@ describe('概览', () => {
     show(() => apiError(503, '研究矩阵的数据库暂时打不开，行情功能不受影响', 'unavailable'));
     await settle();
     expect(screen.getAllByText(/暂时打不开/)).toHaveLength(1);
+  });
+
+  it('没有结果时，那句话居中，不偏在左半边', async () => {
+    show(() => undefined);
+    const line = await screen.findByText('没有符合当前条件的研究');
+    wear(LAPTOP);
+    expect(getComputedStyle(line).getPropertyValue('grid-column')).toBe('1 / -1');
   });
 
   it('一篇都没有缓存和筛不出结果，说法不一样', async () => {

@@ -2552,6 +2552,10 @@ body:has(.overlay) {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
 }
+/* 没有结果的那句话横跨两列，不然会偏在左半边 */
+.matrix-results > .empty {
+  grid-column: 1 / -1;
+}
 
 .matrix-card {
   display: flex;
@@ -2776,6 +2780,8 @@ body:has(.overlay) {
   }
   .shell {
     grid-template-columns: minmax(0, 1fr);
+    /* 内容比屏幕短时，多出来的高度留在底下，不分给导航 */
+    align-content: start;
   }
   .page {
     overflow: visible;

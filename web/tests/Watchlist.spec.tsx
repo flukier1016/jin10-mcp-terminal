@@ -92,6 +92,7 @@ describe('自选列表', () => {
     const view = render(<Watchlist {...base} quotes={new Map()} />);
     expect(screen.getByRole('button', { name: 'XAUUSD 等待数据' })).toBeTruthy();
     view.rerender(<Watchlist {...base} codes={[]} quotes={new Map()} />);
-    expect(screen.getByText(/暂无自选/)).toBeTruthy();
+    // 手机上那个按钮在左边，不能说“右上角”
+    expect(screen.getByText('暂无自选，点顶栏的“添加品种”')).toBeTruthy();
   });
 });

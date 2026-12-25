@@ -31,7 +31,7 @@ function WatchlistInner({ codes, names, quotes, active, now, onPick, onRemove }:
         <span className="panel-sub">{lastAt ? ago(lastAt, now) : '等待数据'}</span>
       </div>
       <div className="panel-body">
-        {codes.length === 0 && <div className="empty">暂无自选，点右上角“添加品种”</div>}
+        {codes.length === 0 && <div className="empty">暂无自选，点顶栏的“添加品种”</div>}
         {codes.map((code) => {
           const tick = quotes.get(code);
           const q = tick?.quote;

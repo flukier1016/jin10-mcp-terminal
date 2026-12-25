@@ -84,6 +84,14 @@ describe('手机和平板', () => {
     expect(new Set(limits('.matrix-page'))).toEqual(new Set(['none']));
   });
 
+  it('内容比屏幕短时，导航不会被拉高', async () => {
+    await open('矩阵');
+    wear(LAPTOP);
+    expect(style('.shell').alignContent).not.toBe('start');
+    wear(TABLET);
+    expect(style('.shell').alignContent).toBe('start');
+  });
+
   it('矩阵的四列观点在手机上放得下，不用横着滚才看得到后两列', async () => {
     wear(PHONE);
     await open('矩阵');
