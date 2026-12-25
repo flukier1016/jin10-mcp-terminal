@@ -526,3 +526,84 @@ test('上游连着通知“品种列表变了”：一分钟最多读一次，�
   assert.ok(reads <= 5, `两分钟读了 ${reads} 次`);
   assert.ok(s.scheduler.codes.some((c) => c.code === 'NEW'));
 });
+
+test('核心档位下单独查圈外的品种：一分钟内复用，再久就现取，不拿旧报价充数', async (t) => {
+  const s = await sim(t);
+  s.scheduler.scope = 'core';
+  await s.advance(MIN);
+  s.scheduler.quotes.delete('KS11');
+  const asked = () => s.calls.filter((c) => c.tool === 'get_quote' && c.code === 'KS11').length;
+  const before = asked();
+  const first = await s.scheduler.quote('KS11');
+  await s.advance(50_000);
+  assert.equal(await s.scheduler.quote('KS11'), first);
+  await s.advance(20_000);
+  assert.notEqual(await s.scheduler.quote('KS11'), first);
+  assert.equal(asked() - before, 2);
+});
+
+test('没人看就停的模式：停了之后单独查一个品种也要现取，手上的可能是几小时前的', async (t) => {
+  config.quota.pollWhenIdle = false;
+  t.after(() => { config.quota.pollWhenIdle = true; });
+  const s = await sim(t);
+  const page = s.connect();
+  await s.advance(5 * MIN);
+  page.close();
+  await s.advance(6 * HOUR);
+  const { at } = await s.scheduler.quote('XAUUSD');
+  assert.equal(Date.now() - at, 0);
+});
+
+test('上游刚说过没有这个品种：反复再问也只花一次额度', async (t) => {
+  const s = await sim(t, { reply: (tool, { code }) => { if (code === 'NOPE') throw new McpToolError(tool, '品种不存在'); } });
+  let charged = 0;
+  for (let i = 0; i < 50; i++) await assert.rejects(s.scheduler.quote('NOPE', () => { charged++; return () => undefined; }), /品种不存在/);
+  assert.deepEqual([s.calls.filter((c) => c.code === 'NOPE').length, charged], [1, 1]);
+});
+
+test('品种列表偶尔回一份空的：手上的留着，几分钟后再读一次', async (t) => {
+  let empty = false;
+  const s = await sim(t, { reply: (tool) => (tool === 'codes' && empty ? [] : undefined) });
+  await s.advance(2 * MIN);
+  empty = true;
+  s.scheduler.refreshCodes();
+  await s.advance(1_000);
+  assert.equal(s.scheduler.codes.length, UNIVERSE.length);
+  assert.equal(s.scheduler.known('随手编的'), false);
+  const read = s.count('codes');
+  await s.advance(5 * MIN);
+  assert.equal(s.count('codes') - read, 1);
+});
+
+test('正在看的品种偏偏分钟线取不到：完整报价多照看它，不会等上一整圈', async (t) => {
+  const s = await sim(t, { reply: (tool, { code }) => { if (tool === 'get_kline' && code === 'KS11') throw new McpToolError(tool, '处理出错'); } });
+  await s.advance(10 * MIN);
+  s.connect(['KS11'], 'KS11');
+  await s.advance(20 * MIN);
+  let oldest = 0;
+  for (let i = 0; i < 180; i++) {
+    await s.advance(MIN, 5_000);
+    oldest = Math.max(oldest, Date.now() - s.scheduler.quotes.get('KS11').at);
+  }
+  assert.ok(oldest <= 20 * MIN, `最久 ${(oldest / MIN).toFixed(1)} 分钟没更新`);
+});
+
+test('一群人同时点开同一张还没取过的图：只算一次调用，也只记在第一个人头上，其余的照样拿到', async (t) => {
+  const s = await sim(t, { latency: 500 });
+  await s.advance(5_000);
+  s.scheduler.klines.clear();
+  let charged = 0;
+  const all = Promise.all(Array.from({ length: 30 }, () => s.scheduler.kline('US30', () => { if (++charged > 1) throw new Error('被拦了'); return () => undefined; })));
+  await s.advance(2_000, 100);
+  assert.equal((await all).filter((snap) => snap.bars.length).length, 30);
+  assert.equal(charged, 1);
+});
+
+test('手动查过的分钟线只留最近的六十份，先忘掉最久没人看的', async (t) => {
+  const s = await sim(t);
+  for (let i = 0; i < 70; i++) await s.scheduler.kline(`T${i}`);
+  await s.advance(31_000);
+  await s.scheduler.kline('T10');
+  assert.equal(s.scheduler.klines.size, 60);
+  for (const [code, kept] of [['T9', false], ['T10', true], ['T69', true]]) assert.equal(s.scheduler.klines.has(code), kept, code);
+});

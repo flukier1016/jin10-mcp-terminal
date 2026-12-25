@@ -574,3 +574,44 @@ test('HTTP 429 的正文写明当日上限时按额度用完处理', async (t) =
   const { mcp } = await setup(t, { answer: onCall(() => ({ status: 429, body: '今日该工具调用次数已达上限' })) });
   await assert.rejects(mcp.callTool('get_quote'), McpRateLimitError);
 });
+
+test('会话换了一次还是失效：最多重放一次就报错，不会无限重来', async (t) => {
+  const { fake, mcp } = await setup(t, { answer: onCall((_rpc, info) => (info.seen > 20 ? envelope('不该到这里') : { status: 404 })) });
+  await assert.rejects(mcp.callTool('get_quote'), (err) => err.status === 404);
+  assert.equal(fake.count('tools/call'), 2);
+});
+
+test('推送流：换了会话就不再带旧会话的事件编号；只传到一半的事件不算收到，断线后请上游补发', async (t) => {
+  const event = (id) => `id: ${id}\ndata: {"jsonrpc":"2.0","method":"notifications/message","params":{"id":${id}}}\n\n`;
+  const replies = [
+    (res) => res.end(event(41) + event(42).slice(0, -6)), // 第二条没传完
+    (res) => res.end(event(42)),
+    (res) => res.writeHead(404).end(),
+    (res) => res.write(':ok\n\n'),
+  ];
+  let gets = 0;
+  const { fake, mcp } = await setup(t, {
+    stream: (_req, res) => {
+      const reply = replies[gets++];
+      if (gets !== 3) res.writeHead(200, { 'content-type': 'text/event-stream' });
+      return reply(res);
+    },
+  });
+  const seen = [];
+  mcp.on('notification', (_method, params) => seen.push(params.id));
+  mcp.openNotificationStream();
+  await until(() => gets === 4, 5_000);
+  assert.deepEqual(fake.requests.filter((r) => r.http === 'GET').map((r) => r.headers['last-event-id']), [undefined, '41', '42', undefined]);
+  assert.deepEqual(seen, [41, 42]);
+});
+
+for (const [name, reply] of [
+  ['普通答复', { status: 200, headers: { 'content-type': 'application/json' }, body: 'x'.repeat(17 * 1024 * 1024) }],
+  ['流式答复', { raw: `data: ${'x'.repeat(17 * 1024 * 1024)}` }],
+]) {
+  test(`${name}大得离谱时中途就断开，不把内存撑爆，也不重发`, async (t) => {
+    const { fake, mcp } = await setup(t, { answer: onCall(() => reply) }, { requestTimeoutMs: 20_000 });
+    await assert.rejects(mcp.callTool('get_quote'), /响应过大/);
+    assert.equal(fake.count('tools/call'), 1);
+  });
+}

@@ -107,3 +107,8 @@ test('一份完整报价都没有时，分钟线只能给出现价：今开、�
     open: '', high: '', low: '', volume: 0, ups_price: '', ups_percent: '',
   });
 });
+
+test('分钟线写成整数时，涨跌额的小数位跟着完整报价，不会把四毛五写成零', () => {
+  const next = settled(taken(0, { open: '100.55', close: '100.80', ups_price: '0.25', ups_percent: '0.25' }), [bar(at(5), '101')]);
+  assert.deepEqual([next.close, next.ups_price, next.ups_percent], ['101', '0.45', '0.45']);
+});

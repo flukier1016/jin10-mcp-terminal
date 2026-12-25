@@ -213,6 +213,25 @@ test('矩阵命令行：只读时不许改库；没开实时连接时说清楚�
   }
 });
 
+test('矩阵同步一次都没成功时返回非零，定时任务才知道要报警；只坏一部分不算', async (t) => {
+  let broken = () => true;
+  const wisburg = await startFakeMcp({
+    answer: ({ method, params }) => {
+      if (method !== 'tools/call') return undefined;
+      return { result: { isError: broken(params.name), content: [{ type: 'text', text: broken(params.name) ? '内部错误' : '[7] 高盛：黄金\n\n--- Page Info ---\nNo more pages' }] } };
+    },
+  });
+  t.after(() => wisburg.close());
+  const sync = async () => {
+    const dir = temp(t);
+    const proc = run(t, 'matrix/cli.js', ['--sources=feed,daily'], { STATE_DIR: dir, MATRIX_DB_PATH: path.join(dir, 'matrix.sqlite'), WISBURG_LIVE_ENABLED: 'true', WISBURG_TOKEN: 'test-token', WISBURG_MCP_URL: wisburg.url });
+    return proc.exit;
+  };
+  assert.equal(await sync(), 1);
+  broken = (tool) => tool === 'list-feed';
+  assert.equal(await sync(), 0);
+});
+
 test('矩阵同步按一次 Ctrl-C 等手上的请求做完，按第二次立刻退出，并记下是被中断的', { skip: process.platform === 'win32' && 'Windows 上发不出这个信号' }, async (t) => {
   const dir = temp(t);
   const file = path.join(dir, 'matrix.sqlite');

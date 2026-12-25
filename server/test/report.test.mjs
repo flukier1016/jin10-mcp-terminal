@@ -209,7 +209,8 @@ test('/api/report：网页、Markdown、JSON 三种格式都能导出，类型�
   const now = Date.now();
   const scheduler = {
     quotes: new Map([quote('XAUUSD', '1.00', { name: '现货黄金' })].map(([code, snap]) => [code, { ...snap, at: now }])),
-    flashes: [{ content: '一条快讯', time: new Date(now).toISOString(), url: '' }], news: [], calendar: [],
+    flashes: [{ content: '一条快讯', time: new Date(now).toISOString(), url: '' }], calendar: [],
+    news: [{ id: '1', title: '一篇资讯', introduction: '', time: new Date(now).toISOString(), url: '' }],
     coverage: () => ({ scope: 'full', codes: 33, coreCodes: 9, charts: 0, coreCycleMs: 300_000, cycleMs: 600_000, quoteIntervalMs: 64_000, klineIntervalMs: 64_000, dailyCalls: 2_700 }),
   };
   const base = await listen(t, express().use('/api', createReportRouter(scheduler, null, () => {})));
@@ -222,7 +223,10 @@ test('/api/report：网页、Markdown、JSON 三种格式都能导出，类型�
     assert.equal(res.status, 200, format);
     assert.ok(res.headers.get('content-type').startsWith(type), format);
     assert.match(res.headers.get('content-disposition'), new RegExp(`^inline; filename="market-report-[\\d-]+\\.${ext}"`));
-    assert.match(await res.text(), body);
+    const text = await res.text();
+    assert.match(text, body);
+    assert.match(text, /一篇资讯/);
+    assert.doesNotMatch(await (await fetch(`${base}/api/report?format=${format}&news=0`)).text(), /一篇资讯/, '不要资讯就一条都不写');
   }
   const download = await fetch(`${base}/api/report?format=md&download=1`);
   assert.match(download.headers.get('content-disposition'), /^attachment;/);

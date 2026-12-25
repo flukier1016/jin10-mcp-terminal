@@ -56,6 +56,13 @@ test('搜索：一两个字母的英文词按整词找，搜 AI 不会出来 Tha
   assert.deepEqual(ids(matrix.search({ query: 'CPI' })), ['6'], '三个字母起照常按包含找');
 });
 
+test('搜索框里贴进来几千个词：照样能查，不报错', (t) => {
+  const matrix = library(t);
+  const words = Array.from({ length: 5_000 }, (_, i) => `词${i}`);
+  assert.equal(matrix.search({ query: ['美联储', ...words].join(' ') }).total, 0);
+  assert.equal(matrix.search({ query: Array(5_000).fill('美联储').join(' ') }).total, 2);
+});
+
 test('没有正文权限时，只搜得到看得见的文字；有权限的连正文一起搜', (t) => {
   const matrix = library(t, []);
   const summary = `${'摘'.repeat(1_199)}😀截掉的尾巴`;
@@ -121,6 +128,9 @@ test('详情自带标题就用它的，没带就留着列表里的；图片按�
   matrix.upsertWisburgItem('image', { ...image, title: '收益率曲线（更新）' });
   matrix.upsertWisburgItem('daily', { id: '1', title: '市场日报', time: '2026-07-01' });
   assert.deepEqual(matrix.search({ kind: 'image' }).items.map((i) => i.title), ['收益率曲线（更新）']);
+  const moved = { id: '5', title: '配图的研报', time: '' };
+  for (const image of ['https://img.example/old.png', 'https://img.example/new.png']) matrix.upsertWisburgItem('report:ib', { ...moved, image });
+  assert.equal(matrix.getDocument('report:ib:5').image, 'https://img.example/new.png', '只换了图也要更新');
   assert.equal(matrix.search({ kind: 'daily' }).total, 1);
   assert.throws(() => matrix.upsertWisburgItem('podcast', { id: '1', title: 'x', time: '' }), /未知矩阵来源/);
 });
@@ -207,6 +217,19 @@ test('只读模式正常关闭后，临时副本一并删掉；拷贝来的“�
   assert.equal(matrix.stats().lastRun.status, 'interrupted');
   matrix.close();
   assert.equal(leftovers().length, before);
+});
+
+test('只读部署拷贝数据库时，还没并进主文件的最新内容也带上', (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'matrix-wal-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'matrix.sqlite');
+  const writer = new ResearchMatrix(file);
+  t.after(() => writer.close());
+  writer.upsertWisburgItem('report:ib', { id: '1', title: '刚写进去的一篇', time: '' });
+  assert.ok(fs.statSync(`${file}-wal`).size > 0);
+  const copy = new ResearchMatrix(file, { readOnly: true });
+  t.after(() => copy.close());
+  assert.equal(copy.stats().documents, 1);
 });
 
 test('上次被强行结束时留下的临时副本，下次启动清掉；别的进程正在用的、不是我们建的都不碰', (t) => {
@@ -408,4 +431,16 @@ test('两个进程同时写同一个库，谁都不会报 database is locked；�
   const matrix = new ResearchMatrix(file);
   assert.equal(matrix.stats().documents, 900);
   matrix.close();
+});
+
+test('正文按企业、投行、经济、资管、存档的顺序补，同一类里新的在前，失败过的排最后', (t) => {
+  const matrix = library(t, []);
+  const add = (category, id, time) => matrix.upsertWisburgItem(`report:${category}`, { id, title: id, time: `2026-07-0${time}T00:00:00+08:00` });
+  for (const category of ['archive', 'am', 'ec', 'ib', 'company']) add(category, `${category}-旧`, 1);
+  add('company', 'company-新', 2);
+  add('company', 'company-坏', 3);
+  matrix.markDetailError('report:company:company-坏', '取不到');
+  const order = matrix.pendingDetails('report', 10).map((d) => d.external_id);
+  assert.deepEqual(order, ['company-新', 'company-旧', 'ib-旧', 'ec-旧', 'am-旧', 'archive-旧', 'company-坏']);
+  assert.deepEqual(matrix.pendingDetails('report', 2).map((d) => d.external_id), order.slice(0, 2));
 });

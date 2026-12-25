@@ -489,6 +489,13 @@ test('主题页：两个分类里恰好同号的两篇都在，同一篇出现�
   assert.deepEqual((await get('/api/topic/gold')).data.items.map((i) => i.title), ['高盛：黄金目标价上调', '紫金矿业与黄金']);
 });
 
+test('主题页：快讯再多也只取最新的二十五条，不把研报和资讯挤到看不见', async (t) => {
+  const { get } = await site(t, { reply: (tool) => (tool === 'search_flash' ? page(Array.from({ length: 80 }, (_, i) => flash(i + 1))) : undefined), research: () => REPORTS });
+  const { counts, items } = (await get('/api/topic/gold')).data;
+  assert.equal(counts.flash, 25);
+  assert.ok(items.some((i) => i.title.startsWith('高盛')));
+});
+
 test('主题页：几个来源合在一起按时间排；有来源没取到就写明，并很快重试', async (t) => {
   t.mock.timers.enable({ apis: ['Date'], now: START });
   let down = true;
@@ -525,7 +532,7 @@ test('主题页：所有来源都失败要报错，不能显示成“没有消�
 test('智堡路由：编号和分类先核对再发请求，写错不花额度', async (t) => {
   const asked = [];
   const { get } = await site(t, { research: (tool, args) => { asked.push([tool, args]); return tool.startsWith('get') ? '# 标题\n\n正文' : REPORTS; } });
-  for (const url of ['/api/research/report/ib/abc', '/api/research/report/ib/1e3', '/api/research/report/nope/1', '/api/research/reports/nope', '/api/research/article/0x10', '/api/research/feed?startTime=yesterday']) {
+  for (const url of ['/api/research/report/ib/abc', '/api/research/report/ib/1e3', '/api/research/report/ib/9007199254740993', '/api/research/report/nope/1', '/api/research/reports/nope', '/api/research/article/0x10', '/api/research/feed?startTime=yesterday']) {
     assert.equal((await get(url)).status, 400, url);
   }
   assert.equal(asked.length, 0);

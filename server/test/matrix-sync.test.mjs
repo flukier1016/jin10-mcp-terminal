@@ -280,7 +280,7 @@ test('写库失败时其余来源也停下，不再白花额度', async (t) => {
   const { matrix, run } = setup(t, { listReports: page, listFeed: page, listArticles: page });
   let writes = 0;
   const upsert = matrix.upsertWisburgItem.bind(matrix);
-  matrix.upsertWisburgItem = (...args) => { if (++writes > 4) throw new Error('database or disk is full'); return upsert(...args); };
+  matrix.upsertWisburgItem = (source, item) => { if (source === 'feed' && ++writes > 1) throw new Error('database or disk is full'); return upsert(source, item); };
   await assert.rejects(run({ sources: ['report:ib', 'feed', 'article'], concurrency: 3 }), /disk is full/);
   assert.equal(matrix.stats().lastRun.status, 'failed');
   await new Promise((r) => setTimeout(r, 30));
@@ -294,9 +294,30 @@ test('同一个库同时只许一个同步；对方太久没动静就接手，�
   await assert.rejects(run(), SyncBusyError);
   assert.equal(wisburg.asked.length, 0);
   assert.equal(matrix.heartbeat(other), true);
-  t.mock.timers.tick(120_000);
+  t.mock.timers.tick(80_000); // 忙的时候漏报两次平安，不算死了
+  await assert.rejects(run(), SyncBusyError);
+  t.mock.timers.tick(20_000);
   await run();
   assert.equal(matrix.heartbeat(other), false);
+});
+
+test('电脑睡过一觉、已经被别的同步接手：醒来后做完手上这一页就停，不再两边各翻各的', async (t) => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: Date.parse('2026-07-03T00:00:00+08:00') });
+  clocked.add(t);
+  const wisburg = archive(40);
+  const { matrix, run } = setup(t, {
+    async listReports(...args) {
+      const page = await wisburg.listReports(...args);
+      if (wisburg.asked.length === 3) {
+        matrix.db.prepare('UPDATE matrix_runs SET heartbeat_at = 0').run();
+        matrix.startRun({});
+        t.mock.timers.tick(30_000);
+      }
+      return page;
+    },
+  });
+  const result = await run();
+  assert.deepEqual([wisburg.asked, result.stopped], [[1, 2, 3], true]);
 });
 
 test('不等了：只收自己这一次的尾，别的进程正在跑的不受影响', async (t) => {
@@ -389,6 +410,32 @@ test('详情按份数上限分几天补，状态如实写还差多少', async (t
   assert.deepEqual([first.reportDetails, first.remaining.details, matrix.stats().lastRun.status], [4, 2, 'partial']);
   const second = await details({ maxReportDetails: 4 });
   assert.deepEqual([second.reportDetails, second.remaining.details, matrix.stats().lastRun.status], [2, 0, 'complete']);
+});
+
+test('研报和文章共用一个总上限：研报用掉的，文章就不能再用', async (t) => {
+  const { matrix, run } = setup(t, { ...archive(3), getReport: async (id) => detail(id), getArticle: async (id) => detail(id) });
+  for (let id = 1; id <= 10; id++) matrix.upsertWisburgItem('article', { id: String(id), title: `文章${id}`, time: '' });
+  const result = await run({ sources: ['report:ib', 'report-detail', 'article-detail'], maxTotalDetails: 5, maxReportDetails: 10, maxArticleDetails: 10 });
+  assert.deepEqual([result.reportDetailCalls, result.articleDetailCalls], [3, 2]);
+});
+
+test('正文写不进库（磁盘满）：同时在取的几路都停下，不再白花额度', async (t) => {
+  let calls = 0;
+  const { details, matrix } = withDocuments(t, 40, async (id) => { calls++; await new Promise((r) => setTimeout(r, 1)); return detail(id); });
+  const upsert = matrix.upsertDetail.bind(matrix);
+  matrix.upsertDetail = (key, doc) => { if (key.endsWith(':3')) throw new Error('database or disk is full'); return upsert(key, doc); };
+  await assert.rejects(details({ concurrency: 4 }), /disk is full/);
+  await new Promise((r) => setTimeout(r, 50));
+  assert.ok(calls <= 8, `写不进去之后还取了，共 ${calls} 次`);
+});
+
+test('坏的和好的夹在一起：中间成功过就重新数，不会因为累计失败多就整个停手', async (t) => {
+  // 每十一篇坏的夹一篇好的；每两次断线夹一篇好的
+  for (const [every, error] of [[12, () => new McpToolError('get-report-detail', '这一篇坏了')], [3, offline]]) {
+    let n = 0;
+    const { details } = withDocuments(t, 48, async (id) => { if (++n % every) throw error(); return detail(id); });
+    assert.equal((await details()).reportDetailCalls, 48);
+  }
 });
 
 test('断线不算文档的错：很快停手，恢复后每一篇都还能补上', async (t) => {
