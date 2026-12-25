@@ -1,3 +1,4 @@
+import { HTML_TAG } from '../core/html.js';
 import { TOPICS, extractCompanies, mentions, topicHits } from '../core/topics.js';
 
 export interface MatrixTag {
@@ -26,6 +27,10 @@ const CONCLUSION_HEADINGS = [
   'key takeaways',
 ] as const;
 
+/** 比这还短的多半只是半句话或小标题。 */
+const MIN_CONCLUSION = 18;
+const MAX_CONCLUSION = 1_200;
+
 const STANCE_WORDS = {
   bullish: ['买入', '增持', '超配', '看多', '上调', '利好', '强劲', '改善', '上行', '突破', '增长', '受益', '乐观'],
   bearish: ['卖出', '减持', '低配', '看空', '下调', '利空', '疲弱', '恶化', '下行', '衰退', '收缩', '承压', '悲观'],
@@ -42,7 +47,8 @@ const REGIONS: Array<[string, string[]]> = [
 
 /** 从智堡正文中抽取可追溯的结论与结构化维度，不凭空生成观点。 */
 export function analyzeResearch(title: string, summary = '', content = ''): MatrixAnalysis {
-  const conclusion = extractConclusion(summary, content);
+  // 标签按完整的结论判断，只有存下来给人看的那一份才截短
+  const { text: conclusion, max } = findConclusion(summary, content);
   const haystack = `${title}\n${summary}\n${conclusion}\n${content.slice(0, 12_000)}`;
   const tags: MatrixTag[] = [];
 
@@ -68,40 +74,59 @@ export function analyzeResearch(title: string, summary = '', content = ''): Matr
     if (hits) tags.push({ dimension: 'region', value: region, score: Math.min(1, 0.5 + hits * 0.12) });
   }
 
-  return { conclusion, tags: dedupeTags(tags) };
+  return { conclusion: truncate(conclusion, max), tags: dedupeTags(tags) };
 }
 
 export function extractConclusion(summary: string, content: string): string {
-  for (const heading of CONCLUSION_HEADINGS) {
-    const escaped = escapeRegex(heading);
-    const markdown = new RegExp(
-      `(?:^|\\n)#{1,4}\\s*[^\\n]*${escaped}[^\\n]*\\n([\\s\\S]*?)(?=\\n#{1,4}\\s|$)`,
-      'i',
-    ).exec(content)?.[1];
-    const cleanMarkdown = cleanText(markdown ?? '');
-    if (cleanMarkdown.length >= 18) return truncate(cleanMarkdown, 1_200);
+  const { text, max } = findConclusion(summary, content);
+  return truncate(text, max);
+}
 
-    const plain = new RegExp(
-      `(?:^|\\n)\\s*(?:${escaped})\\s*[：:]?\\s*\\n([\\s\\S]*?)(?=\\n\\s*[^\\n]{1,24}[：:]\\s*\\n|$)`,
-      'i',
-    ).exec(content)?.[1];
-    const cleanPlain = cleanText(plain ?? '');
-    if (cleanPlain.length >= 18) return truncate(cleanPlain, 1_200);
+/**
+ * 依次找：正文里的结论小节、列表自带的摘要、正文里信号最强的几段。
+ *
+ * 结论人人可见，全文默认不公开。正文很短时抽出来的几段往往就是全文，所以来自正文的最多给一半。
+ */
+function findConclusion(summary: string, content: string): { text: string; max: number } {
+  const body = cleanText(content);
+  const half = Math.min(MAX_CONCLUSION, Math.floor(body.length / 2));
+
+  const lines = content.split('\n').map((line) => line.trim());
+  const titles = lines.map((line) => line.toLowerCase().replace(/[：:]$/, '').trimEnd());
+  for (const heading of CONCLUSION_HEADINGS) {
+    const markdown = titles.findIndex((title) => title.startsWith('#') && title.includes(heading));
+    const section =
+      sectionAfter(lines, markdown, (line) => /^#{1,4}(?:\s|$)/.test(line)) ||
+      sectionAfter(lines, titles.indexOf(heading), (line) => line.length > 1 && line.length <= 25 && /[：:]$/.test(line));
+    if (section) return { text: section, max: half };
   }
 
   const cleanedSummary = cleanText(summary);
-  if (cleanedSummary.length >= 18) return truncate(cleanedSummary, 1_200);
+  if (cleanedSummary.length >= MIN_CONCLUSION) return { text: truncate(cleanedSummary, MAX_CONCLUSION), max: MAX_CONCLUSION };
 
-  const paragraphs = cleanText(content)
+  const best = body
     .split(/\n{2,}/)
     .map((part) => part.trim())
-    .filter((part) => part.length >= 24 && !/^事实依据/.test(part));
-  const best = paragraphs
+    .filter((part) => part.length >= 24 && !/^事实依据/.test(part))
     .slice(0, 6)
     .sort((a, b) => conclusionScore(b) - conclusionScore(a))
     .slice(0, 3)
     .join('\n');
-  return truncate(best || cleanText(content), 1_200);
+  return { text: truncate(best || body, MAX_CONCLUSION), max: half };
+}
+
+/**
+ * 标题下面的正文，到下一个标题为止，太短就当没有；紧跟在标题后面的那一行一定算在里面。
+ * 逐行走一遍，而不是写一条跨行的正则：空行一多，那种写法一篇就要卡好几秒。
+ */
+function sectionAfter(lines: string[], heading: number, isNext: (line: string) => boolean): string {
+  if (heading < 0) return '';
+  const start = heading + 1;
+  let end = start + 1;
+  while (end < lines.length && !lines[end - 1] && !lines[end]!.startsWith('#')) end++;
+  while (end < lines.length && !isNext(lines[end]!)) end++;
+  const text = cleanText(lines.slice(start, end).join('\n'));
+  return text.length >= MIN_CONCLUSION ? truncate(text, MAX_CONCLUSION) : '';
 }
 
 export function cleanResearchText(raw: string): string {
@@ -131,15 +156,16 @@ function conclusionScore(value: string): number {
   return lengthScore + signalScore + numberScore;
 }
 
+/** 每一步都只往前走，不跨过下一个同样的开头去找结尾，否则一大片空行或没闭合的括号就会越找越慢。 */
 function cleanText(raw: string): string {
   return raw
-    .replace(/!\[[^\]]*]\([^)]*\)/g, ' ')
-    .replace(/<img\b[^>]*>/gi, ' ')
-    .replace(/<[^>]+>/g, ' ')
-    .replace(/\[([^\]]+)]\(([^)]+)\)/g, '$1')
-    .replace(/https?:\/\/\S+/g, ' ')
-    .replace(/^#{1,6}\s*/gm, '')
-    .replace(/^\s*[-*]\s+/gm, '')
+    .replace(HTML_TAG, ' ')
+    .replace(/!\[[^[\]]*]\((?:[^()\n]|\([^()\n]*\))*\)/g, ' ')
+    .replace(/\[([^[\]]+)]\((?:[^()\n]|\([^()\n]*\))+\)/g, '$1')
+    // 网址后面常常不空格就接中文，只删到网址本身为止
+    .replace(/https?:\/\/[\x21-\x7e]+/g, ' ')
+    .replace(/^#{1,6}[ \t]*/gm, '')
+    .replace(/^[ \t]*[-*][ \t]+/gm, '')
     .replace(/\*\*|__|`/g, '')
     .replace(/[ \t]+/g, ' ')
     .replace(/\n[ \t]+/g, '\n')
@@ -161,13 +187,12 @@ function dedupeTags(tags: MatrixTag[]): MatrixTag[] {
   return [...out.values()];
 }
 
+/** 截到 max 个字以内：优先停在句末，其次停在逗号，前面三分之一里才有标点的就硬截。 */
 function truncate(value: string, max: number): string {
   if (value.length <= max) return value;
-  const sliced = value.slice(0, max);
-  const boundary = Math.max(sliced.lastIndexOf('。'), sliced.lastIndexOf('\n'));
-  return `${sliced.slice(0, boundary > max * 0.55 ? boundary + 1 : max).trim()}…`;
-}
-
-function escapeRegex(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const head = value.slice(0, max);
+  const stop = [/[。！？；\n]|[.!?;](?=\s)/g, /[，、,]/g]
+    .map((marks) => [...head.matchAll(marks)].at(-1)?.index ?? 0)
+    .find((at) => at >= max / 3);
+  return `${head.slice(0, (stop ?? max) + 1).trim()}…`;
 }
