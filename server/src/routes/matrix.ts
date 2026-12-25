@@ -22,16 +22,18 @@ export function createMatrixRouter(
   const cacheable = (req: Request, seconds: number) => (isAdmin(req) ? 'private, no-store' : `public, max-age=${seconds}`);
   // 查库时整个进程都在等。库大了一次要几十毫秒，不限速的话，一个人不停地搜就能拖慢所有人的行情
   const guard = guardWith(new VisitorLimiter({ perDay: Infinity, burst: 30, refillMs: 500 }));
-  const grids = new TtlCache(DIMENSIONS.length ** 2);
+  // 汇总要扫全库，谁来看都一样：浏览器能缓存多久，这边就多久才重算一次
+  const totals = new TtlCache();
+  const shared = <T>(key: string, seconds: number, load: () => T) => totals.wrap(key, seconds * 1_000, async () => load());
 
-  router.get('/stats', (req, res) => {
-    const stats = matrix.stats();
+  router.get('/stats', async (req, res) => {
+    const stats = isAdmin(req) ? matrix.stats() : await shared('stats', 15, () => matrix.stats());
     res.setHeader('Cache-Control', cacheable(req, 15));
     if (isAdmin(req)) return res.json(ok(stats));
-    const { sync, lastRun, ...totals } = stats;
+    const { sync, lastRun, ...counts } = stats;
     return res.json(
       ok({
-        ...totals,
+        ...counts,
         sync: sync.map(({ lastError, ...state }) => ({ ...state, failed: lastError !== null })),
         lastRun: lastRun && {
           id: lastRun.id,
@@ -43,16 +45,24 @@ export function createMatrixRouter(
     );
   });
 
-  router.get('/facets', (req, res) => {
+  router.get('/facets', async (req, res) => {
     const dimension = oneOf(req.query.dimension, ['', ...DIMENSIONS], '', 'dimension') || undefined;
+    const limit = intOf(req.query.limit, 40, 1, 200);
+    const all = await shared(`facets:${dimension ?? ''}`, 30, () => matrix.facets(dimension, 200));
+    const listed = new Map<string, number>();
+    const facets = all.filter((facet) => {
+      const rank = (listed.get(facet.dimension) ?? 0) + 1;
+      listed.set(facet.dimension, rank);
+      return rank <= limit;
+    });
     res.setHeader('Cache-Control', 'public, max-age=30');
-    res.json(ok(matrix.facets(dimension, intOf(req.query.limit, 40, 1, 200))));
+    res.json(ok(facets));
   });
 
   router.get('/grid', async (req, res) => {
     const row = oneOf(req.query.row, DIMENSIONS, 'topic', 'row');
     const column = oneOf(req.query.column, DIMENSIONS, 'stance', 'column');
-    const cells = await grids.wrap(`${row}:${column}`, 30_000, async () => matrix.grid(row, column));
+    const cells = await shared(`grid:${row}:${column}`, 30, () => matrix.grid(row, column));
     res.setHeader('Cache-Control', 'public, max-age=30');
     res.json(ok({ row, column, cells }));
   });

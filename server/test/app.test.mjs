@@ -427,6 +427,33 @@ test('研究矩阵：一个人不停地搜会被拦，别人和管理员照常�
   assert.deepEqual(asked, [['topic', 'stance'], ['company', 'stance']]);
 });
 
+test('研究矩阵：概览和分类统计要扫全库，几个人同时看只算一次；管理员看到的是眼下的', async (t) => {
+  const { adminToken } = config.matrix;
+  config.matrix.adminToken = 'let-me-in';
+  t.after(() => { config.matrix.adminToken = adminToken; });
+  t.mock.timers.enable({ apis: ['Date'], now: START });
+  const matrix = library(t);
+  const count = (name) => { const real = matrix[name].bind(matrix); let n = 0; matrix[name] = (...args) => { n++; return real(...args); }; return () => n; };
+  const [stats, facets] = [count('stats'), count('facets')];
+  const { get } = await site(t, { matrix });
+  const documents = async (init) => (await get('/api/matrix/stats', init)).data.documents;
+  for (let i = 0; i < 5; i++) assert.equal(await documents(), 3);
+  assert.equal(stats(), 1);
+  matrix.upsertWisburgItem('report:ib', { id: '9', title: '原油：库存回落', time: '' });
+  assert.equal(await documents({ headers: { Authorization: 'Bearer let-me-in' } }), 4);
+  assert.equal(await documents(), 3);
+  t.mock.timers.tick(15_001);
+  assert.equal(await documents(), 4);
+
+  // 换着花样要条数，也不会多算
+  const values = async (query) => (await get(`/api/matrix/facets?${query}`)).data;
+  const all = await values('limit=200');
+  assert.ok(all.filter((f) => f.dimension === 'topic').length >= 2 && new Set(all.map((f) => f.dimension)).size > 2);
+  for (const limit of [1, 2, 200]) assert.deepEqual(await values(`limit=${limit}`), matrix.facets(undefined, limit), `每一类最多 ${limit} 个`);
+  assert.deepEqual(await values('dimension=topic&limit=1'), matrix.facets('topic', 1));
+  assert.equal(facets(), 2 + 4, '接口只算了两次，其余是上面对照用的');
+});
+
 test('研究矩阵：翻到一万条以后照样往下给，不重复同一页', async (t) => {
   const asked = [];
   const matrix = { search: ({ offset }) => { asked.push(offset); return { total: 60_000, items: [] }; } };
