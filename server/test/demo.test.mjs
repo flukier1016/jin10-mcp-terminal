@@ -8,7 +8,7 @@ import { TOPICS } from '../dist/core/topics.js';
 import { UNIVERSE } from '../dist/core/universe.js';
 import { DemoJin10Client } from '../dist/mcp/demo.js';
 import { Jin10Service } from '../dist/mcp/jin10.js';
-import { beijing } from '../test-support/sim.mjs';
+import { beijing, simulate } from '../test-support/sim.mjs';
 
 const demo = () => new Jin10Service(new DemoJin10Client(), new QuotaLedger(1_000, 0, 24));
 
@@ -22,6 +22,76 @@ test('演示搜索是真的在搜：每个主题都有内容，搜不到就返�
   assert.deepEqual((await jin10.searchFlash('特斯拉')).items, []);
   assert.deepEqual((await jin10.searchNews('特斯拉')).items, []);
   await assert.rejects(jin10.getNews('nope'), /不存在/);
+});
+
+/** 一页一页翻到底。 */
+async function everything(list) {
+  const all = [];
+  for (let cursor; ;) {
+    const page = await list(cursor);
+    all.push(...page.items);
+    if (!page.has_more) return all;
+    cursor = page.next_cursor;
+  }
+}
+
+test('演示快讯和资讯放多久都有新的；同一条什么时候取都一样，翻历史、搜索、打开详情都对得上', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: beijing(9) });
+  const jin10 = demo();
+  for (const [name, list, search, minutes, words] of [
+    ['快讯', (cursor) => jin10.listFlash(cursor), (word) => jin10.searchFlash(word), 3, ['黄金', '日本央行', 'ai']],
+    ['资讯', (cursor) => jin10.listNews(cursor), (word) => jin10.searchNews(word), 45, ['商品板块']],
+  ]) {
+    const seen = new Map();
+    for (let hour = 9; hour <= 39; hour += 0.25) {
+      t.mock.timers.setTime(beijing(0) + hour * 3_600_000);
+      const { items } = await list();
+      assert.ok(Date.now() - parseTime(items[0].time) < minutes * 60_000, `${name}到 ${hour} 点就没有新的了`);
+      for (const item of items) assert.deepEqual(item, seen.get(item.id) ?? item, '同一个编号，内容和时间都不能变');
+      for (const item of items) seen.set(item.id, item);
+    }
+    assert.ok(seen.size >= (30 * 60) / minutes, `${name} 30 小时只有 ${seen.size} 条`);
+
+    const history = await everything(list);
+    assert.equal(history.length, (3 * 24 * 60) / minutes);
+    assert.equal(new Set(history.map((item) => item.id)).size, history.length, '翻页不重复');
+    assert.ok(history.every((item, i) => i === 0 || parseTime(history[i - 1].time) - parseTime(item.time) === minutes * 60_000), '翻页不漏');
+    for (const item of history) assert.deepEqual(item, seen.get(item.id) ?? item);
+
+    for (const word of words) {
+      const found = history.filter((item) => `${item.content ?? item.title + item.introduction}`.toLowerCase().includes(word));
+      assert.ok(found.length > 20 && found.length < history.length, word);
+      const { items } = await search(word);
+      assert.deepEqual(items, found.slice(0, items.length), word);
+      assert.ok(items.length === found.length || items.length >= 20, word);
+    }
+  }
+
+  const { items: [latest] } = await jin10.listNews();
+  t.mock.timers.setTime(beijing(9) + 10 * 86_400_000);
+  const detail = await jin10.getNews(latest.id);
+  assert.equal(detail.title, latest.title, '页面上留着的旧资讯照样能打开');
+  await assert.rejects(jin10.getNews(latest.id.replace(/\d+/, (n) => Number(n) + 10_000)), /不存在/, '还没到时间的不存在');
+});
+
+test('演示模式一直开着，推给页面的快讯一直有新的，同一条只推一次，价格和分钟线对得上', async (t) => {
+  const client = new DemoJin10Client();
+  const s = await simulate({ start: beijing(9), reply: (tool, args) => (tool === 'codes' ? client.readResource('quote://codes') : client.callTool(tool, args)) });
+  t.after(() => s.stop());
+  const screen = s.connect(['XAUUSD'], 'XAUUSD');
+  await s.advance(3 * 3_600_000, 10_000);
+  const pushed = screen.of('flash');
+  const items = pushed.flatMap((e) => e.items);
+  assert.equal(new Set(items.map((i) => i.id)).size, items.length);
+  assert.ok(pushed.length > 30, `3 小时只推了 ${pushed.length} 次`);
+  assert.ok(pushed.slice(1).every((e) => !e.gap), '中间没有断档');
+  assert.ok(Date.now() - parseTime(items.at(-1).time) < 15 * 60_000);
+
+  const gold = items.findLast((i) => i.content.includes('现货黄金报'));
+  const at = parseTime(gold.time) / 1000;
+  const bar = (await client.callTool('get_kline', { code: 'XAUUSD', time: at + 60, count: 1 })).klines[0];
+  assert.equal(bar.time, at);
+  assert.equal(/现货黄金报 ([\d.]+)/.exec(gold.content)[1], bar.open);
 });
 
 test('演示行情过得了和真实数据一样的清洗：每个品种都有报价和 100 根分钟线', async () => {

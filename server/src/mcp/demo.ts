@@ -64,46 +64,34 @@ const WAVES: Array<[period: number, size: number]> = [
 /** 各类资产波动的相对大小，按常见的年化波动率折算：外汇和利率约 8%，股指约 16%，金属约 22%，能源约 35%。 */
 const SWING: Record<AssetClass, number> = { fx: 0.36, rates: 0.36, equity: 0.73, metal: 1, energy: 1.6 };
 
-const FLASH_TEXT = [
-  '亚太主要股指午盘多数走高，能源与工业金属板块领涨。',
-  '美元指数窄幅震荡，市场等待下一项通胀与就业数据。',
-  '现货黄金维持区间整理，短端利率预期变化仍是主要驱动。',
-  '国际油价延续反弹，交易员关注库存与供应端最新信号。',
-  '离岸人民币流动性平稳，主要期限隐含波动率小幅回落。',
-  '美债收益率曲线趋陡，长端对财政与通胀风险更为敏感。',
-  '现货白银跟随黄金小幅波动，铜价在区间内整理。',
-  '天然气库存变化符合季节规律，原油近月合约成交活跃。',
-  '日元与日经指数走势背离，市场等待日本央行会议。',
-  '欧洲央行官员讲话未给出新指引，欧元与英镑窄幅波动。',
-  '美联储官员重申依赖数据，非农就业报告公布前交投清淡。',
-  '中国央行开展逆回购操作，A股与港股早盘涨跌互现。',
-  '美股盘前小幅波动，AI 算力相关板块成交占比居前。',
-  '关税与地缘消息交织，避险品种波动加大。',
+/** 演示快讯：一句话，加上当时某个品种的价格。 */
+const FLASH_TEXT: Array<[text: string, code: string]> = [
+  ['亚太主要股指涨跌互现，能源与工业金属板块成交活跃。', 'N225'],
+  ['美元指数窄幅震荡，市场等待下一项通胀与就业数据。', 'EURUSD'],
+  ['现货黄金维持区间整理，短端利率预期变化仍是主要驱动。', 'XAUUSD'],
+  ['国际油价震荡整理，交易员关注库存与供应端最新信号。', 'USOIL'],
+  ['离岸人民币流动性平稳，主要期限隐含波动率小幅回落。', 'USDCNH'],
+  ['美债收益率曲线趋陡，长端对财政与通胀风险更为敏感。', 'USDJPY'],
+  ['现货白银跟随黄金小幅波动，铜价在区间内整理。', 'XAGUSD'],
+  ['天然气库存变化符合季节规律，原油近月合约成交活跃。', 'NGAS'],
+  ['日元与日经指数走势背离，市场等待日本央行会议。', 'N225'],
+  ['欧洲央行官员讲话未给出新指引，欧元与英镑窄幅波动。', 'GBPUSD'],
+  ['美联储官员重申依赖数据，非农就业报告公布前交投清淡。', 'SPX'],
+  ['中国央行开展逆回购操作，A股与港股涨跌互现。', '000001'],
+  ['美股成交平稳，AI 算力相关板块成交占比居前。', 'SPX'],
+  ['关税与地缘消息交织，避险品种波动加大。', 'XAUUSD'],
 ];
 
-const NEWS: NewsItem[] = [
-  {
-    id: 'demo-1',
-    title: '演示观察：跨资产行情进入数据密集窗口',
-    introduction: '黄金、原油、外汇与股指的相关性重新抬升，风险管理比单点方向判断更重要。',
-    time: new Date(Date.now() - 18 * 60_000).toISOString(),
-    url: '',
-  },
-  {
-    id: 'demo-2',
-    title: '演示观察：美元与利率定价出现新的分歧',
-    introduction: '短端利率预期保持稳定，长端波动则更多受期限溢价与供给预期影响。',
-    time: new Date(Date.now() - 52 * 60_000).toISOString(),
-    url: '',
-  },
-  {
-    id: 'demo-3',
-    title: '演示观察：商品板块强弱分化',
-    introduction: '能源品种波动扩大，贵金属仍受避险需求与实际利率的双重牵引。',
-    time: new Date(Date.now() - 96 * 60_000).toISOString(),
-    url: '',
-  },
+const NEWS_TEXT: Array<[title: string, introduction: string, code: string]> = [
+  ['跨资产行情进入数据密集窗口', '黄金、原油、外汇与股指的相关性重新抬升，风险管理比单点方向判断更重要。', 'XAUUSD'],
+  ['美元与利率定价出现新的分歧', '短端利率预期保持稳定，长端波动则更多受期限溢价与供给预期影响。', 'USDJPY'],
+  ['商品板块强弱分化', '能源品种波动扩大，贵金属仍受避险需求与实际利率的双重牵引。', 'USOIL'],
 ];
+
+/** 每隔几分钟出一条；只留三天，再早就翻到底了。 */
+const FLASH_EVERY = 3;
+const NEWS_EVERY = 45;
+const HISTORY = 3 * 24 * 60;
 
 /**
  * 无密钥、无外网依赖的确定性数据源。
@@ -124,15 +112,16 @@ export class DemoJin10Client implements Jin10Client {
       case 'get_kline':
         return klineOf(String(args.code ?? 'XAUUSD'), Number(args.count), Number(args.time)) as T;
       case 'list_flash':
-        return page(flashes()) as T;
+        return page(recent(FLASH_EVERY, flashAt), 30, args.cursor) as T;
       case 'search_flash':
-        return page(filterFlash(String(args.keyword ?? ''))) as T;
+        // 真实接口最多给 150 条，不能翻页
+        return { ...page(filterFlash(String(args.keyword ?? '')), 150), next_cursor: null, has_more: false } as T;
       case 'list_news':
-        return page(NEWS) as T;
+        return page(recent(NEWS_EVERY, newsAt), 20, args.cursor) as T;
       case 'search_news':
-        return page(filterNews(String(args.keyword ?? ''))) as T;
+        return page(filterNews(String(args.keyword ?? '')), 20, args.cursor) as T;
       case 'get_news':
-        return detailOf(String(args.id ?? 'demo-1')) as T;
+        return detailOf(String(args.id)) as T;
       case 'list_calendar':
         return calendar() as T;
       default:
@@ -211,29 +200,51 @@ const nameOf = (code: string): string => INSTRUMENT_BY_CODE.get(code)?.label ?? 
 
 const basePrice = (code: string): number => BASE_PRICE[code] ?? 100 + (hash(code) % 900);
 
-function flashes(): FlashItem[] {
-  return FLASH_TEXT.map((content, index) => ({
-    id: `demo-flash-${index + 1}`,
-    content,
-    time: new Date(Date.now() - index * 6 * 60_000).toISOString(),
-    url: '',
-  }));
+/**
+ * 三天以内的全部内容，从新到旧。编号就是它属于第几个时间段，内容也只取决于这个编号：
+ * 放多久都一直有新的，同一条什么时候取都一样，推送不会重复，翻历史、搜索、打开详情也都对得上。
+ */
+function recent<T>(every: number, make: (slot: number) => T): T[] {
+  const last = Math.floor(minuteNow() / every);
+  return Array.from({ length: HISTORY / every }, (_, i) => make(last - i));
+}
+
+function flashAt(slot: number): FlashItem {
+  const minute = slot * FLASH_EVERY;
+  const [text, code] = FLASH_TEXT[slot % FLASH_TEXT.length]!;
+  return { id: `demo-flash-${slot}`, content: `${text}${moveAt(code, minute)}。`, time: new Date(minute * 60_000).toISOString(), url: '' };
+}
+
+function newsAt(slot: number): NewsItem {
+  const minute = slot * NEWS_EVERY;
+  const [title, introduction, code] = NEWS_TEXT[slot % NEWS_TEXT.length]!;
+  return { id: `demo-news-${slot}`, title: `演示观察：${title}，${moveAt(code, minute)}`, introduction, time: new Date(minute * 60_000).toISOString(), url: '' };
+}
+
+/** “现货黄金报 4026.47，近一小时涨 0.12%”，和行情、分钟线是同一个价格。 */
+function moveAt(code: string, minute: number): string {
+  const [now, before] = [priceAt(code, minute), priceAt(code, minute - 60)];
+  const pct = ((now / before - 1) * 100).toFixed(2);
+  const change = Number(pct) === 0 ? '基本持平' : `${Number(pct) > 0 ? '涨' : '跌'} ${pct.replace('-', '')}%`;
+  return `${nameOf(code)}报 ${now.toFixed(decimals(basePrice(code)))}，近一小时${change}`;
 }
 
 /** 搜不到就是空的。拿不相干的内容充数，看的人会以为搜索坏了。 */
 function filterFlash(keyword: string): FlashItem[] {
   const q = keyword.trim().toLowerCase();
-  return flashes().filter((item) => item.content.toLowerCase().includes(q));
+  return recent(FLASH_EVERY, flashAt).filter((item) => item.content.toLowerCase().includes(q));
 }
 
 function filterNews(keyword: string): NewsItem[] {
   const q = keyword.trim().toLowerCase();
-  return NEWS.filter((item) => `${item.title}${item.introduction}`.toLowerCase().includes(q));
+  return recent(NEWS_EVERY, newsAt).filter((item) => `${item.title}${item.introduction}`.toLowerCase().includes(q));
 }
 
+/** 页面上留着的旧资讯可能早于三天，照样能打开。 */
 function detailOf(id: string): NewsDetail {
-  const item = NEWS.find((entry) => entry.id === id);
-  if (!item) throw new McpToolError('get_news', '这条资讯不存在');
+  const slot = Number(/^demo-news-(\d{1,9})$/.exec(id)?.[1] ?? Infinity);
+  if (slot * NEWS_EVERY > minuteNow()) throw new McpToolError('get_news', '这条资讯不存在');
+  const item = newsAt(slot);
   return {
     ...item,
     content:
@@ -263,8 +274,12 @@ function bjDateTime(ms: number): string {
   return `${date.toISOString().slice(0, 10)} ${date.toISOString().slice(11, 16)}`;
 }
 
-function page<T>(items: T[]): Paged<T> {
-  return { items, next_cursor: null, has_more: false };
+/** cursor 是上一页最后一条的毫秒时间戳，和页面自己翻页用的写法一样。 */
+function page<T extends { time: string }>(items: T[], size: number, cursor?: unknown): Paged<T> {
+  const older = cursor === undefined ? items : items.filter((item) => Date.parse(item.time) < Number(cursor));
+  const shown = older.slice(0, size);
+  const more = older.length > size;
+  return { items: shown, next_cursor: more ? String(Date.parse(shown.at(-1)!.time)) : null, has_more: more };
 }
 
 function hash(value: string): number {
