@@ -50,12 +50,22 @@ export class QuotaLedger {
     private readonly stateFile?: string,
     private readonly demandRatio = 1,
   ) {
-    if (!this.restore()) this.presumedShare = 1 - msUntilBeijingMidnight() / DAY_MS;
+    if (!this.restore()) this.presumedShare = 1 - this.plannedLeft();
   }
 
   /** 扣掉安全垫后，每天真正打算用的次数。 */
   get budget(): number {
     return Math.max(0, this.limit - Math.ceil(this.limit * this.reserveRatio));
+  }
+
+  /**
+   * 按计划的节奏，这时候额度还应该剩几成。和 suggestIntervalMs 是同一条曲线：
+   * 铺满 24 小时是匀速；铺得更短时，先按剩余额度的固定比例花（越花越慢），离零点不到那么久了再匀速花完。
+   */
+  private plannedLeft(): number {
+    const left = msUntilBeijingMidnight();
+    const span = Math.min(this.sustainHours * HOUR_MS, DAY_MS);
+    return Math.exp(-(DAY_MS - Math.max(left, span)) / span) * Math.min(1, left / span);
   }
 
   private roll(): void {
@@ -93,7 +103,7 @@ export class QuotaLedger {
   canSpend(tool: string, onDemand = false): boolean {
     const left = this.spendable(tool);
     if (!onDemand) return left > 0;
-    const keep = Math.round((this.budget * (1 - this.demandRatio) * msUntilBeijingMidnight()) / DAY_MS);
+    const keep = Math.round(this.budget * (1 - this.demandRatio) * this.plannedLeft());
     return left - this.budget * this.presumedShare > keep;
   }
 
@@ -142,7 +152,7 @@ export class QuotaLedger {
    * 小于 24 时起步更快，随后随余额放慢；大于 24 表示只肯用掉一部分（48 = 每天最多用一半）。
    *
    * 余额只剩按 slowest 的间隔勉强能撑到零点那么多时，不管哪个档位都改成均匀铺到零点，
-   * 宁可慢到一小时一次也不提前断供。
+   * 宁可几个小时一次也不提前断供。
    */
   suggestIntervalMs(tool: string, min: number, slowest: number): number {
     const planned = this.budget * Math.min(1, 24 / this.sustainHours);
@@ -150,7 +160,7 @@ export class QuotaLedger {
     if (left <= 0) return slowest;
     const toMidnight = msUntilBeijingMidnight();
     const horizon = left <= toMidnight / slowest ? toMidnight : Math.min(this.sustainHours * HOUR_MS, toMidnight);
-    return Math.min(HOUR_MS, Math.max(min, Math.round(horizon / left)));
+    return Math.max(min, Math.min(toMidnight, Math.round(horizon / left)));
   }
 
   snapshot(tools: Array<{ tool: string; intervalMs: number }>): QuotaSnapshot {

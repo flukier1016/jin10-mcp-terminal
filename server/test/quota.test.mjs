@@ -87,6 +87,54 @@ test('SUSTAIN_HOURS 小于 24 起步更快但不会提前花光；大于 24 只�
   assert.ok(double.used >= 640 && double.used <= 675, `48 小时档位一天应用掉约一半，实际 ${double.used}`);
 });
 
+/** 从现在一直花到零点，返回一共花了多少、几点花光的（没花光就是 null）。 */
+const drain = (t, ledger, used = 0) => {
+  const end = Date.now() + msUntilBeijingMidnight();
+  while (Date.now() < end) {
+    if (used >= ledger.budget || !ledger.canSpend('get_quote')) return { used, ranOut: new Date(Date.now() + 8 * HOUR).toISOString().slice(11, 16) };
+    ledger.record('get_quote');
+    used++;
+    t.mock.timers.tick(ledger.suggestIntervalMs('get_quote', ...LIMITS));
+  }
+  return { used, ranOut: null };
+};
+
+test('丢了账本，按这一档原本的花法预记：SUSTAIN_HOURS 调小时上午就花得多，不能按匀速少记', (t) => {
+  at(t, beijing(0));
+  for (const [sustain, hour] of [[24, 14], [12, 10], [6, 8], [6, 20]]) {
+    t.mock.timers.setTime(beijing(0));
+    const before = new QuotaLedger(1500, 0.1, sustain);
+    while (Date.now() < beijing(hour)) {
+      before.record('get_quote');
+      t.mock.timers.tick(before.suggestIntervalMs('get_quote', ...LIMITS));
+    }
+    const after = new QuotaLedger(1500, 0.1, sustain, tempFile(t));
+    assert.equal(drain(t, after, before.used('get_quote')).ranOut, null, `SUSTAIN_HOURS=${sustain}，${hour} 点丢账本`);
+  }
+});
+
+test('SUSTAIN_HOURS 调小时，没人手动查过的话，手动查询白天一直可用', (t) => {
+  at(t, beijing(0));
+  for (const sustain of [1, 6, 12, 24]) {
+    t.mock.timers.setTime(beijing(0));
+    const ledger = new QuotaLedger(1500, 0.1, sustain, undefined, 0.3);
+    while (Date.now() < beijing(20)) {
+      ledger.record('get_kline');
+      t.mock.timers.tick(ledger.suggestIntervalMs('get_kline', ...LIMITS));
+      assert.ok(ledger.canSpend('get_kline', true), `SUSTAIN_HOURS=${sustain}，${new Date(Date.now() + 8 * HOUR).toISOString().slice(11, 16)} 被拒`);
+    }
+  }
+});
+
+test('每天只有几十次额度时，开机铺满一屏之后省着用到零点，不在中午断供', (t) => {
+  at(t, beijing(0));
+  const ledger = new QuotaLedger(50, 0.1, 24);
+  spend(ledger, 'get_quote', 33);
+  const { used, ranOut } = drain(t, ledger, 33);
+  assert.equal(ranOut, null);
+  assert.ok(used >= 43, `一天只用了 ${used} 次`);
+});
+
 test('上游说用完了：停一小时再探，不等到明天；界面按已用完显示', (t) => {
   at(t, beijing(10));
   const ledger = new QuotaLedger(1500, 0.1, 24);
