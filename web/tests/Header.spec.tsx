@@ -41,7 +41,19 @@ const quota: QuotaState = {
 describe('顶栏', () => {
   it('刷新间隔如实显示：64 秒就写 64s，不四舍五入成 1 分钟', () => {
     render(<Header {...base} quota={quota} />);
-    expect(screen.getByLabelText('数据工具额度').textContent).toContain('行情64s1200/1500');
+    expect(screen.getByLabelText('数据工具额度').textContent).toContain('行情64s剩 1200');
+  });
+
+  it('写的是剩多少；只剩备用的就写备用、已停，不和“次数用完了”的横幅打架', () => {
+    const tools = [
+      { ...tool('get_quote', 1_800_000, 150), spendable: 0 },
+      { ...tool('list_flash', 90_000, 0), spendable: 0 },
+      { ...tool('list_news', 90_000, 151), spendable: 1 },
+    ];
+    render(<Header {...base} quota={{ ...quota, tools }} />);
+    const shown = [...document.querySelectorAll('.quota-item')].map((el) => el.textContent);
+    expect(shown.slice(0, 3)).toEqual(['行情已停备用 150', '快讯已停剩 0', '资讯90s剩 151']);
+    expect(screen.getByLabelText('数据工具额度').title).toContain('每类每天 1500 次');
   });
 
   it('重置倒计时跟着时钟走，不用等下一次额度推送', () => {

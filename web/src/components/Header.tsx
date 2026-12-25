@@ -70,23 +70,30 @@ function HeaderInner({
         <div
           className="quota"
           role="group"
-          title={demo ? '演示模式额度仅用于验证界面' : '金十限制每个工具每天 1500 次调用，按北京时间自然日重置'}
+          title={
+            demo
+              ? '演示模式额度仅用于验证界面'
+              : `今天还剩多少次。每类每天 ${polled[0]!.limit} 次，留一部分备用，北京时间零点重置`
+          }
           aria-label="数据工具额度"
         >
           {polled.map((t) => {
             const pct = Math.max(0, Math.min(100, (t.remaining / t.limit) * 100));
+            // 剩下的全是备用的，服务端就不再取了；还写“剩 150”，会和下面“次数用完了”对不上
+            const stopped = t.spendable <= 0;
             return (
               <div className="quota-item" key={t.tool}>
                 <label>
                   <span>{TOOL_LABEL[t.tool]}</span>
-                  <span>{fmtInterval(t.intervalMs)}</span>
+                  <span>{stopped ? '已停' : fmtInterval(t.intervalMs)}</span>
                 </label>
                 <div className="quota-bar">
                   <div className={`quota-fill${pct < 20 ? ' warn' : ''}`} style={{ width: `${pct}%` }} />
                 </div>
                 <label>
-                  <span>{t.remaining}</span>
-                  <span>/{t.limit}</span>
+                  <span>
+                    {stopped && t.remaining > 0 ? '备用' : '剩'} {t.remaining}
+                  </span>
                 </label>
               </div>
             );
