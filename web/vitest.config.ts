@@ -12,6 +12,5 @@ export default defineConfig({
     env: { TZ: 'America/New_York', VITE_API_BASE_URL: '' },
     pool: 'forks',
     maxWorkers: 2,
-    minWorkers: 1,
   },
 });
