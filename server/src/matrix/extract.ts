@@ -1,6 +1,6 @@
 import { HTML_TAG } from '../core/html.js';
 import { firstChars } from '../core/text.js';
-import { FOREIGN, TOPICS, TOPIC_BY_KEY, extractCompanies, topicHits } from '../core/topics.js';
+import { FOREIGN, NOT_DATE, TOPICS, TOPIC_BY_KEY, extractCompanies, topicHits } from '../core/topics.js';
 
 export interface MatrixTag {
   dimension: 'topic' | 'group' | 'company' | 'stance' | 'horizon' | 'region';
@@ -82,21 +82,54 @@ const STANCE = {
   },
 };
 
+/** “法国兴业银行”“荷兰国际集团”“瑞士信贷”是写报告的机构，不是在谈那个国家。 */
+const NOT_BANK = '(?!(?!储备)..(?:银行|集团|信贷)|银行(?!业)|信贷)';
+
 /** 每个地区自己的叫法，加上能说明地区的主题；“目标价108美元”“当日股价”该不该算，由主题那边统一判断。 */
 const REGIONS: Array<[name: string, words: RegExp, topics: string[]]> = [
   [
     '中国',
-    // “扩大国内需求”说的是中国；“美国国内需求”“美国二季度国内消费”不是，“国内生产总值”只是 GDP 的全称
-    new RegExp(`中国|香港|(?<!(?:${FOREIGN})[\\d一二三四第上下去今明本半全年季度月份初末的]*)国内(?!生产总值)`, 'g'),
+    // “扩大国内需求”说的是中国；“美国国内需求”“美国二季度国内消费”不是，“国内生产总值”只是 GDP 的全称，“其中国际业务”里没有中国
+    new RegExp(`中国(?!际)|香港|[对访涉]华(?![尔为夏泰润晨东南西北中])|(?<!(?:${FOREIGN})[\\d一二三四第上下去今明本半全年季度月份初末的]*)国内(?!生产总值)`, 'g'),
     ['ashare', 'hk', 'cny', 'pboc'],
   ],
-  // 华尔街见闻、华尔街日报是消息来源
-  ['美国', /美国|华尔街(?!见闻|日报)/g, ['fed', 'us', 'ust', 'usd']],
-  ['欧洲', /欧洲|欧元区|英国/g, ['ecb', 'eur', 'gbp']],
-  ['日本', /日本/g, ['boj', 'jp', 'jpy']],
-  ['亚太', /亚太|亚洲|韩国|澳大利亚|印度|东南亚/g, []],
+  // 华尔街见闻、华尔街日报是消息来源；“拉美国家”“南美国家”不是美国，“越南美国关系”是
+  ['美国', /(?<!拉)(?:(?<![南北])美国|美国(?!家))|华尔街(?!见闻|日报)/g, ['fed', 'us', 'ust', 'usd']],
+  ['欧洲', new RegExp(`欧洲|欧元区|欧[盟股债]|[东西南北]欧|英国|(?:德国|法国|意大利|西班牙|荷兰|瑞士)${NOT_BANK}`, 'g'), ['ecb', 'eur', 'gbp']],
+  [
+    '日本',
+    // “9月30日本公司”“今日本周数据”“近日本币走强”说的都是某一天；“如今日本”“临近日本大选”才是日本
+    new RegExp(`(?<!(?:(?<![\\dG])\\d{1,2}|(?<![迄至如现当])今|昨|(?<![最附临接靠逼])近)\\s?)日本|${NOT_DATE}日债`, 'g'),
+    ['boj', 'jp', 'jpy'],
+  ],
+  ['亚太', new RegExp(`亚太|亚洲|东南亚|东盟|韩(?:国|股|元(?!首))|印度|印尼|越南|泰国|菲律宾|马来西亚|新西兰|澳大利亚|澳元|(?:澳洲|新加坡)${NOT_BANK}`, 'g'), []],
   ['全球', /全球|世界经济|跨资产/g, []],
 ];
+
+/**
+ * “中美”“日韩”这样连写时，一个字就是一个地区。
+ * 每个字放在最前面时，前面不能是 before；放在最后面时，后面不能是 after，不然只是字撞在一起：
+ * “其中美光”“完美日记”“今日中午”“中日均产量”。
+ */
+const SHORT_NAMES: Array<[char: string, region: string, before: string, after: string]> = [
+  ['中', '中国', '(?<![其集盘年月期当之场程手高初空途心])', '(?=[关贸经双两会谈战协领]|元首)'],
+  ['美', '美国', '(?<![完优精唯北南拉全审最])', '(?![术容丽好食妆]|团(?![队体]))'],
+  ['欧', '欧洲', '(?<![东西南北])', '(?![洲盟莱佩姆亚]|基金|(?:国际工)?商学|地区)'],
+  ['日', '日本', NOT_DATE, '(?![本均历记期前内常报益渐后用线照夜耗起程子]|产(?![能业])|经(?![济贸]))'],
+  ['韩', '亚太', '', ''],
+  ['印', '亚太', '(?<![复打影水])', '(?![度尼证发制象刷花染])'],
+  // 俄罗斯没有对应的地区，但“美俄会谈”说的还是美国
+  ['俄', '', '', '(?!罗)'],
+];
+
+/** 最后一个字也可能和后面的字是一个词：“谈判中美国代表”“交易中美股期货”。后面能独立成词的才是连写，比如国债、元首、股市。 */
+const NOT_OWN_WORD = '(?!国(?![债家际])|元(?!首)|股(?![市票指债])|债(?![市券务])|方(?!面)|企(?!业)|军(?![事方])|媒(?!体)|油(?!气)|联储)';
+
+const PAIRED = new RegExp(
+  `(?!(.)\\1)(?:${SHORT_NAMES.map(([char, , before]) => before + char).join('|')})[${SHORT_NAMES.map(([char]) => char).join('')}]{0,2}` +
+    `(?:${SHORT_NAMES.map(([char, , , after]) => char + after).join('|')})${NOT_OWN_WORD}`,
+  'g',
+);
 
 /** 从智堡正文中抽取可追溯的结论与结构化维度，不凭空生成观点。 */
 export function analyzeResearch(title: string, summary = '', content = ''): MatrixAnalysis {
@@ -122,9 +155,12 @@ export function analyzeResearch(title: string, summary = '', content = ''): Matr
   const horizon = inferHorizon(haystack);
   tags.push({ dimension: 'horizon', value: horizon, score: 0.65 });
 
+  const paired = (haystack.match(PAIRED) ?? []).join('');
   for (const [region, words, topics] of REGIONS) {
     const hits =
-      new Set(haystack.match(words)).size + topics.filter((key) => topicHits(TOPIC_BY_KEY.get(key)!, haystack)).length;
+      new Set(haystack.match(words)).size +
+      topics.filter((key) => topicHits(TOPIC_BY_KEY.get(key)!, haystack)).length +
+      SHORT_NAMES.filter(([char, name]) => name === region && paired.includes(char)).length;
     if (hits) tags.push({ dimension: 'region', value: region, score: Math.min(1, 0.5 + hits * 0.12) });
   }
 

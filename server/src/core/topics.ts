@@ -27,7 +27,7 @@ const NUMERAL = '(?<!周|星期|礼拜)[一二两三四五六七八九十]';
  * “今日股市”“7月10日央行公告”“首个工作日央行”里的“日”属于前面的日期，和日本无关。
  * “2026日股展望”“本周日经225”“周三日股高开”不算日期。
  */
-const NOT_DATE =
+export const NOT_DATE =
   `(?<!(?:(?<!\\d)\\d{1,2}|${NUMERAL}|[几数今昨明当近每单首次同即翌隔作易假节]|(?<!日)本|(?<![本上下])周|星期|礼拜)\\s?)`;
 
 /**
@@ -111,7 +111,11 @@ export const TOPICS: Topic[] = [
 
   // 利率与央行
   { key: 'fed', label: '美联储', group: 'rates', keywords: ['美联储', 'FOMC', '鲍威尔', '沃什'] },
-  { key: 'ecb', label: '欧洲央行', group: 'rates', keywords: ['欧洲央行', '欧央行', 'ECB'] },
+  {
+    key: 'ecb', label: '欧洲央行', group: 'rates', keywords: ['欧洲央行', '欧央行', 'ECB'],
+    // “北欧央行”是瑞典、挪威那几家
+    match: /欧洲央行|(?<![东西南北])欧央行|(?<![A-Za-z])ECB(?![A-Za-z])/gi,
+  },
   {
     key: 'boj', label: '日本央行', group: 'rates', keywords: ['日本央行'],
     // “今日银价”“10日银行”里没有日银
