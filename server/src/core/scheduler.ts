@@ -93,10 +93,11 @@ const GUEST_FRESH_MS = 30 * MINUTE;
 const OVERDUE = 2;
 /** 刚开盘、上游的完整报价还没跟上时，隔这么久再要一次。 */
 const RESEED_MS = 3 * MINUTE;
-/** 外汇换日时整组重取一遍，隔这么久才能再来一次：万一哪个品种的今开老在变，也花不了多少额度。 */
+/**
+ * 外汇换日时整组重取一遍，隔这么久才能再来一次：万一哪个品种的今开老在变，也花不了多少额度。
+ * 上游要慢一阵才给新今开的品种，也只追这么久：可能它的今开真的没变。
+ */
 const FX_ROLL_MS = 60 * MINUTE;
-/** 换日后有的品种上游要慢几分钟才给新的今开，最多追这么久：也可能它的今开真的没变。 */
-const FX_SETTLE_MS = 15 * MINUTE;
 
 /**
  * 额度感知的轮询调度器。
@@ -547,7 +548,8 @@ export class Scheduler {
       const snap = { quote, at, seededAt: at };
       // 刚开盘、刚换日时上游给的可能还是上一场的报价，隔几分钟再要一次
       const behind = this.behindFxRoll(code, this.quotes.get(code)?.quote.open, quote.open);
-      if (behind || reopenedSince(snap, bars) !== null) this.reseedAt.set(code, at + RESEED_MS);
+      if (reopenedSince(snap, bars) !== null) this.reseedAt.set(code, at + RESEED_MS);
+      else if (behind) this.reseedAt.set(code, at + Math.max(RESEED_MS, ageOf(this.fxRoll.at) / 3)); // 越追越疏
       else this.reseedAt.delete(code);
       // 完整报价常比分钟线慢几分钟，直接换上去价格会往回跳
       this.publishQuote(code, withBars(snap, bars, barsAt), at);
@@ -770,7 +772,7 @@ export class Scheduler {
 
   /**
    * 外汇换日不停盘，从分钟线上看不出来，上游也没写明几点换。只能看今开：有一个变了，别的外汇马上跟着重取，
-   * 不然要等各自轮到，最长半小时还在按昨天的今开算涨跌。第二个也变了，就是真的换日，还给着旧今开的隔几分钟再要。
+   * 不然要等各自轮到，最长半小时还在按昨天的今开算涨跌。第二个也变了，就是真的换日，还给着旧今开的隔几分钟再要，越要越疏。
    *
    * 返回这个品种是不是还没跟上。
    */
@@ -780,12 +782,15 @@ export class Scheduler {
     const now = Date.now();
     const { at, real, waiting } = this.fxRoll;
     const changed = Number(before) !== Number(open);
-    if (now - at < FX_SETTLE_MS && waiting.has(code)) {
+    if (now - at < FX_ROLL_MS) {
+      if (!waiting.has(code)) return false;
       if (!changed) return real;
       waiting.delete(code);
-      if (!real) for (const c of waiting) if (!this.reseedAt.has(c)) this.reseedAt.set(c, now + RESEED_MS);
-      this.fxRoll.real = true;
-    } else if (changed && now - at >= FX_ROLL_MS) {
+      if (!real) {
+        for (const c of waiting) if (!this.reseedAt.has(c)) this.reseedAt.set(c, now + RESEED_MS);
+        this.fxRoll = { at: now, real: true, waiting };
+      }
+    } else if (changed) {
       const others = [...this.quotes.keys()].filter((c) => c !== code && isFx(c));
       this.fxRoll = { at: now, real: false, waiting: new Set(others) };
       for (const c of others) this.reseedAt.set(c, now);

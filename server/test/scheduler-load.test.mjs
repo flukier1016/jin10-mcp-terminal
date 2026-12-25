@@ -320,22 +320,24 @@ test('外汇换日不停盘：一个品种的今开变了，别的外汇几分�
   assert.ok(s.count('get_quote') - before <= FX.length + 6);
 });
 
-test('外汇换日时，排在最前面的几个上游慢十八分钟才给新的今开：每隔几分钟再要，不等到下一轮；今开真没变的不一直追', async (t) => {
+test('外汇换日时，有几个上游慢十八分钟、慢四十分钟才给新的今开：隔几分钟再要，越要越疏，不等到下一轮；今开真没变的，一小时后不再追', async (t) => {
   const slow = FX.slice(0, 4);
   const same = FX.at(-1);
-  const rolled = (code) => code !== same && Date.now() >= beijing(5) + (slow.includes(code) ? 18 * MIN : 0);
-  const s = await sim(t, { start: beijing(3), reply: fxQuotes((code) => (rolled(code) ? 100.5 : 100)) });
-  await s.advance(2 * HOUR, 5_000);
-  const before = s.count('get_quote');
-  const took = await minutesUntil(s, () => FX.every((c) => c === same || s.scheduler.quotes.get(c).quote.open === '100.50'), 60);
-  assert.ok(took <= 22, `换日后 ${took.toFixed(1)} 分钟才全部换新`);
-  assert.ok(s.count('get_quote') - before <= FX.length + 5 * (slow.length + 1) + 22);
+  // 起点错开，换日那一刻正好轮到谁就不一样：早发现和晚发现都要能追上
+  for (const [late, shift] of [[18, 0], [18, 10], [40, 0], [40, 15]]) {
+    const rolled = (code) => code !== same && Date.now() >= beijing(5) + (slow.includes(code) ? late * MIN : 0);
+    const s = await sim(t, { start: beijing(3) - shift * MIN, reply: fxQuotes((code) => (rolled(code) ? 100.5 : 100)) });
+    await s.advance(beijing(5) - Date.now(), 5_000);
+    const took = await minutesUntil(s, () => FX.every((c) => c === same || s.scheduler.quotes.get(c).quote.open === '100.50'), 60);
+    assert.ok(took <= late * (4 / 3) + 2, `上游慢 ${late} 分钟，换日后 ${took.toFixed(1)} 分钟才全部换新`);
 
-  await s.advance(10 * MIN, 5_000);
-  const settled = Date.now();
-  await s.advance(2 * HOUR, 5_000);
-  const chased = s.calls.filter((c) => c.tool === 'get_quote' && c.code === same && c.at > settled).length;
-  assert.ok(chased <= 5, `之后两小时又问了 ${chased} 次`);
+    await s.advance(beijing(6, 30) - Date.now(), 5_000);
+    const asked = (from, to) => s.calls.filter((c) => c.tool === 'get_quote' && c.code === same && c.at >= from && c.at < to).length;
+    assert.ok(asked(beijing(5), beijing(6, 30)) <= 12, `换日后一个半小时问了 ${asked(beijing(5), beijing(6, 30))} 次`);
+    await s.advance(2 * HOUR, 5_000);
+    assert.ok(asked(beijing(6, 30), Infinity) <= 3, `之后两小时又问了 ${asked(beijing(6, 30), Infinity)} 次`);
+    s.stop();
+  }
 });
 
 test('有个外汇品种的今开每次都不一样：整组重取一小时最多一次，不会把额度烧光', async (t) => {
