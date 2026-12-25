@@ -12,7 +12,7 @@ import type { ResearchMatrix } from './matrix/store.js';
 import type { Jin10Service } from './mcp/jin10.js';
 import type { WisburgService } from './mcp/wisburg.js';
 import { createApiRouter } from './routes/api.js';
-import { HttpError, errorHandler, guardWith, notFound, type Guard } from './routes/http.js';
+import { HttpError, errorHandler, guardWith, notFound } from './routes/http.js';
 import { createMatrixRouter } from './routes/matrix.js';
 import { createReportRouter } from './routes/report.js';
 import { createResearchRouter } from './routes/research.js';
@@ -49,13 +49,12 @@ export function createApp({ jin10, ledger, scheduler, bus, matrix, wisburg, webD
   app.use(express.json({ limit: '64kb' }));
 
   // 一个访客一天最多用掉手动查询额度的三分之一。两个上游各算各的账，主题页两边都查，两边都算
-  const guardFor = (budget: number): Guard => guardWith(new VisitorLimiter({ perDay: Math.max(1, Math.ceil(budget / 3)) }));
-  const guard = guardFor(ledger.budget * (config.quota.onDemandRatio || 1));
-  const wisburgGuard = guardFor(wisburg?.ledger.budget ?? 0);
-  const topicGuard: Guard = (req) => {
-    guard(req);
-    if (wisburg) wisburgGuard(req);
-  };
+  const limiterFor = (budget: number) => new VisitorLimiter({ perDay: Math.max(1, Math.ceil(budget / 3)) });
+  const jin10Limit = limiterFor(ledger.budget * (config.quota.onDemandRatio || 1));
+  const wisburgLimit = limiterFor(wisburg?.ledger.budget ?? 0);
+  const guard = guardWith(jin10Limit);
+  const wisburgGuard = guardWith(wisburgLimit);
+  const topicGuard = wisburg ? guardWith(jin10Limit, wisburgLimit) : guard;
 
   // 行情类接口的内容时刻在变，默认不许任何中间层缓存；需要缓存的路由自己改写
   app.use('/api', (_req, res, next) => {

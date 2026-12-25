@@ -34,7 +34,7 @@ async function setup(t) {
   const app = express();
   app.use(express.json());
   const guarded = [];
-  app.use('/api', createStreamRouter(bus, scheduler, (req) => guarded.push(req.ip)));
+  app.use('/api', createStreamRouter(bus, scheduler, (req) => { guarded.push(req.ip); return () => undefined; }));
   app.use(errorHandler(() => undefined));
   const base = await listen(t, app);
   const open = async (query) => {

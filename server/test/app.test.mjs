@@ -209,6 +209,35 @@ test('一个人一天最多用掉手动额度的三分之一：搜索、翻主�
   assert.equal((await get('/api/news/search?keyword=x', from('203.0.113.2'))).status, 200);
 });
 
+test('一次额度也没花掉的查询不算在访客头上：断网时、当天次数用完时点的都不算', async (t) => {
+  let down = true;
+  // 每人每天 9 次
+  const { get, ledger, count } = await site(t, { limit: 100, reply: () => { if (down) throw new McpTransportError('unreachable', '连不上'); } });
+  const me = from('203.0.113.1');
+  for (let i = 0; i < 5; i++) assert.equal((await get(`/api/flash/search?keyword=断${i}`, me)).status, 502);
+  down = false;
+  for (let i = 0; i < 90; i++) ledger.record('get_kline');
+  for (const { code } of UNIVERSE.slice(0, 5)) assert.equal((await get(`/api/kline/${code}`, me)).error.kind, 'rate_limit');
+  const before = count('search_flash');
+  const later = [];
+  for (let i = 0; i < 10; i++) later.push((await get(`/api/flash/search?keyword=${i}`, me)).status);
+  assert.deepEqual(later, [...Array(9).fill(200), 429]);
+  assert.equal(count('search_flash') - before, 9);
+});
+
+test('主题页两边的次数一起记：智堡那边用完被拦时，不白白扣掉金十的', async (t) => {
+  // 金十每人 9 次，智堡每人 34 次
+  const { get } = await site(t, { limit: 100, research: () => REPORTS });
+  const me = from('203.0.113.1');
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() });
+  const spend = async (url) => { t.mock.timers.tick(3_000); return (await get(url, me)).status; };
+  for (let i = 1; i <= 34; i++) assert.equal(await spend(`/api/research/feed?first=${i}`), 200);
+  for (let i = 0; i < 5; i++) assert.equal(await spend(`/api/topic/custom?q=词${i}`), 429);
+  const later = [];
+  for (let i = 0; i < 10; i++) later.push(await spend(`/api/flash/search?keyword=${i}`));
+  assert.deepEqual(later, [...Array(9).fill(200), 429]);
+});
+
 test('智堡按智堡自己的额度限人，不受金十的上限影响；猛刷同样会被拦', async (t) => {
   const asked = [];
   const { get } = await site(t, { limit: 10, research: (tool, args) => { asked.push(args); return REPORTS; } });

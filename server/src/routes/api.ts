@@ -4,7 +4,7 @@ import type { Scheduler } from '../core/scheduler.js';
 import { TtlCache } from '../core/cache.js';
 import { ASSET_LABEL, CORE_CODES, REGION_LABEL, UNIVERSE, parseCodes } from '../core/universe.js';
 import { config } from '../config.js';
-import { HttpError, badRequest, cursorOf, idOf, intOf, keywordOf, ok, oneOf, type Guard } from './http.js';
+import { HttpError, badRequest, charged, cursorOf, idOf, intOf, keywordOf, ok, oneOf, type Guard } from './http.js';
 
 /** 按需接口的缓存时长 —— 直接决定同样的浏览行为要烧掉多少额度。 */
 const TTL = {
@@ -35,10 +35,7 @@ export function createApiRouter({ jin10, scheduler, guard, log, wisburg, matrix 
 
   /** 缓存里没有才真的调用，也只有这时才算访客的一次额度。 */
   const cached = <T>(req: Request, key: string, ttl: number, load: () => Promise<T>): Promise<T> =>
-    cache.wrap(key, ttl, async () => {
-      guard(req);
-      return load();
-    });
+    cache.wrap(key, ttl, () => charged(guard, req, load));
 
   /** 上游断了服务本身仍是活的，页面照样能打开，所以始终返回 200，连接情况写在 upstream 里。 */
   router.get('/health', (_req, res) => {

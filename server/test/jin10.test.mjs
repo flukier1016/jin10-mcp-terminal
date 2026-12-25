@@ -236,3 +236,11 @@ test('上游把地址、路径或密钥写进业务错误时，对外换成通�
   }
   assert.equal(toPublicError(new McpToolError('get_quote', 'XAUUSD 暂无报价（错误码 1003）')).message, 'XAUUSD 暂无报价（错误码 1003）');
 });
+
+test('再长、再怪的上游报错也很快处理完，截断时不把表情切成两半', () => {
+  const start = performance.now();
+  for (const text of ['a.'.repeat(100_000), 'a-'.repeat(100_000), 'x '.repeat(100_000)]) assert.ok(toPublicError(new McpToolError('get_quote', text)).message.length <= 201);
+  assert.ok(performance.now() - start < 500, `用了 ${Math.round(performance.now() - start)} 毫秒`);
+  const { message } = toPublicError(new McpToolError('get_quote', `${'长'.repeat(199)}📈📈`));
+  assert.equal(message, `${'长'.repeat(199)}…`);
+});

@@ -3,7 +3,7 @@ import type { FetchOptions, Jin10Service } from '../mcp/jin10.js';
 import { beijingDayKey, type QuotaLedger } from './quota.js';
 import type { StreamBus } from './bus.js';
 import { McpProtocolError, McpRateLimitError, McpToolError, McpTransportError } from '../mcp/client.js';
-import { toPublicError } from './errors.js';
+import { spentNothing, toPublicError } from './errors.js';
 import { flashKey, mergeLatest, pageBefore, takeFresh, unbroken } from './feed.js';
 import { quoteFromBars, reopenedSince, withBars, type QuoteSnapshot } from './price.js';
 import { parseTime } from './time.js';
@@ -581,9 +581,9 @@ export class Scheduler {
   /**
    * 访客要看某个品种的报价：有轮询维护的快照就直接给，没有才动用一次额度。
    *
-   * @param admit 真要花额度之前调用一次，用来给访客限速；抛错就不取了。
+   * @param admit 真要花额度之前调用一次，用来给访客限速；抛错就不取了。返回的函数用来退还这一次。
    */
-  async quote(code: string, admit?: () => void): Promise<QuoteSnapshot> {
+  async quote(code: string, admit?: Admit): Promise<QuoteSnapshot> {
     const snap = this.quotes.get(code);
     const maintained = !this.idle() && this.targetCodes().includes(code);
     if (snap && (maintained || ageOf(snap.at) < UNCOVERED_FRESH_MS)) return snap;
@@ -591,14 +591,14 @@ export class Scheduler {
   }
 
   /** 访客要看某个品种的分钟线：和轮询共用同一份快照，够新就不再取。 */
-  async kline(code: string, admit?: () => void): Promise<KlineSnapshot> {
+  async kline(code: string, admit?: Admit): Promise<KlineSnapshot> {
     const snap = this.klines.get(code);
     if (snap && this.chartAge(code) < KLINE_FRESH_MS) return snap;
     return this.onDemand('kline', code, snap, admit, () => this.fetchKline(code, { onDemand: true }));
   }
 
   /** 访客打开了一张图表：不等轮询，马上取一份推过去。被限速拦下也不要紧，轮询一分钟左右就会补到。 */
-  openChart(code: string, admit?: () => void): void {
+  openChart(code: string, admit?: Admit): void {
     if (!this.stopped && this.pollable(code)) void this.kline(code, admit).catch(() => undefined);
   }
 
@@ -606,7 +606,7 @@ export class Scheduler {
    * 访客加了内置之外的品种：不等轮到，马上一个个取报价，算在他头上。被限速拦下也不要紧，过几分钟会轮到。
    * 内置的不用管，本来就一直在取。
    */
-  async openQuotes(codes: string[], admit?: () => void): Promise<void> {
+  async openQuotes(codes: string[], admit?: Admit): Promise<void> {
     for (const code of codes) {
       if (this.stopped || isOurs(code) || !this.pollable(code)) continue;
       if (ageOf(this.quotes.get(code)?.seededAt) < GUEST_FRESH_MS) continue;
@@ -619,15 +619,17 @@ export class Scheduler {
     kind: 'quote' | 'kline',
     code: string,
     stale: T | undefined,
-    admit: (() => void) | undefined,
+    admit: Admit | undefined,
     fetch: () => Promise<T>,
   ): Promise<T> {
+    let refund: (() => void) | undefined;
     try {
       const rest = this.benched.get(`${kind}:${code}`);
       if (rest && rest.until > Date.now()) throw rest.err;
-      if (!this.inflight.has(`${kind}:${code}`)) admit?.();
+      if (!this.inflight.has(`${kind}:${code}`)) refund = admit?.();
       return await fetch();
     } catch (err) {
+      if (spentNothing(err)) refund?.();
       if (stale !== undefined) return stale;
       throw err;
     }
@@ -908,6 +910,9 @@ export class Scheduler {
 }
 
 export type Coverage = ReturnType<Scheduler['coverage']>;
+
+/** 把一次手动取数记在访客头上，超限就抛错；返回的函数用来退还。 */
+export type Admit = () => () => void;
 
 /** 内置的和配置里写明的品种，有没有人看都在轮询；其余是访客自己加进来的。 */
 const isOurs = (code: string): boolean => INSTRUMENT_BY_CODE.has(code) || config.watchlist.includes(code);

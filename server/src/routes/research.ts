@@ -2,7 +2,7 @@ import { Router, type Request } from 'express';
 import { CATEGORY_LABEL, WISBURG_TOOLS, type ListArgs, type ReportCategory, type WisburgService } from '../mcp/wisburg.js';
 import { TtlCache } from '../core/cache.js';
 import type { QuotaLedger } from '../core/quota.js';
-import { badRequest, cursorOf, intOf, keywordOf, ok, type Guard } from './http.js';
+import { badRequest, charged, cursorOf, intOf, keywordOf, ok, type Guard } from './http.js';
 
 const TTL = { list: 90_000, search: 5 * 60_000, detail: 30 * 60_000 } as const;
 const CATEGORIES = Object.keys(CATEGORY_LABEL) as ReportCategory[];
@@ -14,10 +14,7 @@ export function createResearchRouter(wisburg: WisburgService, ledger: QuotaLedge
 
   /** 缓存里没有才真的调用，也只有这时才算访客的一次额度。 */
   const cached = <T>(req: Request, key: string, ttl: number, load: () => Promise<T>): Promise<T> =>
-    cache.wrap(key, ttl, async () => {
-      guard(req);
-      return load();
-    });
+    cache.wrap(key, ttl, () => charged(guard, req, load));
 
   const list = (name: string, load: (args: ListArgs) => Promise<unknown>) => async (req: Request) => {
     const args = listArgs(req);

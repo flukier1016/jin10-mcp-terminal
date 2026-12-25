@@ -37,9 +37,30 @@ test('记录的访客数有上限，先忘掉最久没来的', () => {
   assert.equal(limiter.size, 3);
 });
 
-test('同一户 IPv6 换地址后缀仍算同一个访客', () => {
-  assert.equal(visitorOf({ ip: '2001:db8:1:2:aaaa::1' }), visitorOf({ ip: '2001:db8:1:2:bbbb:cccc:dddd:eeee' }));
-  assert.notEqual(visitorOf({ ip: '2001:db8:1:2::1' }), visitorOf({ ip: '2001:db8:1:3::1' }));
-  assert.equal(visitorOf({ ip: '::ffff:203.0.113.9' }), '203.0.113.9');
+test('退还一次：当天的次数补回来，点得太快照样要等', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: beijing(9) });
+  const limiter = new VisitorLimiter({ perDay: 2, burst: 4, refillMs: 1_000 });
+  for (let i = 0; i < 4; i++) {
+    assert.equal(limiter.take('a'), 0, `第 ${i + 1} 次`);
+    limiter.giveBack('a');
+  }
+  assert.equal(limiter.take('a'), 1_000);
+  t.mock.timers.tick(5_000);
+  assert.deepEqual([1, 2, 3].map(() => limiter.take('a')), [0, 0, Infinity]);
+  limiter.giveBack('没来过');
+  assert.equal(limiter.size, 1);
+});
+
+test('同一户 IPv6 换地址后缀、换子网段仍算同一个访客', () => {
+  const same = (...ips) => assert.equal(new Set(ips.map((ip) => visitorOf({ ip }))).size, 1, ips.join(' '));
+  same('2001:db8:1:200:aaaa::1', '2001:db8:1:200:bbbb:cccc:dddd:eeee', '2001:db8:1:2ff::1', '2001:0DB8:0001:0200::1');
+  same('2001:db8::1', '2001:db8:0:0:1:2:3:4', '2001:db8:0:ff::');
+  assert.notEqual(visitorOf({ ip: '2001:db8:1:200::1' }), visitorOf({ ip: '2001:db8:1:300::1' }));
+  assert.notEqual(visitorOf({ ip: '::1' }), visitorOf({ ip: '2001:db8::1' }));
+});
+
+test('有的代理在地址后面带端口：每次连接端口都不同，不能算成新的访客', () => {
+  for (const ip of ['203.0.113.9', '203.0.113.9:51234', '::ffff:203.0.113.9', '[::ffff:203.0.113.9]:443']) assert.equal(visitorOf({ ip }), '203.0.113.9', ip);
+  assert.equal(visitorOf({ ip: '[2001:db8:1:200::1]:51234' }), visitorOf({ ip: '2001:db8:1:200::1' }));
   assert.equal(visitorOf({ ip: undefined }), 'unknown');
 });

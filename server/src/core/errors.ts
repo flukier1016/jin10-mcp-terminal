@@ -1,3 +1,4 @@
+import { clip } from './text.js';
 import {
   McpAuthError,
   McpProtocolError,
@@ -24,10 +25,10 @@ export interface PublicError {
  */
 export function toPublicError(err: unknown): PublicError {
   if (err instanceof McpRateLimitError) {
-    return { status: 429, kind: 'rate_limit', tool: err.tool, message: clip(err.detail) };
+    return { status: 429, kind: 'rate_limit', tool: err.tool, message: presentable(err.detail) };
   }
   if (err instanceof McpToolError) {
-    return { status: 502, kind: 'tool', tool: err.tool, message: clip(err.detail) };
+    return { status: 502, kind: 'tool', tool: err.tool, message: presentable(err.detail) };
   }
   if (err instanceof McpProtocolError) {
     return { status: 502, kind: 'protocol', message: '数据源拒绝了这次请求' };
@@ -59,7 +60,12 @@ const INTERNAL_DETAIL = new RegExp(
   'i',
 );
 
-function clip(text: string): string {
-  if (INTERNAL_DETAIL.test(text)) return '数据源返回了一个错误，请稍后再试';
-  return text.length > 200 ? `${text.slice(0, 200)}…` : text;
+/** 只给人看前 200 个字，所以也只查开头这一段：上面的规则逐字回溯，几万字的报错会卡住整个服务。 */
+function presentable(text: string): string {
+  return INTERNAL_DETAIL.test(text.slice(0, 1_000)) ? '数据源返回了一个错误，请稍后再试' : clip(text, 200);
+}
+
+/** 失败的这一次有没有花掉上游的额度：次数本来就不够，或根本没连上，都不算。 */
+export function spentNothing(err: unknown): boolean {
+  return err instanceof McpRateLimitError || (err instanceof McpTransportError && err.kind === 'unreachable');
 }

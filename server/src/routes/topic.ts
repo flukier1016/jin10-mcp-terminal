@@ -13,7 +13,7 @@ import {
   extractCompanies,
   type CompanyFacet,
 } from '../core/topics.js';
-import { keywordOf, notFound, ok, type Guard } from './http.js';
+import { charged, keywordOf, notFound, ok, type Guard } from './http.js';
 
 /** 合并时间线里的一条，来源用 source 区分。 */
 interface TimelineItem {
@@ -75,8 +75,7 @@ export function createTopicRouter(
   /** 同一个词只搜一次；残缺的结果缩短有效期。 */
   const cached = async <T extends { missing: string[] }>(req: Request, key: string, ttl: number, load: () => Promise<T>) => {
     const data = await cache.wrap(key, ttl, async () => {
-      guard(req);
-      const fresh = await load();
+      const fresh = await charged(guard, req, load);
       return { ...fresh, at: Date.now() };
     });
     if (data.missing.length && Date.now() - data.at < TTL.partial) cache.set(key, data, TTL.partial - (Date.now() - data.at));

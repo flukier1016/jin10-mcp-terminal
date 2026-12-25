@@ -57,6 +57,12 @@ export class VisitorLimiter {
     return 0;
   }
 
+  /** 退还一次：最后没花到上游的额度，当天的次数就不该少。点得太快还是要等。 */
+  giveBack(id: string): void {
+    const visitor = this.visitors.get(id);
+    if (visitor?.used) visitor.used -= 1;
+  }
+
   get size(): number {
     return this.visitors.size;
   }

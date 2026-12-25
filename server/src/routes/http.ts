@@ -1,5 +1,6 @@
+import { isIPv6 } from 'node:net';
 import type { ErrorRequestHandler, Request } from 'express';
-import { toPublicError, type PublicError } from '../core/errors.js';
+import { spentNothing, toPublicError, type PublicError } from '../core/errors.js';
 import type { VisitorLimiter } from '../core/limiter.js';
 
 /** 各路由共用的响应格式、参数校验和错误出口。 */
@@ -112,21 +113,49 @@ export function oneOf<T extends string>(raw: unknown, allowed: readonly T[], fal
 
 // ── 访客限速 ────────────────────────────────────────────────────
 
-/** 同一个访客的标识：IPv4 用整个地址；IPv6 一户通常有整段 /64，按前四组算。 */
+/** 同一个访客的标识：IPv4 用整个地址；IPv6 一户能分到整段 /56，随便换后缀，所以按这一段算。有的代理会在地址后面带上端口。 */
 export function visitorOf(req: Pick<Request, 'ip'>): string {
-  const ip = (req.ip ?? '').replace(/^::ffff:(?=\d+\.)/i, '');
-  if (!ip.includes(':')) return ip || 'unknown';
-  const head = ip.split('::')[0]!.split(':').filter(Boolean);
-  return [...head, '0', '0', '0', '0'].slice(0, 4).join(':');
+  const ip = (req.ip ?? '')
+    .replace(/^\[(.+)\](?::\d+)?$/, '$1')
+    .replace(/^::ffff:(?=\d+\.)/i, '')
+    .replace(/^(\d+(?:\.\d+){3}):\d+$/, '$1');
+  if (!isIPv6(ip)) return ip || 'unknown';
+  const [head = [], tail = []] = ip.split('::').map((part) => part.split(':').filter(Boolean));
+  const zeros = Array<string>(Math.max(0, 8 - head.length - tail.length)).fill('0');
+  const groups = [...head, ...zeros, ...tail].slice(0, 4).map((group) => Number.parseInt(group, 16));
+  return [...groups.slice(0, 3), groups[3]! >> 8].map((group) => group.toString(16)).join(':');
 }
 
-/** 在真正动用上游额度之前调用；超限时抛 429。 */
-export type Guard = (req: Pick<Request, 'ip'>) => void;
+/** 在真正动用上游额度之前调用，超限时抛 429。返回的函数用来退还这一次。 */
+export type Guard = (req: Pick<Request, 'ip'>) => () => void;
 
-export function guardWith(limiter: VisitorLimiter): Guard {
+/** 查一次要用到几个上游，就每个都记一次；有一个超限，已经记的退回去。 */
+export function guardWith(...limiters: VisitorLimiter[]): Guard {
   return (req) => {
-    const wait = limiter.take(visitorOf(req));
-    if (wait === Infinity) throw new HttpError(429, 'busy', '你今天的手动查询次数已用完，常规刷新不受影响');
-    if (wait > 0) throw new HttpError(429, 'busy', '操作太快了，请稍等几秒再试', Math.ceil(wait / 1000));
+    const visitor = visitorOf(req);
+    const taken: VisitorLimiter[] = [];
+    const refund = () => taken.forEach((limiter) => limiter.giveBack(visitor));
+    for (const limiter of limiters) {
+      const wait = limiter.take(visitor);
+      if (!wait) {
+        taken.push(limiter);
+        continue;
+      }
+      refund();
+      if (wait === Infinity) throw new HttpError(429, 'busy', '你今天的手动查询次数已用完，常规刷新不受影响');
+      throw new HttpError(429, 'busy', '操作太快了，请稍等几秒再试', Math.ceil(wait / 1000));
+    }
+    return refund;
   };
+}
+
+/** 记在访客头上再去取；最后一次额度也没花掉，就退还给他。 */
+export async function charged<T>(guard: Guard, req: Request, load: () => Promise<T>): Promise<T> {
+  const refund = guard(req);
+  try {
+    return await load();
+  } catch (err) {
+    if (spentNothing(err)) refund();
+    throw err;
+  }
 }

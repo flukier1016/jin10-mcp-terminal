@@ -3,7 +3,7 @@ import type { Scheduler } from '../core/scheduler.js';
 import type { WisburgService } from '../mcp/wisburg.js';
 import { buildReport, renderHtml, renderMarkdown, bjFileStamp } from '../core/report.js';
 import { TtlCache } from '../core/cache.js';
-import { flagOf, intOf, oneOf, type Guard } from './http.js';
+import { charged, flagOf, intOf, oneOf, type Guard } from './http.js';
 
 const RESEARCH_TTL = 180_000;
 
@@ -27,10 +27,7 @@ export function createReportRouter(scheduler: Scheduler, wisburg: WisburgService
 
     if (flagOf(req.query.research) && wisburg) {
       const cached = <T>(key: string, load: () => Promise<T>) =>
-        cache.wrap(key, RESEARCH_TTL, async () => {
-          guard(req);
-          return load();
-        });
+        cache.wrap(key, RESEARCH_TTL, () => charged(guard, req, load));
       // 智堡拿不到不影响报告主体，但要在报告里写明少了哪一块
       const [feed, daily] = await Promise.allSettled([
         cached('feed', () => wisburg.listFeed({ first: 8 })),
