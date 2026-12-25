@@ -1,8 +1,11 @@
 import '../test-support/env.mjs';
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import express from 'express';
 
 import { buildReport, renderHtml, renderMarkdown } from '../dist/core/report.js';
+import { createReportRouter } from '../dist/routes/report.js';
+import { listen } from '../test-support/http.mjs';
 import { beijing } from '../test-support/sim.mjs';
 
 const NOW = beijing(14, 30);
@@ -70,6 +73,105 @@ test('正文里的标签和特殊字符：网页里不会被执行，Markdown �
   const calendarRow = md.split('\n').find((l) => l.startsWith('|') && l.includes('突发'));
   assert.equal(calendarRow.replace(/\\\|/g, '').split('|').length, md.split('\n').find((l) => l.includes('时间') && l.startsWith('|')).split('|').length);
   assert.match(md, /\[正常\]\(https:\/\/x\.example\/a_%28b%29\)/);
+});
+
+test('Markdown 解码完才转义：藏在实体里的标签不会复活，正文自带的链接只放行 http 和 https', (t) => {
+  const cases = [
+    ['&lt;img src=x onerror=alert(1)&gt;一次编码', '&lt;img src=x onerror=alert(1)>一次编码'],
+    ['&amp;lt;img src=x onerror=alert(1)&amp;gt;两次编码', '&amp;lt;img src=x onerror=alert(1)&amp;gt;两次编码'],
+    ['详见[公告](javascript:alert(2))', '详见\\[公告\\](javascript:alert(2))'],
+    ['详见&#91;公告](data:text/html,1)', '详见\\[公告\\](data:text/html,1)'],
+    ['详见[公告](https://x.example/a?b=1)全文', '详见[公告](https://x.example/a?b=1)全文'],
+    ['![图](https://evil.example/p.png)配图', '配图'],
+    ['若收益率<3.5%，减仓；若>4.5%，加仓', '若收益率<3.5%，减仓；若>4.5%，加仓'],
+    ['利率<Fed目标>预期', '利率&lt;Fed目标>预期'],
+    ['&ldquo;引号&rdquo;&mdash;&#8226;&#x27;', '“引号”—•\''],
+    ['第一点<br>第二点</li><li>第三点', '第一点 第二点 第三点'],
+    ['*星号*、_下划线_、3%~5%和2%~4%', '\\*星号\\*、\\_下划线\\_、3%\\~5%和2%\\~4%'],
+  ];
+  const { html, md } = report(t, { flashes: cases.map(([content]) => ({ content, time: '2026-12-25T14:20:00+08:00', url: '' })) });
+  const lines = md.split('\n').filter((line) => line.startsWith('- `14:20` ')).map((line) => line.slice(10));
+  assert.deepEqual(lines, cases.map(([, expected]) => expected));
+  assert.match(html, /<\/time>&lt;img src=x onerror=alert\(1\)&gt;一次编码<\/li>/);
+  assert.match(html, /<\/time>利率&lt;Fed目标&gt;预期<\/li>/);
+  assert.match(html, /<\/time>第一点 第二点 第三点<\/li>/);
+});
+
+test('品种名和标题里的语法字符：两种格式都转义，表格不会多出一格', (t) => {
+  const name = 'A|B\\|C <i>"黄金"</i>&lt;b&gt;';
+  const { html, md } = report(t, {
+    quotes: [quote('XAUUSD', '1.00', { name }), quote('USOIL', '-1.00', { name })],
+    news: [{ id: '1', title: '1. [标题]*重点*<svg/onload=alert(1)>', introduction: '# 不是标题', time: '2026-12-25T14:00:00+08:00', url: 'https://x.example/a' }],
+  });
+  const escaped = 'A\\|B\\\\\\|C "黄金"&lt;b>';
+  assert.ok(md.includes(`| 涨 | ${escaped} | 101 | **+1.00%** |`) && md.includes(`| 跌 | ${escaped} | 101 | **-1.00%** |`), md);
+  assert.ok(md.includes(`| ${escaped} | \`XAUUSD\` | 101 | 100 | 102 | 99 | 1 | +1.00% | 0秒前 |`));
+  assert.ok(md.includes('- **[1\\. \\[标题\\]\\*重点\\*&lt;svg/onload=alert(1)>](https://x.example/a)**　`14:00`\n  \\# 不是标题'));
+  assert.doesNotMatch(html, /<i>|<svg/);
+  assert.match(html, /<td>A\|B\\\|C &lt;i&gt;&quot;黄金&quot;/);
+});
+
+test('今开、最高、最低、涨跌额还不知道时写“—”，和涨跌幅的口径一致', (t) => {
+  const { html, md } = report(t, { quotes: [quote('XAUUSD', '', { name: '黄金', open: '', high: '', low: '', ups_price: '' })] });
+  assert.ok(md.includes('| 黄金 | `XAUUSD` | 101 | — | — | — | — | — | 0秒前 |'));
+  const row = /<tr>\s*<td>黄金<\/td>[\s\S]*?<\/tr>/.exec(html)[0];
+  assert.deepEqual([...row.matchAll(/<td[^>]*>(?:<b>)?([^<]*)/g)].map((m) => m[1]), ['黄金', 'XAUUSD', '101', '—', '—', '—', '—', '—', '0秒前']);
+});
+
+test('涨跌幅四舍五入后是零就写“0.00%”，不带正负号、箭头和涨跌色', (t) => {
+  const { data, html, md } = report(t, { quotes: [quote('XAUUSD', '0.01'), quote('XAGUSD', '-0.01'), quote('XPTUSD', '-0.01'), quote('USOIL', '0.00'), quote('UKOIL', '-0.00')] });
+  assert.ok(data.assets.some((g) => g.avg < 0 && g.avg > -0.005), '要有一组的平均值舍入后才是零');
+  for (const out of [html, md]) {
+    assert.match(out, /0\.00%/);
+    assert.doesNotMatch(out, /[+-]0\.00%/);
+  }
+  assert.doesNotMatch(md, /[▲▼] 0\.00%/);
+  assert.doesNotMatch(html, /class="[^"]*\b(?:up|down)"><b>0\.00%/);
+});
+
+test('不是当天的快讯和资讯带上日期，当天的只写钟点', (t) => {
+  const at = (time) => ({ content: `快讯 ${time}`, time, url: '' });
+  const { html, md } = report(t, {
+    flashes: [at('2026-12-25T00:01:00+08:00'), at('2026-12-24T23:50:00+08:00')],
+    news: [{ id: '1', title: '资讯', introduction: '', time: '2026-12-22T14:00:00+08:00', url: '' }],
+    research: { daily: [{ title: '日报', time: '2026-12-24T18:00:00+08:00' }], feed: [{ title: '研报', time: '2026-12-25T09:00:00+08:00', summary: '' }], missing: [] },
+  });
+  assert.deepEqual([...md.matchAll(/`((?:\d\d-\d\d )?\d\d:\d\d)`/g)].map((m) => m[1]), ['00:01', '12-24 23:50', '12-22 14:00', '12-24 18:00', '09:00']);
+  assert.deepEqual([...html.matchAll(/<time>([^<]*)<\/time>/g)].map((m) => m[1]), ['00:01', '12-24 23:50', '12-22 14:00', '12-24 18:00', '09:00']);
+});
+
+test('领涨领跌和多头占比：平盘不进榜，没有涨跌幅的不计入分母', (t) => {
+  const pcts = { XAUUSD: '0.50', XAGUSD: '3.10', USOIL: '-2.00', UKOIL: '1.20', EURUSD: '0.00', USDJPY: '-0.30', GBPUSD: '0.10', USDCNH: '', SPX: '2.40', DJI: '0.90', HSI: '-4.50' };
+  const { data, md } = report(t, { quotes: Object.entries(pcts).map(([code, pct]) => quote(code, pct)) });
+  const { bullPct, ...counts } = data.breadth;
+  assert.deepEqual(counts, { up: 6, down: 3, flat: 1, total: 10 });
+  assert.equal(Math.round(bullPct), 60);
+  assert.deepEqual(data.movers.top.map((r) => r.code), ['XAGUSD', 'SPX', 'UKOIL', 'DJI', 'XAUUSD']);
+  assert.deepEqual(data.movers.bottom.map((r) => r.code), ['HSI', 'USOIL', 'USDJPY']);
+  assert.match(md, /6 涨 \/ 1 平 \/ 3 跌（共 10 个品种），多头占比 \*\*60%\*\*/);
+});
+
+test('/api/report：网页、Markdown、JSON 三种格式都能导出，类型和文件名对得上', async (t) => {
+  const now = Date.now();
+  const scheduler = {
+    quotes: new Map([quote('XAUUSD', '1.00', { name: '现货黄金' })].map(([code, snap]) => [code, { ...snap, at: now }])),
+    flashes: [{ content: '一条快讯', time: new Date(now).toISOString(), url: '' }], news: [], calendar: [],
+    coverage: () => ({ scope: 'full', codes: 33, coreCodes: 9, charts: 0, coreCycleMs: 300_000, cycleMs: 600_000, quoteIntervalMs: 64_000, klineIntervalMs: 64_000, dailyCalls: 2_700 }),
+  };
+  const base = await listen(t, express().use('/api', createReportRouter(scheduler, null, () => {})));
+  for (const [format, type, ext, body] of [
+    ['html', 'text/html', 'html', /^<!doctype html>[\s\S]*现货黄金[\s\S]*一条快讯/],
+    ['md', 'text/markdown', 'md', /^# 市场日报 · \d{4}-\d\d-\d\d\n[\s\S]*现货黄金[\s\S]*一条快讯/],
+    ['json', 'application/json', 'json', /^\{"ok":true,"data":\{[\s\S]*现货黄金/],
+  ]) {
+    const res = await fetch(`${base}/api/report?format=${format}`);
+    assert.equal(res.status, 200, format);
+    assert.ok(res.headers.get('content-type').startsWith(type), format);
+    assert.match(res.headers.get('content-disposition'), new RegExp(`^inline; filename="market-report-[\\d-]+\\.${ext}"`));
+    assert.match(await res.text(), body);
+  }
+  const download = await fetch(`${base}/api/report?format=md&download=1`);
+  assert.match(download.headers.get('content-disposition'), /^attachment;/);
 });
 
 test('“影响较小”不标涨跌色；利多、利空各归各', (t) => {

@@ -2,6 +2,7 @@ import type { Scheduler } from './scheduler.js';
 import { ASSET_LABEL, INSTRUMENT_BY_CODE, REGION_LABEL, UNIVERSE, type AssetClass, type Region } from './universe.js';
 import type { CalendarEvent, FlashItem, NewsItem } from '../types.js';
 import type { WisburgItem } from '../mcp/wisburg.js';
+import { HTML_TAG } from './html.js';
 import { parseTime } from './time.js';
 
 /**
@@ -167,27 +168,48 @@ export function buildReport(scheduler: Scheduler, opts: ReportOptions = {}): Rep
 
 // ── 渲染 ────────────────────────────────────────────────────────
 
-const pct = (v: number | null): string => (v === null ? '—' : `${v > 0 ? '+' : ''}${v.toFixed(2)}%`);
-const arrow = (v: number | null): string => (v === null ? '·' : v > 0 ? '▲' : v < 0 ? '▼' : '—');
+/** 四舍五入后是零就是持平：不写“+0.00%”“-0.00%”，箭头和颜色也跟着走。 */
+const shown = (v: number | null): number | null => (v === null ? null : Number(v.toFixed(2)) || 0);
+const pct = (v: number | null): string => {
+  const n = shown(v);
+  return n === null ? '—' : `${n > 0 ? '+' : ''}${n.toFixed(2)}%`;
+};
+const trend = <T>(v: number | null, up: T, down: T, flat: T, unknown: T): T => {
+  const n = shown(v);
+  return n === null ? unknown : n > 0 ? up : n < 0 ? down : flat;
+};
+const arrow = (v: number | null): string => trend(v, '▲', '▼', '—', '·');
 const dash = (v: string | null | undefined): string => (v === null || v === undefined || v === '' ? '—' : v);
-/** 上游偶尔给出认不出的时间；宁可显示占位，也不能让整份报告生成失败。 */
-const hm = (raw: string): string => {
+/**
+ * 报告当天的只写钟点，别的日子带上日期：零点刚过出的报告里，昨晚的快讯只写 23:50 会被看成今天的。
+ * 上游偶尔给出认不出的时间；宁可显示占位，也不能让整份报告生成失败。
+ */
+const when = (raw: string, d: ReportData): string => {
   const at = parseTime(raw);
-  return Number.isFinite(at) ? bjStamp(at).slice(11, 16) : '--:--';
+  if (!Number.isFinite(at)) return '--:--';
+  const stamp = bjStamp(at);
+  return stamp.slice(stamp.slice(0, 10) === d.bjStamp.slice(0, 10) ? 11 : 5, 16);
 };
 const stars = (n: number): string => '★'.repeat(Math.max(0, Math.min(5, n)));
 
-/** 快讯正文里偶尔夹着 <b>、<br/> 这类标签，报告里只要文字。 */
-const ENTITIES: Record<string, string> = { nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', '#39': "'" };
+const ENTITIES: Record<string, string> = {
+  nbsp: ' ', amp: '&', lt: '<', gt: '>', quot: '"', apos: "'",
+  ldquo: '“', rdquo: '”', lsquo: '‘', rsquo: '’', mdash: '—', ndash: '–', hellip: '…', middot: '·',
+};
+/** 快讯正文里偶尔夹着 <b>、<br/>、&nbsp; 和 Markdown 图片，报告里只要文字。结果还没有转义，不能直接写进报告。 */
 const plain = (text: string): string =>
   text
-    .replace(/<br\s*\/?>|<\/p>/gi, ' ')
-    .replace(/<\/?[a-z][^<>]*>/gi, '')
-    .replace(/&(nbsp|amp|lt|gt|quot|#39);/g, (_, name: string) => ENTITIES[name]!)
+    .replace(/<br\s*\/?>|<\/(?:p|div|li|tr|td|th|h[1-6])\s*>/gi, ' ')
+    .replace(HTML_TAG, '')
+    .replace(/&(?:#(\d{1,7})|#x([\da-f]{1,6})|(\w{2,6}));/gi, (raw, dec?: string, hex?: string, name?: string) => {
+      const code = dec ? Number(dec) : parseInt(hex ?? '', 16);
+      return name ? (ENTITIES[name.toLowerCase()] ?? raw) : code <= 0x10ffff ? String.fromCodePoint(code) : raw;
+    })
+    .replace(/!\[[^[\]]*]\([^()\s]*\)/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
 
-const webUrl = (url: string | undefined): string => (url && /^https?:\/\/[^\s<>"]+$/i.test(url) ? url : '');
+const webUrl = (url: string | undefined): string => (url && /^https?:\/\/[^\s<>"\\]+$/i.test(url) ? url : '');
 
 /** “利多”才算涨，“利空”才算跌，其余（如“影响较小”）不带方向。 */
 const affectClass = (text: string): string => (/利多|利好/.test(text) ? 'up' : /利空/.test(text) ? 'down' : 'flat');
@@ -207,12 +229,28 @@ function ageText(ms: number): string {
   return `${Math.floor(s / 3600)}小时前`;
 }
 
+/** 把纯文字写进 Markdown：会被当成语法的字符都转义（“3%~5%”里的波浪号会变成删除线），“收益率<3.5%”这种不会误认的保持原样。 */
+const escapeMd = (s: string): string =>
+  s
+    .replace(/[\\`*_~[\]]/g, '\\$&')
+    .replace(/&(?=#?\w+;)/g, '&amp;')
+    .replace(/<(?=[a-z/!?])/gi, '&lt;')
+    .replace(/^(\d{1,9}(?=[.)]\s)|(?=#{1,6}\s|[-+]\s|>))/, '$1\\');
+
+/** 正文自带的链接只放行 http 和 https；javascript: 之类的不当链接，原样写成文字。 */
+const md = (text: string): string =>
+  text
+    .split(/\[([^[\]]+)]\((https?:\/\/[^\s()<>"|\\]+)\)/i)
+    .map((part, i) => (i % 3 === 0 ? escapeMd(part) : i % 3 === 1 ? `[${escapeMd(part)}](` : `${part})`))
+    .join('');
+
 /** Markdown —— 可直接粘进微信/邮件/笔记。 */
 export function renderMarkdown(d: ReportData): string {
   const L: string[] = [];
   const next = numbering();
-  // 表格里的竖线会把一格拆成两格；列表项里的换行会断成新段落
-  const text = (s: string) => plain(s).replace(/\|/g, '\\|');
+  const text = (s: string) => md(plain(s));
+  // 表格里的竖线会把一格拆成两格
+  const cell = (s: string | null | undefined) => md(dash(plain(s ?? ''))).replace(/\|/g, '\\|');
 
   L.push(`# 市场日报 · ${d.bjStamp.slice(0, 10)}`);
   L.push('');
@@ -248,8 +286,8 @@ export function renderMarkdown(d: ReportData): string {
   L.push('');
   L.push('| | 品种 | 最新价 | 涨跌幅 |');
   L.push('| --- | --- | ---: | ---: |');
-  for (const r of d.movers.top) L.push(`| 涨 | ${text(r.name)} | ${r.close} | **${pct(r.pct)}** |`);
-  for (const r of d.movers.bottom) L.push(`| 跌 | ${text(r.name)} | ${r.close} | **${pct(r.pct)}** |`);
+  for (const r of d.movers.top) L.push(`| 涨 | ${cell(r.name)} | ${cell(r.close)} | **${pct(r.pct)}** |`);
+  for (const r of d.movers.bottom) L.push(`| 跌 | ${cell(r.name)} | ${cell(r.close)} | **${pct(r.pct)}** |`);
   L.push('');
 
   L.push(`## ${next()}、行情明细`);
@@ -262,7 +300,7 @@ export function renderMarkdown(d: ReportData): string {
     L.push('| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |');
     for (const r of g.rows) {
       L.push(
-        `| ${text(r.name)} | \`${r.code}\` | ${r.close} | ${r.open} | ${r.high} | ${r.low} | ${r.delta} | ${pct(r.pct)} | ${ageText(r.ageMs)} |`,
+        `| ${cell(r.name)} | \`${r.code}\` | ${[r.close, r.open, r.high, r.low, r.delta].map(cell).join(' | ')} | ${pct(r.pct)} | ${ageText(r.ageMs)} |`,
       );
     }
     L.push('');
@@ -281,7 +319,7 @@ export function renderMarkdown(d: ReportData): string {
       L.push('| --- | --- | --- | ---: | ---: | ---: | --- |');
       for (const e of d.calendar.released) {
         L.push(
-          `| ${hm(e.pub_time)} | ${stars(e.star)} | ${text(e.title)} | ${dash(e.revised ?? e.previous)} | ${dash(e.consensus)} | **${dash(e.actual)}** | ${text(e.affect_txt) || '—'} |`,
+          `| ${when(e.pub_time, d)} | ${stars(e.star)} | ${cell(e.title)} | ${cell(e.revised ?? e.previous)} | ${cell(e.consensus)} | **${cell(e.actual)}** | ${cell(e.affect_txt)} |`,
         );
       }
       L.push('');
@@ -293,7 +331,7 @@ export function renderMarkdown(d: ReportData): string {
       L.push('| --- | --- | --- | ---: | ---: |');
       for (const e of d.calendar.upcoming) {
         L.push(
-          `| ${hm(e.pub_time)} | ${stars(e.star)} | ${text(e.title)} | ${dash(e.revised ?? e.previous)} | ${dash(e.consensus)} |`,
+          `| ${when(e.pub_time, d)} | ${stars(e.star)} | ${cell(e.title)} | ${cell(e.revised ?? e.previous)} | ${cell(e.consensus)} |`,
         );
       }
       L.push('');
@@ -302,7 +340,7 @@ export function renderMarkdown(d: ReportData): string {
 
   L.push(`## ${next()}、重要快讯`);
   L.push('');
-  for (const f of d.flashes) L.push(`- \`${hm(f.time)}\` ${plain(f.content)}`);
+  for (const f of d.flashes) L.push(`- \`${when(f.time, d)}\` ${text(f.content)}`);
   if (!d.flashes.length) L.push('_暂无_');
   L.push('');
 
@@ -310,11 +348,11 @@ export function renderMarkdown(d: ReportData): string {
     L.push(`## ${next()}、深度资讯`);
     L.push('');
     for (const n of d.news) {
-      const title = plain(n.title).replace(/[[\]]/g, '\\$&');
+      const title = escapeMd(plain(n.title));
       // 网址里的括号会提前结束 Markdown 链接
       const url = webUrl(n.url).replace(/\(/g, '%28').replace(/\)/g, '%29');
-      L.push(`- **${url ? `[${title}](${url})` : title}**　\`${hm(n.time)}\``);
-      if (n.introduction) L.push(`  ${plain(n.introduction)}`);
+      L.push(`- **${url ? `[${title}](${url})` : title}**　\`${when(n.time, d)}\``);
+      if (n.introduction) L.push(`  ${text(n.introduction)}`);
     }
     L.push('');
   }
@@ -325,15 +363,15 @@ export function renderMarkdown(d: ReportData): string {
     if (d.research.daily.length) {
       L.push('### 市场日报');
       L.push('');
-      for (const i of d.research.daily) L.push(`- **${plain(i.title)}**　\`${hm(i.time)}\``);
+      for (const i of d.research.daily) L.push(`- **${escapeMd(plain(i.title))}**　\`${when(i.time, d)}\``);
       L.push('');
     }
     if (d.research.feed.length) {
       L.push('### 投研资讯流');
       L.push('');
       for (const i of d.research.feed) {
-        L.push(`- **${plain(i.title)}**　\`${hm(i.time)}\``);
-        if (i.summary) L.push(`  ${plain(i.summary).slice(0, 220)}`);
+        L.push(`- **${escapeMd(plain(i.title))}**　\`${when(i.time, d)}\``);
+        if (i.summary) L.push(`  ${md(plain(i.summary).slice(0, 220))}`);
       }
       L.push('');
     }
@@ -355,7 +393,7 @@ const esc = (s: string): string =>
 
 /** 自包含 HTML —— 浏览器直接打开即可打印成 PDF，样式按 A4 排版。 */
 export function renderHtml(d: ReportData): string {
-  const cls = (v: number | null) => (v === null ? 'flat' : v > 0 ? 'up' : v < 0 ? 'down' : 'flat');
+  const cls = (v: number | null) => trend(v, 'up', 'down', 'flat', 'flat');
   const next = numbering();
   const text = (s: string) => esc(plain(s));
   const linked = (title: string, url: string) =>
@@ -393,9 +431,9 @@ export function renderHtml(d: ReportData): string {
         .map(
           (r) => `<tr>
           <td>${esc(r.name)}</td><td class="code">${esc(r.code)}</td>
-          <td class="n b">${esc(r.close)}</td><td class="n">${esc(r.open)}</td>
-          <td class="n up">${esc(r.high)}</td><td class="n down">${esc(r.low)}</td>
-          <td class="n ${cls(r.pct)}">${esc(r.delta)}</td>${cell(r.pct)}
+          <td class="n b">${esc(r.close)}</td><td class="n">${esc(dash(r.open))}</td>
+          <td class="n up">${esc(dash(r.high))}</td><td class="n down">${esc(dash(r.low))}</td>
+          <td class="n ${cls(r.pct)}">${esc(dash(r.delta))}</td>${cell(r.pct)}
           <td class="n dim">${ageText(r.ageMs)}</td>
         </tr>`,
         )
@@ -409,7 +447,7 @@ export function renderHtml(d: ReportData): string {
     list
       .map(
         (e) => `<tr>
-      <td class="n">${hm(e.pub_time)}</td>
+      <td class="n">${when(e.pub_time, d)}</td>
       <td class="star">${stars(e.star)}</td>
       <td>${text(e.title)}</td>
       <td class="n">${esc(dash(e.revised ?? e.previous))}</td>
@@ -465,7 +503,7 @@ export function renderHtml(d: ReportData): string {
   .hero b{font-size:20px;font-variant-numeric:tabular-nums;
           font-family:ui-monospace,Menlo,monospace;letter-spacing:-.02em}
   ul{padding-left:0;list-style:none;margin:0}
-  li{padding:6px 0 6px 62px;border-bottom:1px solid var(--line);position:relative;font-size:13px}
+  li{padding:6px 0 6px 84px;border-bottom:1px solid var(--line);position:relative;font-size:13px}
   li time{position:absolute;left:0;top:6px;font-family:ui-monospace,Menlo,monospace;
           font-size:11px;color:var(--mute)}
   li p{margin:3px 0 0;color:var(--dim);font-size:12px}
@@ -544,7 +582,7 @@ ${!d.calendar.released.length && !d.calendar.upcoming.length ? '<p class="dim">�
 
 <h2>${next()}、重要快讯</h2>
 <ul>
-${d.flashes.map((f) => `<li><time>${hm(f.time)}</time>${text(f.content)}</li>`).join('')}
+${d.flashes.map((f) => `<li><time>${when(f.time, d)}</time>${text(f.content)}</li>`).join('')}
 ${!d.flashes.length ? '<li class="dim">暂无</li>' : ''}
 </ul>
 
@@ -552,7 +590,7 @@ ${
   d.news.length
     ? `<h2>${next()}、深度资讯</h2>
 <ul>
-${d.news.map((n) => `<li><time>${hm(n.time)}</time><b>${linked(n.title, n.url)}</b>${n.introduction ? `<p>${text(n.introduction)}</p>` : ''}</li>`).join('')}
+${d.news.map((n) => `<li><time>${when(n.time, d)}</time><b>${linked(n.title, n.url)}</b>${n.introduction ? `<p>${text(n.introduction)}</p>` : ''}</li>`).join('')}
 </ul>`
     : ''
 }
@@ -562,12 +600,12 @@ ${
     ? `<h2>${next()}、智堡研究</h2>
 ${
   d.research.daily.length
-    ? `<h3>市场日报</h3><ul>${d.research.daily.map((i) => `<li><time>${hm(i.time)}</time><b>${text(i.title)}</b></li>`).join('')}</ul>`
+    ? `<h3>市场日报</h3><ul>${d.research.daily.map((i) => `<li><time>${when(i.time, d)}</time><b>${text(i.title)}</b></li>`).join('')}</ul>`
     : ''
 }
 ${
   d.research.feed.length
-    ? `<h3>投研资讯流</h3><ul>${d.research.feed.map((i) => `<li><time>${hm(i.time)}</time><b>${text(i.title)}</b>${i.summary ? `<p>${esc(plain(i.summary).slice(0, 260))}</p>` : ''}</li>`).join('')}</ul>`
+    ? `<h3>投研资讯流</h3><ul>${d.research.feed.map((i) => `<li><time>${when(i.time, d)}</time><b>${text(i.title)}</b>${i.summary ? `<p>${esc(plain(i.summary).slice(0, 260))}</p>` : ''}</li>`).join('')}</ul>`
     : ''
 }
 ${d.research.missing.length ? `<p class="dim">${esc(d.research.missing.join('、'))}这次没有取到，可稍后重新导出。</p>` : ''}`
