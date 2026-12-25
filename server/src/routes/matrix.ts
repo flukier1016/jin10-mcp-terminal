@@ -1,7 +1,9 @@
 import crypto from 'node:crypto';
 import { Router, type Request } from 'express';
+import { TtlCache } from '../core/cache.js';
+import { VisitorLimiter } from '../core/limiter.js';
 import { DIMENSIONS, type ResearchMatrix } from '../matrix/store.js';
-import { HttpError, flagOf, intOf, keywordOf, notFound, ok, oneOf } from './http.js';
+import { HttpError, flagOf, guardWith, intOf, keywordOf, notFound, ok, oneOf } from './http.js';
 
 /** 智堡 Matrix 只读 API；默认不向公网返回缓存的完整正文，也不返回同步过程中的内部报错。 */
 export function createMatrixRouter(
@@ -18,6 +20,9 @@ export function createMatrixRouter(
   const isAdmin = (req: Request) => authorized(req.headers.authorization, options.adminToken);
   /** 只给管理员看的结果不能留在公共缓存里。 */
   const cacheable = (req: Request, seconds: number) => (isAdmin(req) ? 'private, no-store' : `public, max-age=${seconds}`);
+  // 查库时整个进程都在等。库大了一次要几十毫秒，不限速的话，一个人不停地搜就能拖慢所有人的行情
+  const guard = guardWith(new VisitorLimiter({ perDay: Infinity, burst: 30, refillMs: 500 }));
+  const grids = new TtlCache(DIMENSIONS.length ** 2);
 
   router.get('/stats', (req, res) => {
     const stats = matrix.stats();
@@ -44,14 +49,16 @@ export function createMatrixRouter(
     res.json(ok(matrix.facets(dimension, intOf(req.query.limit, 40, 1, 200))));
   });
 
-  router.get('/grid', (req, res) => {
+  router.get('/grid', async (req, res) => {
     const row = oneOf(req.query.row, DIMENSIONS, 'topic', 'row');
     const column = oneOf(req.query.column, DIMENSIONS, 'stance', 'column');
+    const cells = await grids.wrap(`${row}:${column}`, 30_000, async () => matrix.grid(row, column));
     res.setHeader('Cache-Control', 'public, max-age=30');
-    res.json(ok({ row, column, cells: matrix.grid(row, column) }));
+    res.json(ok({ row, column, cells }));
   });
 
   router.get('/search', (req, res) => {
+    if (!isAdmin(req)) guard(req);
     const data = matrix.search({
       query: keywordOf(req.query.q),
       includeContent: options.publicContent || isAdmin(req),

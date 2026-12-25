@@ -375,6 +375,25 @@ test('研究矩阵：参数写错明说；筛选、分页正常', async (t) => {
   assert.equal((await get('/api/matrix/document/none:1')).status, 404);
 });
 
+test('研究矩阵：一个人不停地搜会被拦，别人和管理员照常；交叉统计半分钟内只算一次', async (t) => {
+  const { adminToken } = config.matrix;
+  config.matrix.adminToken = 'let-me-in';
+  t.after(() => { config.matrix.adminToken = adminToken; });
+  const asked = [];
+  const matrix = { search: () => ({ total: 0, items: [] }), grid: (...args) => { asked.push(args); return []; } };
+  const { get } = await site(t, { matrix });
+  const search = async (init) => (await get('/api/matrix/search?q=黄金', init)).status;
+  const mine = [];
+  for (let i = 0; i < 45; i++) mine.push(await search(from('203.0.113.1')));
+  assert.ok(mine.slice(0, 30).every((status) => status === 200), '正常翻看不受影响');
+  assert.ok(mine.includes(429));
+  assert.equal(await search(from('203.0.113.2')), 200);
+  assert.equal(await search({ headers: { ...from('203.0.113.1').headers, Authorization: 'Bearer let-me-in' } }), 200);
+
+  for (const url of ['/api/matrix/grid', '/api/matrix/grid?row=topic&column=stance', '/api/matrix/grid?row=company']) assert.equal((await get(url)).status, 200);
+  assert.deepEqual(asked, [['topic', 'stance'], ['company', 'stance']]);
+});
+
 test('研究矩阵：翻到一万条以后照样往下给，不重复同一页', async (t) => {
   const asked = [];
   const matrix = { search: ({ offset }) => { asked.push(offset); return { total: 60_000, items: [] }; } };

@@ -129,6 +129,21 @@ const CREATE_FTS = `
     tokenize='trigram'
   );
 `;
+/** 正文和整行存在一起，排序、计数只要碰到整行就得把全库读一遍，所以用得到的列都放进索引。 */
+const CREATE_INDEXES = `
+  CREATE INDEX IF NOT EXISTS idx_matrix_documents_kind_time
+    ON matrix_documents(kind, published_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_matrix_documents_category_time
+    ON matrix_documents(category, published_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_matrix_documents_detail
+    ON matrix_documents(kind, detail_status, published_at DESC);
+  CREATE INDEX IF NOT EXISTS idx_matrix_documents_time
+    ON matrix_documents(published_at DESC, doc_key DESC);
+  CREATE INDEX IF NOT EXISTS idx_matrix_documents_totals
+    ON matrix_documents(kind, category, detail_status, char_count, published_at);
+  CREATE INDEX IF NOT EXISTS idx_matrix_tags_facet
+    ON matrix_tags(dimension, value, doc_key);
+`;
 
 /** 可迁移的智堡研究 SQLite 矩阵。数据库文件只落在 STATE_DIR，不进入 Git。 */
 export class ResearchMatrix {
@@ -178,7 +193,10 @@ export class ResearchMatrix {
         db.pragma('journal_mode = DELETE');
         // 文件是好的 SQLite 但不是矩阵库（传错文件）时，在启动时就说清楚，而不是每次查询都报错
         db.prepare('SELECT 1 FROM matrix_documents LIMIT 1').get();
-        if (db.pragma('user_version', { simple: true }) !== SCHEMA_VERSION) db.transaction(() => this.refreshOldRows())();
+        if (db.pragma('user_version', { simple: true }) !== SCHEMA_VERSION) {
+          db.exec(CREATE_INDEXES);
+          db.transaction(() => this.refreshOldRows())();
+        }
         db.pragma('query_only = ON');
       } else {
         db.pragma('journal_mode = WAL');
@@ -524,16 +542,17 @@ export class ResearchMatrix {
     const terms = [...new Set((options.query ?? '').split(/[\s\u0000]+/).filter(Boolean))].slice(0, 8);
     const indexed = terms.filter((term) => [...term].length >= 3);
     if (indexed.length) {
+      const match = indexed.map((term) => `"${term.replace(/"/g, '""')}"`).join(' AND ');
       conditions.push('d.doc_key IN (SELECT doc_key FROM matrix_fts WHERE matrix_fts MATCH ?)');
-      params.push(indexed.map((term) => `"${term.replace(/"/g, '""')}"`).join(' AND '));
+      params.push(full ? match : `{title summary conclusion} : (${match})`);
     }
     const summary = full ? 'd.summary' : `SUBSTR(d.summary, 1, ${SUMMARY_SHOWN})`;
     for (const term of terms) {
       // 索引里有正文，没有正文权限的话，命中的词还得真的看得见才算
       if (full && indexed.includes(term)) continue;
-      conditions.push(`(d.title LIKE ? ESCAPE '\\' OR ${summary} LIKE ? ESCAPE '\\' OR d.conclusion LIKE ? ESCAPE '\\')`);
-      const like = `%${term.replace(/[\\%_]/g, '\\$&')}%`;
-      params.push(like, like, like);
+      const [contains, pattern] = containing(term);
+      conditions.push(`(${['d.title', summary, 'd.conclusion'].map(contains).join(' OR ')})`);
+      params.push(pattern, pattern, pattern);
     }
 
     for (const [column, value] of [
@@ -563,24 +582,21 @@ export class ResearchMatrix {
     }
 
     const where = conditions.length ? `WHERE ${conditions.join(' AND ')}` : '';
-    const total = this.db
-      .prepare(`SELECT COUNT(*) FROM matrix_documents d ${where}`)
+    // 先只挑主键，再取这一页的整行：带着整行排序，要把命中的正文全读一遍
+    const keys = this.db
+      .prepare(`SELECT d.doc_key FROM matrix_documents d ${where} ORDER BY d.published_at DESC, d.doc_key DESC`)
       .pluck()
-      .get(...params) as number;
-
-    const rows = this.db
-      .prepare(
-        `SELECT d.doc_key, d.kind, d.category, d.external_id, d.title, d.published_at,
-                d.summary, d.conclusion, d.image, d.url, d.detail_status, d.char_count,
-                d.fetched_at, d.updated_at
-         FROM matrix_documents d
-         ${where}
-         ORDER BY d.published_at DESC, d.doc_key DESC
-         LIMIT ? OFFSET ?`,
-      )
-      .all(...params, limit, offset) as Array<Omit<DocumentRow, 'content' | 'fields_json' | 'error'>>;
-
-    return { items: rows.map((row) => ({ ...present(row, full), tags: this.tagsFor(row.doc_key) })), total };
+      .all(...params) as string[];
+    const read = this.db.prepare(
+      `SELECT doc_key, kind, category, external_id, title, published_at, summary, conclusion, image, url,
+              detail_status, char_count, fetched_at, updated_at
+       FROM matrix_documents WHERE doc_key = ?`,
+    );
+    const items = keys.slice(offset, offset + limit).map((key) => {
+      const row = read.get(key) as Omit<DocumentRow, 'content' | 'fields_json' | 'error'>;
+      return { ...present(row, full), tags: this.tagsFor(key) };
+    });
+    return { items, total: keys.length };
   }
 
   getDocument(docKey: string, includeContent = false): Record<string, unknown> | null {
@@ -638,13 +654,6 @@ export class ResearchMatrix {
         error TEXT NOT NULL DEFAULT ''
       );
 
-      CREATE INDEX IF NOT EXISTS idx_matrix_documents_kind_time
-        ON matrix_documents(kind, published_at DESC);
-      CREATE INDEX IF NOT EXISTS idx_matrix_documents_category_time
-        ON matrix_documents(category, published_at DESC);
-      CREATE INDEX IF NOT EXISTS idx_matrix_documents_detail
-        ON matrix_documents(kind, detail_status, published_at DESC);
-
       CREATE TABLE IF NOT EXISTS matrix_tags (
         doc_key TEXT NOT NULL REFERENCES matrix_documents(doc_key) ON DELETE CASCADE,
         dimension TEXT NOT NULL,
@@ -652,8 +661,6 @@ export class ResearchMatrix {
         score REAL NOT NULL,
         PRIMARY KEY (doc_key, dimension, value)
       );
-      CREATE INDEX IF NOT EXISTS idx_matrix_tags_facet
-        ON matrix_tags(dimension, value, doc_key);
 
       CREATE TABLE IF NOT EXISTS matrix_sync_state (
         source TEXT PRIMARY KEY,
@@ -677,6 +684,7 @@ export class ResearchMatrix {
       );
 
       ${CREATE_FTS}
+      ${CREATE_INDEXES}
     `);
   }
 
@@ -888,6 +896,14 @@ export function sourceDescriptor(
   if (source === 'daily') return { docKey: `daily:${externalId}`, kind: 'daily', category: 'daily' };
   if (source === 'image') return { docKey: `image:${hashKey(externalId)}`, kind: 'image', category: 'image' };
   throw new Error(`未知矩阵来源 ${source}`);
+}
+
+/** 一两个字母的英文词按整词找，搜 AI 不该出来 Thailand；其余只要包含就算。 */
+function containing(term: string): [contains: (column: string) => string, pattern: string] {
+  if (/^[a-z]{1,2}$/i.test(term)) {
+    return [(column) => `' ' || LOWER(${column}) || ' ' GLOB ?`, `*[^a-z]${term.toLowerCase()}[^a-z]*`];
+  }
+  return [(column) => `${column} LIKE ? ESCAPE '\\'`, `%${term.replace(/[\\%_]/g, '\\$&')}%`];
 }
 
 /** 给人看的样子，不含正文。没有正文权限时，原文地址（可能带签名）也不给，摘要只给前面一段。 */

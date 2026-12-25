@@ -45,6 +45,16 @@ test('搜索：百分号、下划线、引号、运算符都按字面找，不�
   }
 });
 
+test('搜索：一两个字母的英文词按整词找，搜 AI 不会出来 Thailand', (t) => {
+  const matrix = library(t, [
+    ['1', 'AI算力：订单饱满', ''], ['2', 'Thailand retail said', ''], ['3', '海外周报', 'Capex on ai, again'], ['4', 'GenAI 与 Ai', ''], ['5', 'OpenAI 融资', ''], ['6', '美联储：U.S. CPI', ''],
+  ]);
+  assert.deepEqual(ids(matrix.search({ query: 'AI' })), ['1', '3', '4']);
+  assert.deepEqual(ids(matrix.search({ query: 'ai 订单' })), ['1']);
+  assert.deepEqual(ids(matrix.search({ query: 'S' })), ['6']);
+  assert.deepEqual(ids(matrix.search({ query: 'CPI' })), ['6'], '三个字母起照常按包含找');
+});
+
 test('没有正文权限时，只搜得到看得见的文字；有权限的连正文一起搜', (t) => {
   const matrix = library(t, []);
   const summary = `${'摘'.repeat(1_199)}😀截掉的尾巴`;
@@ -266,6 +276,34 @@ test('旧库里存的结论就是全文：打开时重抽一遍，看得到和�
     assert.equal(matrix.search({ query: pieces.at(-1), includeContent: true }).total, 2);
     matrix.close();
     if (readOnly) assert.ok(fs.readFileSync(file).equals(source), '源文件被改过');
+  }
+});
+
+test('列表和统计只读索引，不把每篇正文过一遍；旧库打开时补上索引，只读部署也一样', (t) => {
+  const file = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'jin10-index-')), 'matrix.sqlite');
+  t.after(() => fs.rmSync(path.dirname(file), { recursive: true, force: true }));
+  const seed = new ResearchMatrix(file);
+  for (const [id, title, summary] of DOCS) seed.upsertWisburgItem('report:ib', { id, title, summary, time: `2026-07-0${id}` });
+  seed.close();
+  const raw = new Database(file);
+  raw.exec('DROP INDEX idx_matrix_documents_time; DROP INDEX idx_matrix_documents_totals; PRAGMA user_version = 2');
+  raw.close();
+
+  for (const readOnly of [true, false]) {
+    const matrix = new ResearchMatrix(file, { readOnly });
+    const { db } = matrix;
+    const prepare = db.prepare.bind(db);
+    const plans = [];
+    db.prepare = (sql) => {
+      if (/FROM matrix_documents/.test(sql) && !/WHERE doc_key = \?/.test(sql)) plans.push(...prepare(`EXPLAIN QUERY PLAN ${sql}`).all().map((p) => p.detail));
+      return prepare(sql);
+    };
+    assert.deepEqual(matrix.search({ limit: 2, offset: 1 }).items.map((i) => i.externalId), ['3', '2']);
+    assert.equal(matrix.stats().documents, 4);
+    delete db.prepare;
+    matrix.close();
+    assert.ok(plans.length >= 4);
+    assert.deepEqual(plans.filter((p) => /^(?:SCAN|SEARCH) (?:d|matrix_documents)/.test(p) && !/COVERING INDEX/.test(p)), []);
   }
 });
 
