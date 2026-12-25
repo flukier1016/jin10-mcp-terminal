@@ -36,12 +36,35 @@ export class FakeSeries {
   }
 }
 
+interface ChartOptions {
+  [key: string]: unknown;
+  timeScale?: { rightOffset?: number; lockVisibleTimeRangeOnResize?: boolean };
+}
+
+/** applyOptions 只带要改的那几项，没提到的保持原样。 */
+function merge(target: Record<string, unknown>, patch: Record<string, unknown>): void {
+  for (const [key, value] of Object.entries(patch)) {
+    const old = target[key];
+    if (old && value && typeof old === 'object' && typeof value === 'object') {
+      merge(old as Record<string, unknown>, value as Record<string, unknown>);
+    } else target[key] = value;
+  }
+}
+
 export class FakeChart {
   candle = new FakeSeries();
   volume = new FakeSeries();
+  options: ChartOptions = {};
   /** 铺满全图的次数：每多一次，用户自己的缩放就被冲掉一次。 */
   fits = 0;
   removed = false;
+  width = 300;
+  /** 看得到第几根到第几根。 */
+  visible = { from: 0, to: 0 };
+
+  constructor(options: ChartOptions = {}) {
+    merge(this.options, options);
+  }
 
   addSeries(kind: string, options?: Record<string, unknown>): FakeSeries {
     const series = new FakeSeries(options);
@@ -50,7 +73,16 @@ export class FakeChart {
     return series;
   }
 
-  applyOptions(): void {}
+  applyOptions(options: ChartOptions): void {
+    merge(this.options, options);
+  }
+
+  /** 和真库一致：默认每根的宽度不变、右边对齐；锁住时间段才按比例缩放。 */
+  resize(width: number): void {
+    const { from, to } = this.visible;
+    if (!this.options.timeScale?.lockVisibleTimeRangeOnResize) this.visible.from = to - ((to - from) * width) / this.width;
+    this.width = width;
+  }
 
   priceScale() {
     return { applyOptions: () => undefined };
@@ -60,6 +92,7 @@ export class FakeChart {
     return {
       fitContent: () => {
         this.fits += 1;
+        this.visible = { from: 0, to: this.candle.data.length - 1 + (this.options.timeScale?.rightOffset ?? 0) };
       },
     };
   }
@@ -77,8 +110,8 @@ export const ColorType = { Solid: 'solid' };
 export const CrosshairMode = { Normal: 0 };
 export const LineStyle = { Dotted: 1, Dashed: 2 };
 
-export function createChart(): FakeChart {
-  const chart = new FakeChart();
+export function createChart(_host: unknown, options?: ChartOptions): FakeChart {
+  const chart = new FakeChart(options);
   charts.push(chart);
   return chart;
 }

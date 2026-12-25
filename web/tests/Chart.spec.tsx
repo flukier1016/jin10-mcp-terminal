@@ -43,6 +43,22 @@ describe('K 线图', () => {
     expect(chart().fits).toBe(2);
   });
 
+  it.each([
+    ['手机转成横屏', 750],
+    ['窗口缩窄', 120],
+  ])('%s后仍铺满；用户自己放大过的，看的还是原来那一段', (_, width) => {
+    render(<Chart {...base} bars={bars('1', '2', '3', '4')} />);
+    const whole = { ...chart().visible };
+    expect(whole).toEqual({ from: 0, to: 6 });
+    chart().resize(width);
+    expect(chart().visible).toEqual(whole);
+
+    chart().visible = { from: 1, to: 3 };
+    chart().resize(300);
+    expect(chart().visible).toEqual({ from: 1, to: 3 });
+    expect(chart().fits).toBe(1);
+  });
+
   it('切换主题或涨跌配色不会重置缩放，也不会丢掉已经画上去的实时价', () => {
     const data = bars('10', '20');
     const view = render(<Chart {...base} bars={data} />);

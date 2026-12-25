@@ -88,6 +88,8 @@ export function Chart({ code, bars, livePrice, digits, scheme, theme, loading }:
         timeVisible: true,
         secondsVisible: false,
         rightOffset: 3,
+        // 手机转向、拉大窗口时按比例缩放，看的还是同一段时间；默认是每根的宽度不变，图会缩在右边一截
+        lockVisibleTimeRangeOnResize: true,
       },
       crosshair: {
         mode: CrosshairMode.Normal,
