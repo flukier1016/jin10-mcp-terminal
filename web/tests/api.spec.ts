@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ApiError, api, matrix, research, setScope, topics } from '../src/lib/api';
-import { apiError, coverage, stubApi } from './support';
+import { advance, apiError, coverage, freezeTime, stubApi } from './support';
 
 const failure = async (request: Promise<unknown>): Promise<ApiError> => {
   const error = await request.then(
@@ -50,6 +50,48 @@ describe('接口返回', () => {
     const request = api.flash(undefined, ac.signal);
     ac.abort();
     await expect(request).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  const outcome = (request: Promise<unknown>) => {
+    const seen = { kind: 'pending', message: '' };
+    void request.catch((e: ApiError) => Object.assign(seen, { kind: e.kind, message: e.message }));
+    return seen;
+  };
+
+  it.each([
+    ['普通查询', 25_000, () => api.flash()],
+    ['切换范围', 25_000, () => setScope('core')],
+    ['主题要问好几处，多等一会儿', 60_000, () => topics.feed('gold')],
+    ['公司名单也是', 60_000, () => topics.companies()],
+  ])('一直没有回应就算失败，不让页面永远转圈：%s', async (_name, limit, request) => {
+    freezeTime();
+    stubApi(() => new Promise(() => undefined));
+    const result = outcome(request());
+    await advance(limit - 1);
+    expect(result.kind).toBe('pending');
+    await advance(1);
+    expect(result).toEqual({ kind: 'timeout', message: '等了太久没有回应，请稍后重试' });
+  });
+
+  it('说了有内容、正文却一直不来，也算超时，不说成“解析失败”', async () => {
+    freezeTime();
+    // 真的 fetch 被取消时，读到一半的正文会跟着报错
+    stubApi((_url, init) => {
+      const body = new ReadableStream({
+        start: (stream) => init!.signal!.addEventListener('abort', () => stream.error(new Error('aborted'))),
+      });
+      return new Response(body);
+    });
+    const result = outcome(api.flash());
+    await advance(25_000);
+    expect(result.kind).toBe('timeout');
+  });
+
+  it('按时回来的，之后不再有动静', async () => {
+    freezeTime();
+    stubApi(() => []);
+    await api.codes();
+    expect(vi.getTimerCount()).toBe(0);
   });
 });
 

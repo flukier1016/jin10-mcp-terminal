@@ -15,8 +15,38 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(apiUrl(path), init);
+/** 服务端等上游最多二十来秒，再久多半是线路断了，却没人告诉页面。 */
+const TIMEOUT_MS = 25_000;
+/** 主题和公司背后要连着问好几处，放宽些。 */
+const SLOW_MS = 60_000;
+
+/** 发请求并读完正文，两步一起算时间。 */
+async function send<T>(
+  path: string,
+  init: RequestInit,
+  read: (res: Response) => Promise<T>,
+  limit = TIMEOUT_MS,
+): Promise<T> {
+  const ac = new AbortController();
+  const cancel = () => ac.abort();
+  if (init.signal?.aborted) cancel();
+  init.signal?.addEventListener('abort', cancel);
+  let late = false;
+  const timer = setTimeout(() => {
+    late = true;
+    cancel();
+  }, limit);
+  try {
+    return await read(await fetch(apiUrl(path), { ...init, signal: ac.signal }));
+  } catch (error) {
+    throw late ? new ApiError('等了太久没有回应，请稍后重试', 'timeout') : error;
+  } finally {
+    clearTimeout(timer);
+    init.signal?.removeEventListener('abort', cancel);
+  }
+}
+
+async function unwrap<T>(res: Response): Promise<T> {
   let body: Envelope<T>;
   try {
     body = (await res.json()) as Envelope<T>;
@@ -29,8 +59,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return body.data as T;
 }
 
-const get = <T>(path: string, signal?: AbortSignal): Promise<T> =>
-  request<T>(path, { signal, headers: { Accept: 'application/json' } });
+const get = <T>(path: string, signal?: AbortSignal, limit?: number): Promise<T> =>
+  send<T>(path, { signal, headers: { Accept: 'application/json' } }, unwrap, limit);
 
 const q = (params: Record<string, string | number | undefined>): string => {
   const sp = new URLSearchParams();
@@ -111,11 +141,11 @@ export interface UniverseMeta {
 
 /** 切换服务端覆盖范围（core = 9 品种 5 分钟；full = 33 品种）。 */
 export const setScope = (scope: 'core' | 'full'): Promise<Coverage> =>
-  request('/scope', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ scope }),
-  });
+  send(
+    '/scope',
+    { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ scope }) },
+    unwrap<Coverage>,
+  );
 
 export interface ResearchMeta {
   categories: Array<{ key: string; label: string }>;
@@ -168,9 +198,9 @@ export const topics = {
   list: (signal?: AbortSignal) =>
     get<{ groups: Record<string, string>; topics: TopicDef[]; wisburg: boolean }>('/topics', signal),
   feed: (key: string, customQuery?: string, signal?: AbortSignal) =>
-    get<TopicFeed>(`/topic/${encodeURIComponent(key)}${q({ q: customQuery })}`, signal),
+    get<TopicFeed>(`/topic/${encodeURIComponent(key)}${q({ q: customQuery })}`, signal, SLOW_MS),
   companies: (signal?: AbortSignal) =>
-    get<{ scanned: number; facets: CompanyFacet[]; missing?: string[] }>('/companies', signal),
+    get<{ scanned: number; facets: CompanyFacet[]; missing?: string[] }>('/companies', signal, SLOW_MS),
 };
 
 const listQ = (o: { first?: number; after?: string; query?: string }) =>
