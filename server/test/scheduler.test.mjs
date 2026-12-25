@@ -306,6 +306,15 @@ test('一张图一直有人在看：新来的人直接用手上的，不再各�
   assert.equal(charged, 2, '白银和恒指之前没人看着');
 });
 
+test('额度写不进磁盘：日志里说一次就够，不会每隔几秒重复', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jin10-'));
+  t.after(() => fs.rmSync(dir, { recursive: true }));
+  fs.writeFileSync(path.join(dir, '是个文件'), '');
+  const s = await sim(t, { stateFile: path.join(dir, '是个文件', 'quota.json') });
+  await s.advance(HOUR, 5_000);
+  assert.equal(s.logs.filter((line) => line.includes('额度状态写入失败')).length, 1);
+});
+
 test('访客把临时额度用光之后，只有手动查询被拒，常规刷新照旧', async (t) => {
   const s = await sim(t, { limit: 100, demandRatio: 0.2 });
   for (let i = 0; i < 18; i++) await s.service.getKline('XAUUSD', { time: 1_700_000_000 + i * 60 }, { onDemand: true });

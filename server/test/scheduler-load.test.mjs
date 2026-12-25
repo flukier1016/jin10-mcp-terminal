@@ -619,6 +619,18 @@ test('自选里加了四十个内置之外的品种：限速拦下的等几秒�
   }
 });
 
+test('同一个人开着五个页面，自选都一样：只排一条队，不会五路一起去撞限速', async (t) => {
+  const s = await sim(t, { start: beijing(9), reply: wideList });
+  const { admit, taken } = realLimits();
+  const once = admit('10.0.0.1');
+  let tries = 0;
+  await s.advance(5 * MIN);
+  for (let i = 0; i < 5; i++) s.connect(EXTRA.slice(0, 40), null, '甲', () => { tries++; return once(); });
+  await s.advance(2 * MIN);
+  assert.equal(EXTRA.slice(0, 40).filter((c) => !s.scheduler.quotes.has(c)).length, 0);
+  assert.ok(tries <= 2 * taken.length, `取了 ${taken.length} 个，试了 ${tries} 次`);
+});
+
 test('还在排队等现取时页面关了：不再替他取', async (t) => {
   const s = await sim(t, { start: beijing(9), reply: wideList });
   const { admit, taken } = realLimits();
