@@ -104,6 +104,29 @@ test('上游连不上、研究矩阵文件损坏：页面和接口照样能用�
   await page.close();
 });
 
+test('演示模式不打开真实的研究库：给人看的是演示内容，旧库也不会被顺手升级', async (t) => {
+  const dir = temp(t);
+  const file = path.join(dir, 'wisburg-matrix.sqlite');
+  const real = new ResearchMatrix(file);
+  real.upsertWisburgItem('report:ib', { id: '1', title: '真实研报', time: '2026-07-01T00:00:00+08:00' });
+  real.close();
+  const before = fs.readFileSync(file);
+
+  const port = await freePort();
+  const server = run(t, 'index.js', [], { DEMO_MODE: 'true', JIN10_TOKEN: '', PORT: String(port), STATE_DIR: dir, MATRIX_DB_PATH: file });
+  await server.says(/已启动/);
+  const get = async (url) => (await (await fetch(`http://127.0.0.1:${port}/api/matrix${url}`)).json()).data;
+  assert.equal((await get('/search?q=真实研报')).total, 0);
+  const { total, items } = await get('/search?q=黄金&limit=100');
+  assert.ok(total >= 3 && items.every((item) => item.title.endsWith('（演示）')), JSON.stringify(items.map((i) => i.title)));
+  const { cells } = await get('/grid');
+  assert.ok(new Set(cells.map((c) => c.row)).size >= 20, '二维矩阵不该是空的');
+  for (const stance of ['偏多', '中性', '偏空']) assert.ok(cells.some((c) => c.column === stance), `没有${stance}的`);
+  server.child.kill('SIGTERM');
+  assert.equal(await server.exit, 0);
+  assert.ok(fs.readFileSync(file).equals(before), '真实的库被动过');
+});
+
 test('连上上游正常启动：行情推到页面，上游说品种变了就重取，研究矩阵自动同步，退出时释放会话', async (t) => {
   const sse = { 'content-type': 'text/event-stream' };
   let codes = [{ code: 'XAUUSD', name: '现货黄金' }];

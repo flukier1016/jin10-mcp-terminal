@@ -7,6 +7,7 @@ import { assertConfig, config, wisburgEnabled } from './config.js';
 import { StreamBus } from './core/bus.js';
 import { QuotaLedger } from './core/quota.js';
 import { Scheduler } from './core/scheduler.js';
+import { demoMatrix } from './matrix/demo.js';
 import { ResearchMatrix } from './matrix/store.js';
 import { WisburgMatrixSync } from './matrix/sync.js';
 import { McpClient } from './mcp/client.js';
@@ -25,7 +26,7 @@ async function main(): Promise<void> {
 
   // ── 数据源 1：金十数据（实时行情 / 快讯 / 资讯 / 日历） ──────────
   const jin10Mcp = config.demoMode ? null : connect('金十', config.jin10);
-  if (!jin10Mcp) log('演示模式已启用：使用本地确定性数据，不连接金十或智堡');
+  if (!jin10Mcp) log('演示模式已启用：行情、资讯和研究矩阵都是本地演示数据，不连接金十或智堡，也不打开真实的研究库');
   const ledger = new QuotaLedger(
     config.quota.dailyLimit,
     config.quota.reserveRatio,
@@ -120,6 +121,7 @@ async function main(): Promise<void> {
 
 /** 研究矩阵打不开（文件缺失、损坏、权限不对）不应拖垮行情终端：停用这一块，日志里写明原因。 */
 function openMatrix(): ResearchMatrix | null {
+  if (config.demoMode) return demoMatrix();
   try {
     return new ResearchMatrix(config.matrix.dbPath, { readOnly: config.matrix.readOnly });
   } catch (err) {

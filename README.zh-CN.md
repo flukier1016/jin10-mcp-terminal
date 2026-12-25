@@ -149,7 +149,7 @@ npm ci
 npm run demo        # 打开 http://localhost:8080
 ```
 
-页面会明确显示 `DEMO`，使用本地确定性演示数据，不访问金十或智堡，也不消耗任何额度。另开一个终端可做端到端探测：`npm run probe`。
+页面会明确显示 `DEMO`，行情、资讯和研究矩阵都是本地生成的演示数据：不访问金十或智堡，不消耗额度，也不会打开本机真实的研究库。另开一个终端可做端到端探测：`npm run probe`。
 
 **接真实数据**：复制 `.env.example` 为 `.env`，填写 `JIN10_TOKEN`（金十 MCP 的 Bearer Token），然后：
 
