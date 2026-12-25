@@ -1,5 +1,6 @@
 import { memo } from 'react';
 import type { Coverage, UniverseMeta } from '../lib/api';
+import type { Decimals } from '../lib/decimals';
 import type { QuoteTick } from '../lib/useStream';
 import { ago, fmtPct, fmtPrice, sign, toNumber } from '../lib/format';
 import { staleAfter } from '../lib/freshness';
@@ -9,6 +10,8 @@ interface Props {
   /** 品种代码到名称，报价没到之前用。 */
   names?: Map<string, string>;
   quotes: Map<string, QuoteTick>;
+  /** 每个品种写几位小数；不传就按价格量级定。 */
+  decimals?: Decimals;
   /** 品种清单和刷新节奏，用来定多久没更新算旧。 */
   meta?: UniverseMeta | null;
   coverage?: Coverage;
@@ -18,7 +21,8 @@ interface Props {
   onRemove: (code: string) => void;
 }
 
-function WatchlistInner({ codes, names, quotes, meta = null, coverage, active, now, onPick, onRemove }: Props) {
+function WatchlistInner(props: Props) {
+  const { codes, names, quotes, decimals, meta = null, coverage, active, now, onPick, onRemove } = props;
   // 只看自选里的，写最旧的那个：拿全部品种里最新的一笔来写，别的停了一小时也看不出来
   const times = codes.flatMap((code) => quotes.get(code)?.at ?? []);
 
@@ -46,9 +50,10 @@ function WatchlistInner({ codes, names, quotes, meta = null, coverage, active, n
           const name = q?.name || names?.get(code) || code;
           const s = sign(q?.ups_percent);
           const late = tick && now - tick.at > staleAfter(code, meta, coverage) ? ago(tick.at, now) : '';
+          const price = fmtPrice(q?.close, decimals?.get(code));
           const spoken = !q
             ? '等待数据'
-            : `${fmtPrice(q.close)} ${toNumber(q.ups_percent) === null ? '涨跌未知' : fmtPct(q.ups_percent)}`;
+            : `${price} ${toNumber(q.ups_percent) === null ? '涨跌未知' : fmtPct(q.ups_percent)}`;
           return (
             <div key={code} className={`wl-row${code === active ? ' on' : ''}`}>
               <button
@@ -67,7 +72,7 @@ function WatchlistInner({ codes, names, quotes, meta = null, coverage, active, n
                 </span>
                 <span>
                   <span className={`wl-price ${s}`}>
-                    {q ? fmtPrice(q.close) : <span className="skel" style={{ display: 'block', width: 54 }} />}
+                    {q ? price : <span className="skel" style={{ display: 'block', width: 54 }} />}
                   </span>
                   <span className={`wl-chg ${s}`}>{q ? fmtPct(q.ups_percent) : ''}</span>
                 </span>

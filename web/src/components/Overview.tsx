@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type KeyboardEvent } from 'react';
+import type { Decimals } from '../lib/decimals';
 import type { QuoteTick } from '../lib/useStream';
 import { ApiError, setScope, type Coverage, type UniverseMeta } from '../lib/api';
 import { ago, fmtInterval, fmtPct, fmtPrice, sign, toNumber } from '../lib/format';
@@ -10,6 +11,8 @@ interface Props {
   /** 实时推送里的覆盖度；旧版服务端没有，那就用 meta 里的。 */
   coverage?: Coverage;
   quotes: Map<string, QuoteTick>;
+  /** 每个品种写几位小数；不传就按价格量级定。 */
+  decimals?: Decimals;
   now: number;
   onPick: (code: string) => void;
 }
@@ -23,7 +26,8 @@ interface Cell {
   asset: string;
   /** 还没有报价，或者今开缺失、涨跌算不出来时为 null。 */
   pct: number | null;
-  price: string | null;
+  /** 已经按小数位写好。 */
+  price: string;
   /** 0 表示还没有报价。 */
   at: number;
   /** 该更新却一直没更新。 */
@@ -69,7 +73,7 @@ function HeatCell({ cell, now, onPick }: { cell: Cell; now: number; onPick: (cod
   const change = pct === null ? '涨跌未知' : pct === 0 ? '平盘' : `${pct > 0 ? '涨' : '跌'} ${Math.abs(pct).toFixed(2)}%`;
   // 读屏念的一整句。不到一分钟的不报秒数，否则每秒都在变，念不完
   const spoken = at
-    ? [label, fmtPrice(cell.price), change, `${now - at < 60_000 ? '1分钟内' : ago(at, now)}更新`, stale && '数据较旧']
+    ? [label, cell.price, change, `${now - at < 60_000 ? '1分钟内' : ago(at, now)}更新`, stale && '数据较旧']
     : [label, '等待数据'];
 
   return (
@@ -86,7 +90,7 @@ function HeatCell({ cell, now, onPick }: { cell: Cell; now: number; onPick: (cod
         {h.cls !== 'flat' && <i>{h.cls === 'up' ? '▲' : '▼'}</i>}
         {fmtPct(pct)}
       </span>
-      {at > 0 && <span className="heat-price num">{fmtPrice(cell.price)}</span>}
+      {at > 0 && <span className="heat-price num">{cell.price}</span>}
       <span className="heat-age num">{at ? ago(at, now) : '等待数据'}</span>
     </button>
   );
@@ -138,7 +142,7 @@ function DivergingBar({ value, max }: { value: number | null; max: number }) {
   );
 }
 
-export function Overview({ meta, coverage, quotes, now, onPick }: Props) {
+export function Overview({ meta, coverage, quotes, decimals, now, onPick }: Props) {
   const [groupBy, setGroupBy] = useState<GroupBy>('region');
   const [switched, setSwitched] = useState<Coverage | null>(null);
   const [switching, setSwitching] = useState(false);
@@ -178,7 +182,7 @@ export function Overview({ meta, coverage, quotes, now, onPick }: Props) {
         region: i.region,
         asset: i.asset,
         pct: toNumber(tick?.quote.ups_percent),
-        price: tick?.quote.close ?? null,
+        price: fmtPrice(tick?.quote.close, decimals?.get(i.code)),
         at: tick?.at ?? 0,
         stale: lateCodes.has(i.code),
       };
@@ -234,7 +238,7 @@ export function Overview({ meta, coverage, quotes, now, onPick }: Props) {
       coveredAll: cells.filter((c) => c.at > 0).length,
       totalAll: cells.length,
     };
-  }, [meta, quotes, groupBy, late]);
+  }, [meta, quotes, decimals, groupBy, late]);
 
   const breadthTotal = Math.max(1, counted);
   const bullPct = counted ? (breadth.up / breadthTotal) * 100 : null;

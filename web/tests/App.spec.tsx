@@ -252,6 +252,24 @@ describe('K 线', () => {
     expect(charts.at(-1)!.candle.options.priceFormat).toMatchObject({ precision: 5 });
   });
 
+  it('同一个价在主报价、自选、热力格里写得一样；换到别的品种、上游省掉末尾的 0，也不变回去', async () => {
+    watch('EURUSD', 'XAUUSD');
+    await open({ kline: (code) => series(code, ...(code === 'EURUSD' ? ['1.13980', '1.13991'] : ['4026.47'])) });
+    const row = (name: string) => screen.getByRole('button', { name: new RegExp(`^${name} `) });
+    stream().emit('quote', { quote: quote('EURUSD', '1.1399', { name: '欧元' }), at: NOW });
+    stream().emit('quote', { quote: quote('XAUUSD', '4026.5', { name: '黄金' }), at: NOW });
+    expect(document.querySelector('.hero-price')!.textContent).toBe('1.13990');
+    expect(row('欧元').getAttribute('aria-label')).toBe('欧元 1.13990 0.00%');
+
+    await click(row('黄金'));
+    stream().emit('quote', { quote: quote('EURUSD', '1.14', { name: '欧元' }), at: NOW + 1_000 });
+    expect(row('欧元').querySelector('.wl-price')!.textContent).toBe('1.14000');
+    await goTo('总览');
+    const cell = screen.getByTitle('欧元 (EURUSD)');
+    expect(cell.querySelector('.heat-price')!.textContent).toBe('1.14000');
+    expect(cell.getAttribute('aria-label')).toContain('，1.14000，');
+  });
+
   it('报价比 K 线新时推着最后一根走，K 线更新时以 K 线为准', async () => {
     watch('XAUUSD');
     await open({ kline: () => ({ ...series('XAUUSD', '100', '101'), _at: NOW }) });

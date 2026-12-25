@@ -16,7 +16,8 @@ import { ResearchMatrix } from './components/ResearchMatrix';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { useNow, useStream } from './lib/useStream';
 import { api, type UniverseMeta } from './lib/api';
-import { newestKline, priceDecimals, toSnapshot, type KlineSnapshot } from './lib/kline';
+import { useDecimals } from './lib/decimals';
+import { newestKline, toSnapshot, type KlineSnapshot } from './lib/kline';
 import { notice } from './lib/notice';
 import { readStored, writeStored } from './lib/storage';
 import { openCode, toggleCode, type Watch } from './lib/watchlist';
@@ -140,12 +141,7 @@ export default function App() {
   const tick = stream.quotes.get(active);
   // 最后一根分钟线的收盘价往往比 get_quote 的快照更新，取两者里较新的那个
   const newest = kline && kline.at > (tick?.at ?? 0) ? kline.bars.at(-1) : tick?.quote;
-  // 主报价和图表坐标轴用同一套小数位，免得同一个价上面四位、下面五位
-  const quote = tick?.quote;
-  const digits = useMemo(
-    () => (quote || kline ? priceDecimals([...(kline?.bars ?? []), ...(quote ? [quote] : [])]) : undefined),
-    [kline?.bars, quote],
-  );
+  const decimals = useDecimals(stream.quotes, stream.kline, fetched);
 
   // 报价没到之前先用清单里的名字，不然名称那里只有代码。报价和推送来的清单同出一处，名字一致，所以优先
   const names = useMemo(
@@ -216,6 +212,7 @@ export default function App() {
                   codes={codes}
                   names={names}
                   quotes={stream.quotes}
+                  decimals={decimals}
                   meta={meta}
                   coverage={stream.coverage ?? meta?.coverage}
                   active={active}
@@ -227,13 +224,13 @@ export default function App() {
 
               <div className="col">
                 <section className="panel" style={{ flex: '1 1 58%' }}>
-                  <Hero code={active} name={names.get(active)} tick={tick} now={now} digits={digits} />
+                  <Hero code={active} name={names.get(active)} tick={tick} now={now} digits={decimals.get(active)} />
                   <Chart
                     code={active}
                     bars={kline?.bars ?? NO_BARS}
                     now={now}
                     livePrice={newest && Number(newest.close)}
-                    digits={digits}
+                    digits={decimals.get(active)}
                     scheme={scheme}
                     theme={theme}
                     loading={active !== '' && settledCode !== active}
@@ -279,6 +276,7 @@ export default function App() {
                 meta={meta}
                 coverage={stream.coverage}
                 quotes={stream.quotes}
+                decimals={decimals}
                 now={now}
                 onPick={pickFromOverview}
               />
