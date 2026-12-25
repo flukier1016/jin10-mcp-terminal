@@ -1,5 +1,6 @@
 import { config } from '../config.js';
 import type { FetchOptions, Jin10Service } from '../mcp/jin10.js';
+import { Attendance } from './attendance.js';
 import { beijingDayKey, type QuotaLedger } from './quota.js';
 import type { StreamBus } from './bus.js';
 import { McpProtocolError, McpRateLimitError, McpToolError, McpTransportError } from '../mcp/client.js';
@@ -155,6 +156,10 @@ export class Scheduler {
   private readonly guestTurns = { quote: 0, kline: 0 };
   /** 正在被人看图表的品种，各有哪些访客在看。 */
   private charts = new Map<string, Set<string>>();
+  /** 每个访客排着队等现取的品种。 */
+  private readonly queues = new Map<string, Set<string>>();
+  /** 访客加进来的品种，各从什么时候起一直有人要。 */
+  private readonly guests = new Attendance();
   /** 上次给每个访客补图表的时刻。 */
   private readonly servedAt = new Map<string, number>();
   /** 报价通道上一次正常轮到的时刻，和上一次插队补齐的时刻。 */
@@ -294,6 +299,7 @@ export class Scheduler {
   private onAudienceChange(): void {
     if (this.stopped) return;
     this.charts = new Map([...this.bus.charts()].filter(([code]) => this.pollable(code)));
+    this.guests.update(this.bus.subscribedCodes().filter((c) => !isOurs(c)));
     if (!this.idle()) this.kick('quote');
   }
 
@@ -621,15 +627,54 @@ export class Scheduler {
   }
 
   /**
-   * 访客加了内置之外的品种：不等轮到，马上一个个取报价，算在他头上。被限速拦下也不要紧，过几分钟会轮到。
-   * 内置的不用管，本来就一直在取。
+   * 访客加了内置之外的品种：不等轮到，马上一个个取报价，算在他头上；内置的不用管，本来就一直在取。
+   *
+   * 一个访客同一时刻只排一条队，开着几个页面、连着改订阅都接到后面；页面关了就不再替他取。
    */
-  async openQuotes(codes: string[], admit?: Admit): Promise<void> {
-    for (const code of codes) {
-      if (this.stopped || isOurs(code) || !this.pollable(code)) continue;
-      if (ageOf(this.quotes.get(code)?.seededAt) < GUEST_FRESH_MS) continue;
-      await this.onDemand('quote', code, undefined, admit, () => this.fetchQuote(code, { onDemand: true })).catch(() => undefined);
+  async openQuotes(visitor: string, codes: string[], admit?: Admit): Promise<void> {
+    const cycle = this.guestCycle();
+    const queue = this.queues.get(visitor) ?? new Set<string>();
+    for (const code of codes) if (this.worthAsking(code, cycle)) queue.add(code);
+    if (this.queues.has(visitor) || !queue.size) return;
+    this.queues.set(visitor, queue);
+    for (const code of queue) {
+      while (!this.stopped && this.guests.has(code) && ageOf(this.quotes.get(code)?.seededAt) >= GUEST_FRESH_MS) {
+        const wait = await this.ask(code, admit);
+        if (!wait) break;
+        await new Promise((resolve) => setTimeout(resolve, wait * 1_000));
+      }
+      queue.delete(code);
     }
+    this.queues.delete(visitor);
+  }
+
+  /** 替访客现取一份，返回要等几秒再来；0 是取到了，或不用再试了：当天的次数用完、上游不给，都留给轮询。 */
+  private async ask(code: string, admit?: Admit): Promise<number> {
+    // 刚启动，品种列表还没读到，认不认识等一下才知道
+    if (!this.codes.length) return 1;
+    if (!this.pollable(code)) return 0;
+    return this.onDemand('quote', code, undefined, admit, () => this.fetchQuote(code, { onDemand: true })).then(
+      () => 0,
+      // 加得多会被限速拦下，等几秒接着取同一个
+      (err: { retryAfterSec?: number } | undefined) => err?.retryAfterSec ?? 0,
+    );
+  }
+
+  /**
+   * 访客报来的品种要不要马上取。刚加的，手上没有或旧了就取；断开重连、换图时会把同样的再报一遍，
+   * 一直有人要的已经在轮了，落下太多才取，不然光是换图看就把他当天的次数用完了。
+   */
+  private worthAsking(code: string, cycle: number): boolean {
+    if (isOurs(code)) return false;
+    const patience = this.guests.lasted(code) > MINUTE ? OVERDUE * cycle : 0;
+    return ageOf(this.quotes.get(code)?.seededAt) >= Math.max(GUEST_FRESH_MS, patience);
+  }
+
+  /** 访客加进来的品种，正常隔多久轮到一次完整报价。 */
+  private guestCycle(): number {
+    const codes = this.targetCodes();
+    const { ours, guestShare, cycle } = this.rota(codes);
+    return guestShare ? ((codes.length - ours.length) / guestShare) * this.pace('quote') : cycle;
   }
 
   /** 取不到时，有旧快照就先给旧的（自带时间，页面看得出有多旧）；上游刚说过没有这个品种，就不再问第二遍。 */

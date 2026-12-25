@@ -27,7 +27,7 @@ async function setup(t) {
     opened: [],
     asked: [],
     openChart(code, admit) { admit(); scheduler.opened.push(code); },
-    openQuotes(codes, admit) { scheduler.asked.push(codes.join()); scheduler.charge = admit; },
+    openQuotes(visitor, codes, admit) { scheduler.asked.push(codes.join()); scheduler.charge = admit; },
     quotaSnapshot: () => ({ day: '2026-12-25', resetInMs: 1, tools: [] }),
     coverage: () => ({ codes: 33 }),
   };

@@ -71,7 +71,7 @@ export async function simulate({ start = beijing(0), reply = () => undefined, li
       const id = bus.add(res, codes, focus, visitor);
       const open = (list, chart) => {
         if (chart) scheduler.openChart(chart, admit);
-        void scheduler.openQuotes(list, admit);
+        void scheduler.openQuotes(visitor, list, admit);
       };
       open(codes, focus);
       return {

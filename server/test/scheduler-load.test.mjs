@@ -6,8 +6,10 @@ import path from 'node:path';
 import test from 'node:test';
 
 import { config } from '../dist/config.js';
+import { VisitorLimiter } from '../dist/core/limiter.js';
 import { CORE_CODES, UNIVERSE, weightOf } from '../dist/core/universe.js';
 import { McpAuthError, McpProtocolError, McpRateLimitError, McpToolError, McpTransportError } from '../dist/mcp/client.js';
+import { guardWith } from '../dist/routes/http.js';
 import { bar, beijing, offline, simulate } from '../test-support/sim.mjs';
 
 const MIN = 60_000;
@@ -592,6 +594,82 @@ test('访客新加一个内置之外的品种：马上现取，算在他头上�
   assert.equal(blocked.of('quote').length, 0);
   await s.advance(5 * MIN);
   assert.ok(blocked.of('quote').length >= 1);
+});
+
+/** 和线上一样的限速：每个地址一天一百三十五次，连着二十次之后每三秒放一次。taken 是真扣掉的次数。 */
+const realLimits = () => {
+  const limiter = new VisitorLimiter({ perDay: 135 });
+  const guard = guardWith(limiter);
+  const taken = [];
+  return { taken, admit: (ip) => () => { const refund = guard({ ip }); taken.push(Date.now()); return refund; } };
+};
+
+test('自选里加了四十个内置之外的品种：限速拦下的等几秒接着取，两三分钟内都有报价；几个人共用一个地址也一样', async (t) => {
+  for (const people of [1, 4]) {
+    const s = await sim(t, { start: beijing(9), reply: wideList, latency: 300 });
+    const { admit, taken } = realLimits();
+    await s.advance(5 * MIN);
+    const each = 40 / people;
+    for (let i = 0; i < people; i++) s.connect(EXTRA.slice(i * each, (i + 1) * each), null, '一个地址', admit('10.0.0.1'));
+    await s.advance(2.5 * MIN);
+    const waiting = EXTRA.slice(0, 40).filter((c) => !s.scheduler.quotes.has(c));
+    assert.deepEqual(waiting, [], `${people} 个人时还有 ${waiting.length} 个没有报价`);
+    assert.ok(taken.length <= 40, `扣了 ${taken.length} 次`);
+    s.stop();
+  }
+});
+
+test('还在排队等现取时页面关了：不再替他取', async (t) => {
+  const s = await sim(t, { start: beijing(9), reply: wideList });
+  const { admit, taken } = realLimits();
+  await s.advance(5 * MIN);
+  const page = s.connect(EXTRA.slice(0, 60), null, '甲', admit('10.0.0.1'));
+  await s.advance(5_000);
+  page.close();
+  await s.advance(4_000);
+  const spent = taken.length;
+  assert.ok(spent >= 20 && spent < 30, `关掉之前取了 ${spent} 次`);
+  await s.advance(5 * MIN);
+  assert.equal(taken.length, spent);
+});
+
+test('服务端刚重启，品种列表还没读到页面就连上来了：访客自己加的品种一样马上有报价', async (t) => {
+  const s = await sim(t, {
+    start: beijing(9),
+    latency: 300,
+    reply: async (tool) => {
+      if (tool === 'codes') await new Promise((resolve) => setTimeout(resolve, 1_500));
+      return wideList(tool);
+    },
+  });
+  const page = s.connect(['XAUUSD', ...EXTRA.slice(0, 5), 'MADEUP'], null, '甲', realLimits().admit('10.0.0.1'));
+  await s.advance(10_000, 100);
+  assert.deepEqual(EXTRA.slice(0, 5).filter((c) => !page.of('quote').some((e) => e.quote.code === c)), []);
+  assert.equal(s.calls.filter((c) => c.code === 'MADEUP').length, 0, '列表里没有的不该去问');
+});
+
+test('自选里有十个自己加的品种，每五分钟换一张图：不扣他当天的次数；关掉一小时再回来，马上换成新的', async (t) => {
+  const s = await sim(t, { start: beijing(9), reply: wideList });
+  const { admit, taken } = realLimits();
+  const mine = EXTRA.slice(0, 10);
+  const open = () => s.connect(['XAUUSD', ...mine], null, '甲', admit('10.0.0.1'));
+  await s.advance(30 * MIN, 5_000);
+  let page = open();
+  for (let i = 0; i < 60; i++) {
+    await s.advance(5 * MIN, 5_000);
+    page.close(); // 页面换图时先断开，再带着同样的自选连上来
+    page = open();
+  }
+  await s.flush();
+  assert.equal(taken.length, 10, '只有刚加的时候各取一次');
+  const oldest = () => Math.max(...mine.map((c) => Date.now() - s.scheduler.quotes.get(c).seededAt)) / MIN;
+  assert.ok(oldest() < 130, `最旧的一个 ${oldest().toFixed(0)} 分钟没换过今开`);
+
+  page.close();
+  await s.advance(HOUR, 5_000);
+  page = open();
+  await s.advance(10_000);
+  assert.ok(oldest() < 30, `回来以后最旧的还有 ${oldest().toFixed(0)} 分钟`);
 });
 
 test('一个人同时开着三十张不同的图：别人的图表照样两三分钟内刷新', async (t) => {

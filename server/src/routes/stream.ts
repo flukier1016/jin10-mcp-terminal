@@ -51,7 +51,7 @@ export function createStreamRouter(bus: StreamBus, scheduler: Scheduler, guard: 
     res.on('close', () => bus.remove(id));
     res.on('error', () => bus.remove(id));
     if (focus) scheduler.openChart(focus, () => guard(req));
-    void scheduler.openQuotes(watch, () => guard(req));
+    void scheduler.openQuotes(visitor, watch, () => guard(req));
 
     bus.sendTo(id, {
       type: 'hello',
@@ -86,7 +86,7 @@ export function createStreamRouter(bus: StreamBus, scheduler: Scheduler, guard: 
       return res.status(404).json({ ok: false, error: { kind: 'not_found', message: '连接已断开，请重新建立' } });
     }
     if (focus) scheduler.openChart(focus, () => guard(req));
-    void scheduler.openQuotes(codes, () => guard(req));
+    void scheduler.openQuotes(visitorOf(req), codes, () => guard(req));
     backfill(req.params.id, codes, focus);
     res.json({ ok: true });
   });
