@@ -42,8 +42,9 @@ export function fmtDelta(v: Numeric, price: string | number, digits = priceDigit
   return n === null ? '—' : signed(n, digits);
 }
 
+/** 上游没给成交量时，服务端填的是 0；写成“0”会被当成真的没人交易。 */
 export function fmtVolume(v: number | null | undefined): string {
-  if (v === null || v === undefined || !Number.isFinite(v)) return '—';
+  if (!v || !Number.isFinite(v)) return '—';
   if (v >= 1e8) return `${(v / 1e8).toFixed(2)}亿`;
   if (v >= 1e4) return `${(v / 1e4).toFixed(2)}万`;
   return String(v);

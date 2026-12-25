@@ -16,14 +16,14 @@ describe('主行情区', () => {
     expect(screen.getByText(change)).toBeTruthy();
   });
 
-  it('重新开盘后今开还没到，价格照常显示，今开和涨跌留占位符', () => {
+  it('只有现价、别的还没到，价格照常显示，今开、高低、成交量和涨跌留占位符', () => {
     const reopened = quote('XAUUSD', '4026.47', { open: '', high: '', low: '', ups_price: '', ups_percent: '' });
     render(<Hero code="XAUUSD" now={NOW} tick={tick(reopened)} />);
     expect(document.querySelector('.hero-price')!.textContent).toBe('4,026.47');
     expect(document.querySelector('.hero-price')!.className).toContain('flat');
     expect(document.querySelector('.hero-chg')!.textContent).toBe('——');
     const stats = [...document.querySelectorAll('.stat')].map((el) => el.textContent);
-    expect(stats.slice(0, 3)).toEqual(['今开—', '最高—', '最低—']);
+    expect(stats.slice(0, 4)).toEqual(['今开—', '最高—', '最低—', '成交量—']);
   });
 
   it('还没有报价时全部显示占位符', () => {

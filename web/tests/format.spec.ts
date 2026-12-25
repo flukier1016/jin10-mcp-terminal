@@ -84,11 +84,12 @@ describe('价格和涨跌', () => {
     ]);
   });
 
-  it('成交量按万、亿换算', () => {
-    expect([fmtVolume(9999), fmtVolume(10_000), fmtVolume(123_456_789), fmtVolume(null)]).toEqual([
+  it('成交量按万、亿换算；没有成交量时服务端给 0，显示占位符', () => {
+    expect([fmtVolume(9999), fmtVolume(10_000), fmtVolume(123_456_789), fmtVolume(0), fmtVolume(null)]).toEqual([
       '9999',
       '1.00万',
       '1.23亿',
+      '—',
       '—',
     ]);
   });
