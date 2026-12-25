@@ -330,6 +330,34 @@ function library(t) {
   return matrix;
 }
 
+test('公司分面：两个来源合着数，反复打开只查一次；坏了一个照样给，全坏了报错', async (t) => {
+  const list = (...titles) => titles.map((title, i) => `[${i + 1}] ${title}\n  date: 2026-12-01T09:00:00+08:00`).join('\n\n');
+  const company = list('英伟达：数据中心收入超预期', '台积电：上调资本开支', '英伟达：新品发布');
+  const calls = list('英伟达 2026财年第三季度业绩电话会');
+  const asked = [];
+  const research = (down) => async (tool) => {
+    asked.push(tool);
+    if (down.includes(tool)) throw new McpTransportError('timeout', '超时');
+    return tool === 'list-company-reports' ? company : calls;
+  };
+  const names = ({ data }) => data.facets.map((f) => [f.name, f.count]);
+
+  const both = await site(t, { research: research([]) });
+  const first = await both.get('/api/companies');
+  assert.equal(first.data.scanned, 4);
+  assert.deepEqual(names(first), [['英伟达', 3], ['台积电', 1]]);
+  await both.get('/api/companies');
+  assert.equal(asked.length, 2, '第二次用缓存');
+
+  const half = await site(t, { research: research(['list-earning-calls']) });
+  assert.deepEqual(names(await half.get('/api/companies')), [['英伟达', 2], ['台积电', 1]]);
+  const none = await site(t, { research: research(['list-earning-calls', 'list-company-reports']) });
+  assert.equal((await none.get('/api/companies')).status, 504);
+
+  const cachedOnly = await site(t);
+  assert.deepEqual((await cachedOnly.get('/api/companies')).data, { scanned: 0, facets: [] });
+});
+
 test('研究矩阵：参数写错明说；筛选、分页正常', async (t) => {
   const { get } = await site(t, { matrix: library(t) });
   for (const url of ['/api/matrix/grid?row=nope', '/api/matrix/facets?dimension=nope', `/api/matrix/search?q=${'a'.repeat(200)}`]) {
