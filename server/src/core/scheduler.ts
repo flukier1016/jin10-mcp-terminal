@@ -243,11 +243,10 @@ export class Scheduler {
   /**
    * 有人来、有人走、有人换品种。
    *
-   * 平时进出不动用额度，只有两种情况例外：出现了从没取过报价的品种，或者有人新打开了一张图表。
+   * 进出不动用额度，只有出现从没取过报价的品种时才催一下；打开图表另走 `openChart`，算在那个访客头上。
    */
   private onAudienceChange(): void {
     if (this.stopped) return;
-    const before = this.charts;
     this.charts = [...this.bus.focusedCodes()].filter((c) => this.pollable(c));
     if (this.idle()) {
       this.idleSince ??= Date.now();
@@ -260,9 +259,6 @@ export class Scheduler {
     }
     this.idleSince = null;
     if (codes.some((c) => this.unseeded(c))) this.kick('quote');
-    for (const code of this.charts) {
-      if (!before.includes(code)) void this.kline(code).catch(() => undefined);
-    }
   }
 
   // ── 上游状态 ───────────────────────────────────────────────────
@@ -451,6 +447,11 @@ export class Scheduler {
     return this.onDemand('kline', code, snap, admit, () => this.fetchKline(code, { onDemand: true }));
   }
 
+  /** 访客打开了一张图表：不等轮询，马上取一份推过去。被限速拦下也不要紧，轮询一分钟左右就会补到。 */
+  openChart(code: string, admit?: () => void): void {
+    if (!this.stopped && this.pollable(code)) void this.kline(code, admit).catch(() => undefined);
+  }
+
   /** 取不到时，有旧快照就先给旧的（自带时间，页面看得出有多旧）；上游刚说过没有这个品种，就不再问第二遍。 */
   private async onDemand<T>(
     kind: 'quote' | 'kline',
@@ -502,6 +503,7 @@ export class Scheduler {
       // 已经打开的页面等着用它填选择器；刚才因为不认识而没轮询的品种，现在也可以取了
       this.bus.broadcast({ type: 'codes', codes });
       this.onAudienceChange();
+      if (this.charts.some((c) => !this.klines.has(c))) this.kick('kline');
     }
     return CODES_REFRESH_MS;
   }

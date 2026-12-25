@@ -5,6 +5,7 @@ import test from 'node:test';
 import express from 'express';
 
 import { MAX_CLIENTS, MAX_PER_VISITOR, StreamBus } from '../dist/core/bus.js';
+import { errorHandler } from '../dist/routes/http.js';
 import { createStreamRouter } from '../dist/routes/stream.js';
 import { listen, openStream, until } from '../test-support/http.mjs';
 
@@ -30,21 +31,23 @@ async function setup(t) {
   };
   const app = express();
   app.use(express.json());
-  app.use('/api', createStreamRouter(bus, scheduler));
+  const guarded = [];
+  app.use('/api', createStreamRouter(bus, scheduler, (req) => guarded.push(req.ip)));
+  app.use(errorHandler(() => undefined));
   const base = await listen(t, app);
   const open = async (query) => {
     const page = await openStream(`${base}/api/stream${query}`);
     t.after(() => page.close());
     return page;
   };
-  return { bus, base, open };
+  return { bus, base, open, scheduler, guarded };
 }
 
-test('首屏一次补齐：握手信息、上游状态、订阅品种的报价、图表和快讯', async (t) => {
+test('首屏一次补齐：握手信息、上游状态、订阅品种的报价、图表、快讯、资讯和日历', async (t) => {
   const { open } = await setup(t);
   const page = await open('?codes=xauusd,EURUSD&focus=xauusd');
   assert.equal(page.res.headers.get('content-type'), 'text/event-stream; charset=utf-8');
-  await page.until((e) => e.some((x) => x.type === 'flash'));
+  await page.until((e) => e.some((x) => x.type === 'calendar'));
   const [hello, status] = page.events;
   assert.equal(hello.type, 'hello');
   assert.match(hello.streamId, /^[0-9a-f-]{36}$/);
@@ -53,14 +56,16 @@ test('首屏一次补齐：握手信息、上游状态、订阅品种的报价�
   assert.deepEqual(page.of('quote').map((e) => [e.quote.code, e.at]), [['XAUUSD', 11]]);
   assert.equal(page.of('kline')[0].code, 'XAUUSD');
   assert.equal(page.of('flash')[0].items.length, 40);
+  assert.equal(page.of('news')[0].items[0].id, 'n1');
+  assert.equal(page.of('calendar')[0].events[0].title, '美国GDP');
 });
 
 test('没说在看哪张图，就不占用图表通道', async (t) => {
-  const { bus, open } = await setup(t);
+  const { bus, open, scheduler } = await setup(t);
   const page = await open('?codes=XAUUSD');
   await page.until((e) => e.length > 2);
   assert.deepEqual([...bus.focusedCodes()], []);
-  assert.equal(page.of('kline').length, 0);
+  assert.deepEqual([page.of('kline').length, scheduler.opened], [0, []]);
 });
 
 test('行情只发给订阅了的人，K 线只发给正在看的人，其余事件人人都有', async (t) => {
@@ -87,7 +92,7 @@ test('关掉页面后立刻退订', async (t) => {
 });
 
 test('凭 streamId 可以不断线改订阅；猜编号改不了别人的', async (t) => {
-  const { bus, base, open } = await setup(t);
+  const { bus, base, open, scheduler, guarded } = await setup(t);
   const page = await open('?codes=XAUUSD');
   await page.until((e) => e.length > 0);
   const subscribe = (id, body) => fetch(`${base}/api/stream/${id}/subscribe`, {
@@ -97,13 +102,18 @@ test('凭 streamId 可以不断线改订阅；猜编号改不了别人的', asyn
   assert.equal((await subscribe(page.events[0].streamId, { codes: ['usoil', '<bad>'], focus: 'usoil' })).status, 200);
   assert.deepEqual(bus.subscribedCodes(), ['USOIL']);
   assert.deepEqual([...bus.focusedCodes()], ['USOIL']);
+  assert.deepEqual([scheduler.opened, guarded.length], [['USOIL'], 1], '换图表也算在这个访客头上');
 
   for (const guess of ['1', '0', 'nope']) {
     const res = await subscribe(guess, { codes: ['XAGUSD'] });
     assert.equal(res.status, 404);
     assert.equal((await res.json()).error.kind, 'not_found');
   }
+  // 请求体丢了不等于要清空；真要清空得明说
+  for (const body of [{}, { focus: 'USOIL' }]) assert.equal((await subscribe(page.events[0].streamId, body)).status, 400);
   assert.deepEqual(bus.subscribedCodes(), ['USOIL']);
+  assert.equal((await subscribe(page.events[0].streamId, { codes: [] })).status, 200);
+  assert.deepEqual(bus.subscribedCodes(), []);
 });
 
 test('不收数据的僵尸连接积压到上限就断开，别人照常收', async (t) => {

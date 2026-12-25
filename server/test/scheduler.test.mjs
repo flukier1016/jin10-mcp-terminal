@@ -188,6 +188,20 @@ test('几个人看不同的品种，图表轮流刷新，不会只顾第一个',
   }
 });
 
+test('打开图表先过访客限流：被拦下就等轮询来补，一分钟左右也有图', async (t) => {
+  const s = await sim(t);
+  await s.advance(5 * MIN);
+  const page = s.connect(['BVSP']);
+  s.bus.update(page.id, ['BVSP'], 'BVSP');
+  const before = s.calls.length;
+  s.scheduler.openChart('BVSP', () => { throw new Error('操作太快了'); });
+  await s.flush();
+  assert.equal(s.calls.length, before);
+  await s.advance(70_000);
+  assert.ok(page.of('kline').length >= 1);
+  s.scheduler.openChart('MADEUP', () => assert.fail('不认识的代码不该走到这一步'));
+});
+
 test('新打开的图表立刻有数据；同一时刻多个入口只算一次调用', async (t) => {
   const s = await sim(t, { latency: 50 });
   await s.advance(2 * MIN);

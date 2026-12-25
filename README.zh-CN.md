@@ -30,7 +30,7 @@
 | 手段 | 效果 |
 |---|---|
 | **服务端单例轮询 + SSE 扇出** | 常驻刷新只有一份：100 个浏览器看同一批行情，和 1 个浏览器消耗一样 |
-| **手动查询单独限量** | 翻历史 K 线、加载更早的快讯这类点击才会额外花额度；它们只能动用剩余额度的三成，单个访客还有自己的上限，再怎么点常驻刷新也不会停 |
+| **手动查询单独限量** | 翻历史 K 线、打开图表、加载更早的快讯这类点击才会额外花额度；它们只能动用剩余额度的三成，单个访客一天最多用掉其中三分之一，再怎么点常驻刷新也不会停 |
 | **额度铺满调度** | `86400s ÷ (1500 × 0.9) = 64 秒/次`，把日额度摊平到 24 小时 |
 | **双通道并行** | `get_quote` 与 `get_kline` 各有 1500 次，合计约 32 秒一次调用 |
 | **加权最陈旧优先** | 宏观锚（黄金、原油、美元、美股、中国）刷得快，长尾慢慢补 |
@@ -222,6 +222,7 @@ railway up                                          # 数据到位后再部署
 | `MATRIX_PUBLIC_CONTENT` | | 默认 `false`，公网不返回缓存全文 |
 | `MATRIX_ADMIN_TOKEN` | | Bearer Token；不公开全文时用于受控读取 |
 | `HOST` | | 默认 `0.0.0.0` |
+| `TRUST_PROXY_HOPS` | | 前面隔着几层反向代理，用来认出访客的真实地址。默认 `1`，正好是 Railway；直接对外时填 `0`，否则访客能编造地址绕过限流（Compose 默认就是 `0`） |
 | `SUSTAIN_HOURS` | | 默认 `24`（额度铺满 24 小时 = 64 秒/次） |
 | `POLL_WHEN_IDLE` | | 默认 `true`（无人访问也持续刷新） |
 | `ALWAYS_ON_UNIVERSE` | | 默认 `true`（始终覆盖 33 个品种） |
@@ -288,7 +289,7 @@ MATRIX_DB_PATH=/app/data/wisburg-matrix.sqlite
 ```bash
 # 查看库规模与各来源检查点；重跑本地结论和标签抽取，不访问智堡
 npm run matrix:stats
-npm run matrix:reindex       # 升级后跑一次，旧文档的主题和公司标签才会按新规则更新
+npm run matrix:reindex       # 升级后跑一次，旧文档的主题和公司标签才会按新规则更新；退回过旧版本再升上来也要跑
 
 # 仅在权限恢复后：同时设置 WISBURG_LIVE_ENABLED=true 和有效 token，才允许同步
 WISBURG_LIVE_ENABLED=true npm run matrix:sync
@@ -299,7 +300,7 @@ WISBURG_LIVE_ENABLED=true npm run matrix:sync -- \
   --detail-calls=480 --report-details=240 --article-details=240 --concurrency=4
 ```
 
-同步随时可以中断，下次从断点接着来；`Ctrl-C` 按一次会收尾后退出，再按一次立即退出。全部调用都失败或参数写错时，退出码为 1。
+同步随时可以中断，下次从断点接着来；`Ctrl-C` 按一次会收尾后退出，再按一次立即退出。同一个库同时只许一个同步在跑，另一个会提示稍后再试；上一个被强行结束的话，等两分钟就能接手。全部调用都失败或参数写错时，退出码为 1。
 
 </details>
 

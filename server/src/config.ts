@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import dotenv from 'dotenv';
-import { UNIVERSE_CODES } from './core/universe.js';
+import { UNIVERSE_CODES, parseCodes } from './core/universe.js';
 
 // 无论从仓库根还是 server/ 启动，都能找到同一份 .env（Railway 上则走真实环境变量）
 const here = path.dirname(fileURLToPath(import.meta.url));
@@ -57,13 +57,18 @@ export const config = {
   nodeEnv: process.env.NODE_ENV ?? 'development',
   demoMode: parseBoolean(process.env.DEMO_MODE, false),
   corsOrigins: parseOrigins(process.env.CORS_ORIGIN),
+  /**
+   * 前面隔着几层反向代理，访客地址就从 X-Forwarded-For 倒数第几个取。
+   * 直接对外时必须填 0，否则谁都能自己编一个地址绕过访客限流；Railway 是一层。
+   */
+  proxyHops: parseNumber(process.env.TRUST_PROXY_HOPS, 1, { min: 0, max: 10, integer: true }),
   stateDir,
 
   /** 金十数据 MCP。 */
   jin10: {
     url: process.env.JIN10_MCP_URL ?? 'https://mcp.jin10.com/mcp',
     token: process.env.JIN10_TOKEN ?? '',
-    protocolVersion: process.env.MCP_PROTOCOL_VERSION ?? '2025-11-25',
+    protocolVersion: process.env.MCP_PROTOCOL_VERSION?.trim() || '2025-11-25',
   },
 
   /** 智堡 Wisburg MCP（官方也支持 ?api_key= 查询参数，这里用 Bearer 头，不会泄漏到日志）。 */
@@ -75,7 +80,7 @@ export const config = {
     liveEnabled: parseBoolean(process.env.WISBURG_LIVE_ENABLED, false),
     url: process.env.WISBURG_MCP_URL ?? 'https://mcp.wisburg.com/mcp',
     token: process.env.WISBURG_TOKEN ?? '',
-    protocolVersion: process.env.MCP_PROTOCOL_VERSION ?? '2025-11-25',
+    protocolVersion: process.env.MCP_PROTOCOL_VERSION?.trim() || '2025-11-25',
     /** 智堡未公布每日上限，这里给一个保守的本地保护值，可用环境变量覆盖。 */
     dailyLimit: parseNumber(process.env.WISBURG_DAILY_LIMIT, 1000, { min: 1, max: 1_000_000, integer: true }),
   },
@@ -132,10 +137,7 @@ export const config = {
     focusBoost: parseNumber(process.env.FOCUS_BOOST, 6, { min: 0.1, max: 100 }),
   },
 
-  watchlist: (process.env.DEFAULT_WATCHLIST ?? 'XAUUSD,XAGUSD,USOIL,UKOIL,USDCNH,USDJPY,EURUSD,COPPER')
-    .split(',')
-    .map((s) => s.trim().toUpperCase())
-    .filter(Boolean),
+  watchlist: parseCodes(process.env.DEFAULT_WATCHLIST?.trim() || 'XAUUSD,XAGUSD,USOIL,UKOIL,USDCNH,USDJPY,EURUSD,COPPER'),
 
   universe: UNIVERSE_CODES,
 

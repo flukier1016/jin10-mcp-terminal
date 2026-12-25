@@ -10,6 +10,7 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { ResearchMatrix } from '../dist/matrix/store.js';
+import { startFakeMcp } from '../test-support/fake-mcp.mjs';
 import { openStream } from '../test-support/http.mjs';
 
 const dist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../dist');
@@ -48,10 +49,13 @@ test('端口被占用：立刻退出并说明原因，不会留在后台白花�
   const taken = net.createServer().listen(0, '127.0.0.1');
   await once(taken, 'listening');
   t.after(() => taken.close());
-  const server = run(t, 'index.js', [], { PORT: String(taken.address().port), STATE_DIR: temp(t) });
+  const upstream = await startFakeMcp();
+  t.after(() => upstream.close());
+  const server = run(t, 'index.js', [], { PORT: String(taken.address().port), STATE_DIR: temp(t), JIN10_MCP_URL: upstream.url });
   assert.equal(await server.exit, 1);
   assert.match(server.output, /EADDRINUSE/);
   assert.doesNotMatch(server.output, /已启动/);
+  assert.equal(upstream.requests.length, 0);
 });
 
 test('上游连不上、研究矩阵文件损坏：页面和接口照样能用，收到停止信号后干净退出', async (t) => {

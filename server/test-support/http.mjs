@@ -12,9 +12,9 @@ export async function listen(t, app) {
 }
 
 /** 打开一条 SSE 连接，边收边解析。events 会持续增长，until(条件) 等到条件成立为止。 */
-export async function openStream(url) {
+export async function openStream(url, headers = {}) {
   const ac = new AbortController();
-  const res = await fetch(url, { signal: ac.signal });
+  const res = await fetch(url, { signal: ac.signal, headers });
   const events = [];
   const waiting = new Set();
   const reading = (async () => {

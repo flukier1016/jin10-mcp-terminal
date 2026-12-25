@@ -12,7 +12,7 @@ import type { ResearchMatrix } from './matrix/store.js';
 import type { Jin10Service } from './mcp/jin10.js';
 import type { WisburgService } from './mcp/wisburg.js';
 import { createApiRouter } from './routes/api.js';
-import { HttpError, errorHandler, guardWith, notFound } from './routes/http.js';
+import { HttpError, errorHandler, guardWith, notFound, type Guard } from './routes/http.js';
 import { createMatrixRouter } from './routes/matrix.js';
 import { createReportRouter } from './routes/report.js';
 import { createResearchRouter } from './routes/research.js';
@@ -36,7 +36,7 @@ export interface AppDeps {
 export function createApp({ jin10, ledger, scheduler, bus, matrix, wisburg, webDist, log }: AppDeps): Express {
   const app = express();
   app.disable('x-powered-by');
-  app.set('trust proxy', 1);
+  app.set('trust proxy', config.proxyHops);
   app.use(securityHeaders);
 
   // SSE 必须绕过压缩，否则事件会被 gzip 缓冲住失去实时性
@@ -48,18 +48,23 @@ export function createApp({ jin10, ledger, scheduler, bus, matrix, wisburg, webD
   if (config.corsOrigins.length) app.use(cors(config.corsOrigins));
   app.use(express.json({ limit: '64kb' }));
 
-  // 一个访客一天最多用掉每个工具三分之一的额度；演示模式不花额度，不限
-  const limiter = config.demoMode ? null : new VisitorLimiter({ perDay: Math.max(1, Math.ceil(ledger.budget / 3)) });
-  const guard = guardWith(limiter);
+  // 一个访客一天最多用掉手动查询额度的三分之一。两个上游各算各的账，主题页两边都查，两边都算
+  const guardFor = (budget: number): Guard => guardWith(new VisitorLimiter({ perDay: Math.max(1, Math.ceil(budget / 3)) }));
+  const guard = guardFor(ledger.budget * (config.quota.onDemandRatio || 1));
+  const wisburgGuard = guardFor(wisburg?.ledger.budget ?? 0);
+  const topicGuard: Guard = (req) => {
+    guard(req);
+    if (wisburg) wisburgGuard(req);
+  };
 
   // 行情类接口的内容时刻在变，默认不许任何中间层缓存；需要缓存的路由自己改写
   app.use('/api', (_req, res, next) => {
     res.setHeader('Cache-Control', 'no-store');
     next();
   });
-  app.use('/api', createStreamRouter(bus, scheduler));
-  app.use('/api', createReportRouter(scheduler, wisburg?.service ?? null, guard));
-  app.use('/api', createTopicRouter(jin10, wisburg?.service ?? null, scheduler, guard));
+  app.use('/api', createStreamRouter(bus, scheduler, guard));
+  app.use('/api', createReportRouter(scheduler, wisburg?.service ?? null, wisburgGuard));
+  app.use('/api', createTopicRouter(jin10, wisburg?.service ?? null, scheduler, topicGuard));
   app.use(
     '/api/matrix',
     createMatrixRouter(matrix, {
@@ -70,7 +75,7 @@ export function createApp({ jin10, ledger, scheduler, bus, matrix, wisburg, webD
   app.use(
     '/api/research',
     wisburg
-      ? createResearchRouter(wisburg.service, wisburg.ledger, guard)
+      ? createResearchRouter(wisburg.service, wisburg.ledger, wisburgGuard)
       : () => {
           throw new HttpError(410, 'retired', '智堡实时连接已关闭；历史缓存请使用 /api/matrix');
         },
@@ -93,7 +98,8 @@ export function createApp({ jin10, ledger, scheduler, bus, matrix, wisburg, webD
     }),
   );
   app.get(/.*/, (_req, res) => {
-    res.sendFile(path.join(webDist, 'index.html'), (err) => {
+    // 写成相对 root 的形式：给绝对路径的话，部署目录里只要有一层以点开头，整个首页就会是 404
+    res.sendFile('index.html', { root: webDist }, (err) => {
       if (err && !res.headersSent) res.status(404).type('text/plain').send('前端尚未构建，请先执行 npm run build');
     });
   });

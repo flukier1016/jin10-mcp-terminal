@@ -106,6 +106,7 @@ export function createApiRouter({ jin10, scheduler, guard, log, wisburg, matrix 
   /** 行情快照：优先返回调度器的推送缓存，避免重复调用。个别品种取不到就少返回几个，全都取不到才报错。 */
   router.get('/quotes', async (req, res) => {
     const asked = parseCodes(req.query.codes);
+    if (req.query.codes && !asked.length) throw badRequest('品种代码格式不正确');
     const codes = asked.length ? asked.filter((code) => scheduler.known(code)) : config.watchlist;
     if (!codes.length) throw unknownCode(asked);
     const settled = await Promise.allSettled(codes.map((code) => scheduler.quote(code, () => guard(req))));

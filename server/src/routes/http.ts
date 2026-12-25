@@ -120,12 +120,12 @@ export function visitorOf(req: Pick<Request, 'ip'>): string {
   return [...head, '0', '0', '0', '0'].slice(0, 4).join(':');
 }
 
-/** 在真正动用上游额度之前调用；超限时抛 429。没有限速器（演示模式）就直接放行。 */
+/** 在真正动用上游额度之前调用；超限时抛 429。 */
 export type Guard = (req: Pick<Request, 'ip'>) => void;
 
-export function guardWith(limiter: VisitorLimiter | null): Guard {
+export function guardWith(limiter: VisitorLimiter): Guard {
   return (req) => {
-    const wait = limiter?.take(visitorOf(req)) ?? 0;
+    const wait = limiter.take(visitorOf(req));
     if (wait === Infinity) throw new HttpError(429, 'busy', '你今天的手动查询次数已用完，常规刷新不受影响');
     if (wait > 0) throw new HttpError(429, 'busy', '操作太快了，请稍等几秒再试', Math.ceil(wait / 1000));
   };

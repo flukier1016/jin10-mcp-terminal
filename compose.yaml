@@ -9,6 +9,8 @@ services:
     environment:
       HOST: 0.0.0.0
       PORT: 8080
+      # 端口直接映射到主机，前面没有反向代理；加了 Nginx 之类的再改成 1
+      TRUST_PROXY_HOPS: "${TRUST_PROXY_HOPS:-0}"
       STATE_DIR: /app/data
       DEMO_MODE: "${DEMO_MODE:-false}"
       JIN10_MCP_URL: "${JIN10_MCP_URL:-https://mcp.jin10.com/mcp}"

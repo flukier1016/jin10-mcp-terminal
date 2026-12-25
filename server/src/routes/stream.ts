@@ -3,7 +3,7 @@ import type { StreamBus } from '../core/bus.js';
 import type { Scheduler } from '../core/scheduler.js';
 import { parseCodes } from '../core/universe.js';
 import { config } from '../config.js';
-import { visitorOf } from './http.js';
+import { badRequest, visitorOf, type Guard } from './http.js';
 
 /**
  * SSE 实时通道：`GET /api/stream?codes=A,B,C&focus=A`
@@ -12,7 +12,7 @@ import { visitorOf } from './http.js';
  * 连接建立后立刻回填当前快照（行情 / 快讯 / 日历），
  * 前端因此不需要为首屏再发一轮 REST 请求。
  */
-export function createStreamRouter(bus: StreamBus, scheduler: Scheduler): Router {
+export function createStreamRouter(bus: StreamBus, scheduler: Scheduler, guard: Guard): Router {
   const router = Router();
 
   router.get('/stream', (req, res) => {
@@ -40,6 +40,7 @@ export function createStreamRouter(bus: StreamBus, scheduler: Scheduler): Router
     const id = bus.add(res, watch, focus, visitor);
     res.on('close', () => bus.remove(id));
     res.on('error', () => bus.remove(id));
+    if (focus) scheduler.openChart(focus, () => guard(req));
 
     bus.sendTo(id, {
       type: 'hello',
@@ -74,9 +75,13 @@ export function createStreamRouter(bus: StreamBus, scheduler: Scheduler): Router
   /** 不断线更新订阅（改自选/切聚焦时用，避免重建 SSE）。id 取自 hello 事件里的 streamId。 */
   router.post('/stream/:id/subscribe', (req, res) => {
     const body = req.body as { codes?: unknown; focus?: unknown } | undefined;
-    if (!bus.update(req.params.id, parseCodes(body?.codes), parseCodes(body?.focus, 1)[0] ?? null)) {
+    // 漏传和清空是两回事：请求体丢了的话，照着空的改会让页面从此收不到报价
+    if (body?.codes === undefined) throw badRequest('缺少 codes；要清空订阅请传空数组');
+    const focus = parseCodes(body.focus, 1)[0] ?? null;
+    if (!bus.update(req.params.id, parseCodes(body.codes), focus)) {
       return res.status(404).json({ ok: false, error: { kind: 'not_found', message: '连接已断开，请重新建立' } });
     }
+    if (focus) scheduler.openChart(focus, () => guard(req));
     res.json({ ok: true });
   });
 

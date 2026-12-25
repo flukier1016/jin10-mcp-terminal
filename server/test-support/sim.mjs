@@ -64,6 +64,7 @@ export async function simulate({ start = beijing(0), reply = () => undefined, li
         destroy() { this.destroyed = true; },
       };
       const id = bus.add(res, codes, focus);
+      if (focus) scheduler.openChart(focus);
       return { id, res, events, of: (type) => events.filter((e) => e.type === type), close: () => bus.remove(id) };
     },
     stop() {

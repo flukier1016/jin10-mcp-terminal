@@ -16,10 +16,12 @@ import { McpAuthError, McpProtocolError, McpRateLimitError, McpToolError, McpTra
 import { Jin10Service } from '../dist/mcp/jin10.js';
 import { WisburgService } from '../dist/mcp/wisburg.js';
 import { listen, openStream, until } from '../test-support/http.mjs';
+import { beijing } from '../test-support/sim.mjs';
 
 const START = Date.now();
 const at = (minutesAgo) => new Date(START - minutesAgo * 60_000).toISOString();
 const flash = (n) => ({ id: `f${n}`, content: `第${n}条快讯`, time: at(n), url: '' });
+const REPORTS = '[7] 高盛：黄金目标价上调\n  date: 2026-07-23T12:00:00+08:00';
 const page = (items, next = null) => ({ items, next_cursor: next, has_more: next !== null });
 
 function answer(tool, args) {
@@ -124,10 +126,13 @@ test('上游和内部报错都翻译成人话：不带地址、凭证、堆栈�
   assert.equal(logs.filter((l) => l.includes(secret)).length, 5, '服务端日志里要留下原始原因');
 });
 
-test('没有这个品种：直接回 404，不花额度', async (t) => {
+test('没有这个品种回 404，代码写错回 400，都不花额度；没传才给默认自选', async (t) => {
   const { get, calls } = await site(t);
+  assert.equal((await get('/api/quotes?codes=!!!')).status, 400);
   assert.deepEqual([(await get('/api/kline/FAKE1')).status, (await get('/api/quotes?codes=FAKE1,FAKE2')).error.kind], [404, 'unknown_code']);
   assert.equal(calls.length, 0);
+  assert.deepEqual((await get('/api/quotes?codes=')).data.map((q) => q.code), config.watchlist);
+  assert.equal(calls.length, config.watchlist.length);
 });
 
 test('批量报价：个别品种取不到，其余照常返回；全都取不到才报错', async (t) => {
@@ -168,7 +173,7 @@ test('翻看缓冲区里的快讯不花额度，翻到底才问上游，不重�
 
 test('同一个词反复搜只花一次；一个人换着词猛刷会被拦下，别人不受影响', async (t) => {
   const { get, count } = await site(t);
-  const search = (word, ip) => get(`/api/flash/search?keyword=${word}`, { headers: { 'X-Forwarded-For': ip } });
+  const search = (word, ip) => get(`/api/flash/search?keyword=${word}`, from(ip));
   for (let i = 0; i < 40; i++) assert.equal((await search('黄金', '203.0.113.1')).status, 200);
   assert.equal(count('search_flash'), 1);
 
@@ -180,6 +185,95 @@ test('同一个词反复搜只花一次；一个人换着词猛刷会被拦下�
   assert.ok(Number(blocked[0].headers.get('retry-after')) >= 1);
   assert.equal((await search('黄金', '203.0.113.1')).status, 200, '缓存里有的照常能看');
   assert.equal((await search('原油', '203.0.113.2')).status, 200);
+});
+
+const from = (ip) => ({ headers: { 'X-Forwarded-For': ip } });
+
+test('一个人一天最多用掉手动额度的三分之一：搜索、翻主题、切图表都算，别人照常', async (t) => {
+  // 上限 100 次，留一成余量，手动部分三成 = 27 次，每人 9 次
+  const { base, get, count } = await site(t, { limit: 100 });
+  const me = from('203.0.113.1');
+  for (let i = 0; i < 4; i++) assert.equal((await get(`/api/flash/search?keyword=${i}`, me)).status, 200);
+  for (const q of ['铜', '铝', '锌']) assert.equal((await get(`/api/topic/custom?q=${q}`, me)).status, 200);
+  for (const { code } of UNIVERSE.slice(0, 5)) {
+    const page = await openStream(`${base}/api/stream?codes=${code}&focus=${code}`, me.headers);
+    t.after(() => page.close());
+    await page.until((e) => e.some((x) => x.type === 'status'));
+  }
+  assert.equal(count('get_kline'), 2, '前面用了 7 次，只剩 2 次能马上取图，其余等轮询');
+  const refused = await get('/api/news/search?keyword=x', me);
+  assert.deepEqual([refused.status, refused.error.kind, refused.headers.get('retry-after')], [429, 'busy', null]);
+  assert.match(refused.error.message, /今天的手动查询次数已用完/);
+  assert.equal((await get('/api/news/search?keyword=x', from('203.0.113.2'))).status, 200);
+});
+
+test('智堡按智堡自己的额度限人，不受金十的上限影响；猛刷同样会被拦', async (t) => {
+  const asked = [];
+  const { get } = await site(t, { limit: 10, research: (tool, args) => { asked.push(args); return REPORTS; } });
+  const me = from('203.0.113.1');
+  assert.equal((await get('/api/flash/search?keyword=a', me)).status, 200);
+  assert.equal((await get('/api/flash/search?keyword=b', me)).status, 429, '金十这边每人只有 1 次');
+  const lists = [];
+  for (let i = 1; i <= 30; i++) lists.push((await get(`/api/research/feed?first=${i}`, me)).status);
+  assert.ok(lists.slice(0, 20).every((s) => s === 200));
+  assert.ok(lists.includes(429));
+  assert.ok(asked.length <= 23, `放行了 ${asked.length} 次`);
+  const report = await get('/api/report?format=json&research=1', me);
+  assert.equal(report.status, 200, '附加的研究内容被拦，报告照样能下');
+  assert.equal(report.data.research.missing.length, 2);
+});
+
+test('演示模式也限人：账是照记的，一个人刷光了，别人当天都搜不了', async (t) => {
+  config.demoMode = true;
+  t.after(() => { config.demoMode = false; });
+  const { get, count } = await site(t);
+  const results = [];
+  for (let i = 0; i < 40; i++) results.push((await get(`/api/flash/search?keyword=${i}`)).status);
+  assert.ok(results.includes(429));
+  assert.ok(count('search_flash') <= 22);
+});
+
+test('直接对外时编造 X-Forwarded-For 绕不过限流；隔着代理时只认代理加上去的那一段', async (t) => {
+  const { proxyHops } = config;
+  t.after(() => { config.proxyHops = proxyHops; });
+  for (const [hops, forged] of [[0, (i) => `198.51.100.${i}`], [1, (i) => `198.51.100.${i}, 203.0.113.5`]]) {
+    config.proxyHops = hops;
+    const { get, count } = await site(t);
+    const results = [];
+    for (let i = 0; i < 30; i++) results.push((await get(`/api/flash/search?keyword=${i}`, from(forged(i)))).status);
+    assert.ok(results.includes(429), `${hops} 层`);
+    assert.ok(count('search_flash') <= 22, `${hops} 层放行了 ${count('search_flash')} 次`);
+  }
+});
+
+test('访客翻历史只能动用手动那部分额度；留给常驻刷新的，再怎么翻也动不了', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: beijing(1) });
+  const { get, ledger, calls } = await site(t);
+  for (const tool of ['get_kline', 'get_quote', 'list_flash', 'list_news', 'list_calendar']) for (let i = 0; i < 500; i++) ledger.record(tool);
+  for (const url of ['/api/kline/XAUUSD', '/api/kline/XAUUSD?time=1780000000', '/api/quotes?codes=XAUUSD', '/api/flash', '/api/flash?cursor=abc', '/api/news', '/api/news?cursor=abc', '/api/calendar']) {
+    const res = await get(url);
+    assert.deepEqual([res.status, res.error?.kind], [429, 'rate_limit'], url);
+  }
+  assert.equal(calls.length, 0);
+  assert.ok(ledger.canSpend('get_kline'), '常驻刷新还有得用');
+  assert.equal((await get('/api/flash/search?keyword=x')).status, 200, '搜索没人轮询，不用给谁留');
+});
+
+test('翻页游标原样交给上游，快讯和资讯各翻各的；日历和品种列表取得到', async (t) => {
+  const news = { id: 'n1', title: '资讯', introduction: '', time: at(3), url: '' };
+  const { get, scheduler, calls } = await site(t, { reply: (tool) => (tool === 'list_news' ? page([news], 'more') : undefined) });
+  assert.deepEqual((await get('/api/news?cursor=abc%3D')).data.items.map((i) => i.id), ['n1']);
+  assert.equal((await get('/api/flash?cursor=xyz')).data.items[0].id, 'f1');
+  await get('/api/news/search?keyword=k&cursor=next');
+  assert.deepEqual(calls.map((c) => [c.tool, c.args.cursor]), [['list_news', 'abc='], ['list_flash', 'xyz'], ['search_news', 'next']]);
+
+  await scheduler.tickNews();
+  await scheduler.tickFlash();
+  assert.deepEqual((await get('/api/news')).data.items.map((i) => i.id), ['n1']);
+  assert.equal((await get('/api/flash')).data.items.length, 30);
+
+  assert.equal((await get('/api/calendar')).data[0].title, '美国GDP');
+  assert.deepEqual((await get('/api/codes')).data.map((c) => c.code).slice(0, 2), UNIVERSE.map((c) => c.code).slice(0, 2));
 });
 
 test('上游断过一阵：首屏只给断档之后的，不把前后两段拼在一起', async (t) => {
@@ -283,9 +377,8 @@ test('没有设管理员口令时，空口令不能当成口令用', async (t) =
   }
 });
 
-const REPORTS = '[7] 高盛：黄金目标价上调\n  date: 2026-07-23T12:00:00+08:00';
-
 test('主题页：几个来源合在一起按时间排；有来源没取到就写明，并很快重试', async (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: START });
   let down = true;
   const { get, calls } = await site(t, {
     reply: (tool) => (tool === 'search_flash' ? page([flash(1)]) : page([{ id: 'n1', title: '资讯', introduction: '', time: at(3), url: '' }])),
@@ -301,6 +394,12 @@ test('主题页：几个来源合在一起按时间排；有来源没取到就�
   down = false;
   await get('/api/topic/gold');
   assert.equal(calls.length, spent, '半分钟内先用着手上的');
+  t.mock.timers.tick(31_000);
+  assert.deepEqual((await get('/api/topic/gold')).data.missing, []);
+  const complete = calls.length;
+  t.mock.timers.tick(200_000);
+  await get('/api/topic/gold');
+  assert.equal(calls.length, complete, '取全了就多用几分钟');
 });
 
 test('主题页：所有来源都失败要报错，不能显示成“没有消息”', async (t) => {
@@ -330,22 +429,23 @@ test('跨域：只放行配置过的网站；声明响应随来源变化，免�
   config.corsOrigins = ['https://a.example'];
   t.after(() => { config.corsOrigins = []; });
   const { get } = await site(t);
-  const from = (Origin, method = 'GET') => get('/api/quota', { method, headers: Origin ? { Origin } : {} });
-  const good = await from('https://a.example');
+  const visit = (Origin, method = 'GET') => get('/api/quota', { method, headers: Origin ? { Origin } : {} });
+  const good = await visit('https://a.example');
   assert.equal(good.headers.get('access-control-allow-origin'), 'https://a.example');
   for (const origin of ['https://evil.example', 'https://a.example.evil.example', 'null', '']) {
-    const res = await from(origin);
+    const res = await visit(origin);
     assert.equal(res.headers.get('access-control-allow-origin'), null, origin);
     assert.match(res.headers.get('vary') ?? '', /Origin/i, origin);
   }
-  assert.equal((await from('https://a.example', 'OPTIONS')).status, 204);
-  assert.equal((await from('https://evil.example', 'OPTIONS')).status, 403);
+  assert.equal((await visit('https://a.example', 'OPTIONS')).status, 204);
+  assert.equal((await visit('https://evil.example', 'OPTIONS')).status, 403);
 });
 
 test('静态文件：带指纹的长期缓存，页面每次核对，旧脚本不存在时不回首页内容', async (t) => {
-  const webDist = fs.mkdtempSync(path.join(os.tmpdir(), 'web-dist-'));
-  t.after(() => fs.rmSync(webDist, { recursive: true, force: true }));
-  fs.mkdirSync(path.join(webDist, 'assets'));
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'web-dist-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const webDist = path.join(dir, '.releases/dist'); // 上级目录以点开头，页面也要能打开
+  fs.mkdirSync(path.join(webDist, 'assets'), { recursive: true });
   fs.writeFileSync(path.join(webDist, 'index.html'), '<title>首页</title>');
   fs.writeFileSync(path.join(webDist, 'assets/app-1a2b.js'), 'export {}');
   const { get } = await site(t, { webDist });
