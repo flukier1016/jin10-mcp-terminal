@@ -80,7 +80,8 @@ test('上游连不上、研究矩阵文件损坏：页面和接口照样能用�
   await page.until((events) => events.some((e) => e.type === 'hello'));
   const asked = Date.now();
   server.child.kill('SIGTERM');
-  assert.equal(await server.exit, 0);
+  // Windows 没有能接住的停止信号，进程只会被直接结束，谈不上干净退出
+  assert.equal(await server.exit, process.platform === 'win32' ? 'SIGTERM' : 0);
   assert.ok(Date.now() - asked < 5_000, `退出花了 ${Date.now() - asked} 毫秒`);
   await page.close();
 });
