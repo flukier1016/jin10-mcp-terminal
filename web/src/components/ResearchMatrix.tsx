@@ -418,7 +418,7 @@ function MatrixDetailModal({ docKey, onClose }: { docKey: string; onClose: () =>
           <div className="meta matrix-detail-meta">
             <span>{CATEGORY_LABEL[data.category] ?? data.category}</span>
             <span>{data.publishedAt ? bjFull(data.publishedAt) : '时间未知'}</span>
-            <span>ID {data.externalId}</span>
+            {data.externalId && <span>ID {data.externalId}</span>}
           </div>
 
           {conclusion && (

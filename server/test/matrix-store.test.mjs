@@ -117,6 +117,19 @@ test('重复同步同一篇：不产生第二条，补到的正文不会被列�
   assert.equal(matrix.stats().documents, 4);
 });
 
+test('图片地址里的签名每次都变，还是同一张图；签名和地址都不给访客', (t) => {
+  const matrix = library(t, []);
+  const add = (address) => matrix.upsertWisburgItem('image', { id: address, title: '收益率曲线', time: '', image: address });
+  for (const sign of ['Expires=1&Signature=aaa', 'Expires=2&Signature=bbb']) add(`https://img.example/a.png?w=800&${sign}`);
+  add('https://img.example/show?id=1');
+  add('https://img.example/show?id=2');
+  assert.equal(matrix.stats().documents, 3, '不是签名的参数要留着，那可能就是图片的编号');
+  const [seen] = matrix.search({ kind: 'image' }).items.filter((item) => item.docKey === matrix.search({ kind: 'image', includeContent: true }).items.find((i) => i.image.includes('a.png')).docKey);
+  assert.deepEqual([seen.image, seen.externalId, seen.title], ['', '', '收益率曲线']);
+  assert.match(matrix.getDocument(seen.docKey, true).image, /Signature=bbb$/, '存的是最新的地址');
+  assert.doesNotMatch(JSON.stringify([matrix.search(), matrix.getDocument(seen.docKey)]), /img\.example/);
+});
+
 test('详情自带标题就用它的，没带就留着列表里的；图片按地址认，换了标题也不会多出一条', (t) => {
   const matrix = library(t);
   const titleAfter = (title) => { matrix.upsertDetail('report:ib:1', { id: '1', title, time: '', content: '正文', fields: {} }); return matrix.getDocument('report:ib:1', true).title; };
@@ -130,7 +143,7 @@ test('详情自带标题就用它的，没带就留着列表里的；图片按�
   assert.deepEqual(matrix.search({ kind: 'image' }).items.map((i) => i.title), ['收益率曲线（更新）']);
   const moved = { id: '5', title: '配图的研报', time: '' };
   for (const image of ['https://img.example/old.png', 'https://img.example/new.png']) matrix.upsertWisburgItem('report:ib', { ...moved, image });
-  assert.equal(matrix.getDocument('report:ib:5').image, 'https://img.example/new.png', '只换了图也要更新');
+  assert.equal(matrix.getDocument('report:ib:5', true).image, 'https://img.example/new.png', '只换了图也要更新');
   assert.equal(matrix.search({ kind: 'daily' }).total, 1);
   assert.throws(() => matrix.upsertWisburgItem('podcast', { id: '1', title: 'x', time: '' }), /未知矩阵来源/);
 });

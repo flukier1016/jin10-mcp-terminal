@@ -979,8 +979,19 @@ export function sourceDescriptor(
   if (source === 'article') return { docKey: `article:${externalId}`, kind: 'article', category: 'article' };
   if (source === 'feed') return { docKey: `feed:${externalId}`, kind: 'feed', category: 'feed' };
   if (source === 'daily') return { docKey: `daily:${externalId}`, kind: 'daily', category: 'daily' };
-  if (source === 'image') return { docKey: `image:${hashKey(externalId)}`, kind: 'image', category: 'image' };
+  if (source === 'image') return { docKey: `image:${hashKey(withoutSignature(externalId))}`, kind: 'image', category: 'image' };
   throw new Error(`未知矩阵来源 ${source}`);
+}
+
+/** 图片拿地址当编号，地址里的签名每次都可能不一样；不去掉的话，同一张图每同步一次就多出一张。 */
+const SIGNATURE = /^(?:expires|signature|sign|sig|policy|auth_key|key-pair-id|(?:oss|aws)accesskeyid|googleaccessid|x-(?:oss|amz|goog|cos)-.+|q-(?:sign|ak|key|header|url)-.+)$/i;
+
+function withoutSignature(address: string): string {
+  const url = URL.canParse(address) ? new URL(address) : null;
+  const signed = [...(url?.searchParams.keys() ?? [])].filter((name) => SIGNATURE.test(name));
+  if (!url || !signed.length) return address;
+  for (const name of signed) url.searchParams.delete(name);
+  return url.href;
 }
 
 /** 一两个字母的英文词按整词找，搜 AI 不该出来 Thailand；其余只要包含就算。 */
@@ -991,18 +1002,18 @@ function containing(term: string): [contains: (column: string) => string, patter
   return [(column) => `${column} LIKE ? ESCAPE '\\'`, `%${term.replace(/[\\%_]/g, '\\$&')}%`];
 }
 
-/** 给人看的样子，不含正文。没有正文权限时，原文地址（可能带签名）也不给，摘要只给前面一段。 */
+/** 给人看的样子，不含正文。没有正文权限时，原文和图片的地址（可能带签名）也不给，摘要只给前面一段。 */
 function present(row: Omit<DocumentRow, 'content' | 'fields_json' | 'error'>, full: boolean): Record<string, unknown> {
   return {
     docKey: row.doc_key,
     kind: row.kind,
     category: row.category,
-    externalId: row.external_id,
+    externalId: full || row.kind !== 'image' ? row.external_id : '', // 图片拿地址当编号
     title: row.title,
     publishedAt: row.published_at,
     summary: full ? row.summary : clip(row.summary),
     conclusion: row.conclusion,
-    image: row.image,
+    image: full ? row.image : '',
     url: full ? row.url : '',
     detailStatus: row.detail_status,
     charCount: row.char_count,

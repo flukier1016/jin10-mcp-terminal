@@ -297,4 +297,19 @@ describe('研究矩阵', () => {
     expect(screen.queryByRole('dialog')).toBeNull();
     expect(screen.getByText('等待同步数据后生成矩阵')).toBeTruthy();
   });
+
+  it('图片没有对外的编号，不留一个空的“ID”', async () => {
+    const chart = doc('', '收益率曲线', { docKey: 'image:abc', kind: 'image', category: 'image' });
+    stubApi((url) => {
+      if (url.pathname.endsWith('/stats')) return STATS;
+      if (url.pathname.endsWith('/facets')) return [];
+      if (url.pathname.endsWith('/grid')) return { ...GRID, cells: [] };
+      return url.pathname.includes('/document/') ? chart : { items: [chart], total: 1 };
+    });
+    render(<ResearchMatrix />);
+    await userEvent.click(await screen.findByRole('button', { name: '查看缓存详情：收益率曲线' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByText('数据图表')).toBeTruthy();
+    expect(dialog.textContent).not.toMatch(/ID/);
+  });
 });
