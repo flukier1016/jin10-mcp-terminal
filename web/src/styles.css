@@ -951,6 +951,21 @@ a.chip {
   inset: 0;
 }
 
+/* 图没跟上时才有。压在左上角，不挡鼠标和手指 */
+.chart-note {
+  position: absolute;
+  top: 8px;
+  left: 12px;
+  z-index: 4;
+  padding: 2px 8px;
+  border-radius: 6px;
+  background: var(--panel-solid);
+  color: var(--fg-dim);
+  font-family: var(--mono);
+  font-size: 11px;
+  pointer-events: none;
+}
+
 .chart-empty {
   position: absolute;
   inset: 0;

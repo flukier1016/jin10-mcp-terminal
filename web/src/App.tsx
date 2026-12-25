@@ -231,6 +231,7 @@ export default function App() {
                   <Chart
                     code={active}
                     bars={kline?.bars ?? NO_BARS}
+                    now={now}
                     livePrice={newest && Number(newest.close)}
                     digits={digits}
                     scheme={scheme}

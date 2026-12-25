@@ -10,7 +10,7 @@ vi.mock('lightweight-charts', () => import('./fakeCharts'));
 
 type Props = ComponentProps<typeof Chart>;
 
-const base: Props = { code: 'XAUUSD', bars: [], scheme: 'cn', theme: 'dark', loading: false };
+const base: Props = { code: 'XAUUSD', bars: [], now: NOW, scheme: 'cn', theme: 'dark', loading: false };
 const chart = () => charts.at(-1)!;
 
 describe('K 线图', () => {
@@ -119,6 +119,37 @@ describe('K 线图', () => {
     const view = render(<Chart {...base} bars={bars('100', '101')} livePrice={103} />);
     view.rerender(<Chart {...base} bars={bars('100', '102')} livePrice={103} />);
     expect(chart().candle.data.at(-1)!.close).toBe(103);
+  });
+
+  describe('最后一根早就走完了，图没跟上', () => {
+    const at = (seconds: number) => NOW + 60_000 + seconds * 1000;
+    const data = bars('100', '101');
+    const last = () => chart().candle.data.at(-1);
+    const note = () => document.querySelector('.chart-note')?.textContent;
+
+    it('实时价不再画进去，画过的也换回上游给的，并写明图到几点为止；有新的一根就接着走', () => {
+      const view = render(<Chart {...base} bars={data} livePrice={103} now={at(180)} />);
+      expect(last()).toMatchObject({ open: 101, high: 103, low: 101, close: 103 });
+      expect(note()).toBeUndefined();
+
+      view.rerender(<Chart {...base} bars={data} livePrice={103} now={at(181)} />);
+      expect(last()).toMatchObject({ open: 101, high: 101, low: 101, close: 101 });
+      expect(note()).toBe('图表截至 12:00');
+      view.rerender(<Chart {...base} bars={data} livePrice={90} now={at(240)} />);
+      expect(last()).toMatchObject({ open: 101, high: 101, low: 101, close: 101 });
+
+      const next = [...data, { ...data[1]!, time: NOW / 1000 + 240 }];
+      view.rerender(<Chart {...base} bars={next} livePrice={90} now={at(240)} />);
+      expect(last()).toMatchObject({ high: 101, low: 90, close: 90 });
+      expect(note()).toBeUndefined();
+    });
+
+    it('不是今天的带上日期；一根都没有时不写', () => {
+      const view = render(<Chart {...base} bars={data} now={NOW + 86_400_000} />);
+      expect(note()).toBe('图表截至 07/23 12:00');
+      view.rerender(<Chart {...base} bars={[]} now={NOW + 86_400_000} />);
+      expect(note()).toBeUndefined();
+    });
   });
 
   it('严格模式下图表会建两次，留下来的那张同样要铺满', () => {

@@ -11,14 +11,19 @@ import {
   type UTCTimestamp,
 } from 'lightweight-charts';
 import type { KlineBar } from '../types';
+import { bjDate, bjHM } from '../lib/format';
 import { priceDecimals } from '../lib/kline';
 
 /** lightweight-charts 按 UTC 渲染时间轴，整体平移 8 小时即可显示北京时间。 */
 const BJ_SHIFT = 8 * 3600;
 
+/** 最后一根走完超过这么久还没有下一根，就是图没跟上：次数用完、一时取不到，或者休市。 */
+const LATE_MS = 3 * 60_000;
+
 interface Props {
   code: string;
   bars: KlineBar[];
+  now: number;
   /** 最新成交价：在两次 K 线拉取之间用它顶住最后一根蜡烛，图表才跟着报价一起跳。 */
   livePrice?: number;
   /** 坐标轴小数位，和上面的主报价共用一个数；不传就只看 K 线。 */
@@ -49,7 +54,7 @@ function chartPalette(theme: 'dark' | 'light') {
       };
 }
 
-export function Chart({ code, bars, livePrice, digits, scheme, theme, loading }: Props) {
+export function Chart({ code, bars, now, livePrice, digits, scheme, theme, loading }: Props) {
   const hostRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const candleRef = useRef<ISeriesApi<'Candlestick'> | null>(null);
@@ -198,22 +203,31 @@ export function Chart({ code, bars, livePrice, digits, scheme, theme, loading }:
     );
   }, [bars, up, down]);
 
-  // 实时价推动最后一根蜡烛
+  const last = bars.at(-1);
+  const late = last !== undefined && now - (last.time + 60) * 1000 > LATE_MS;
+
+  // 实时价推动最后一根蜡烛。它早就走完了就不再往里画，不然四十分钟的涨跌全挤在这一根上；画过的也换回上游给的
   useEffect(() => {
-    const last = bars.at(-1);
-    if (!last || !livePrice || !Number.isFinite(livePrice)) return;
+    if (!last) return;
+    const price = !late && livePrice && Number.isFinite(livePrice) ? livePrice : Number(last.close);
     candleRef.current?.update({
       time: (last.time + BJ_SHIFT) as UTCTimestamp,
       open: Number(last.open),
-      high: Math.max(Number(last.high), livePrice),
-      low: Math.min(Number(last.low), livePrice),
-      close: livePrice,
+      high: Math.max(Number(last.high), price),
+      low: Math.min(Number(last.low), price),
+      close: price,
     });
-  }, [bars, livePrice]);
+  }, [bars, livePrice, late]);
 
   return (
     <div className="chart-wrap">
       <div className="chart-host" ref={hostRef} role="img" aria-label={`${code} 分钟 K 线图`} />
+      {late && (
+        <div className="chart-note">
+          图表截至 {bjDate(last.time * 1000) !== bjDate(now) && `${bjDate(last.time * 1000)} `}
+          {bjHM(last.time * 1000)}
+        </div>
+      )}
       {!bars.length && <div className="chart-empty">{loading ? '加载 K 线…' : '暂无 K 线数据'}</div>}
     </div>
   );

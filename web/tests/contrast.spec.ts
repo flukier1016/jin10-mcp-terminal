@@ -14,6 +14,7 @@ const TEXT: [ink: string, ...layers: string[]][] = [
   ['var(--up)', PANEL],
   ['var(--down)', PANEL],
   ['var(--violet)', PANEL, 'var(--violet-dim)'],
+  ['.chart-note color', PANEL, '.chart-note background'],
   // “N 个超时未计入”
   ['var(--gold-ink)', PANEL],
   // 自选里太久没更新的那一行，选中时底下还有一层金色
