@@ -1,11 +1,11 @@
 import { cleanup, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { ResearchMatrix } from '../src/components/ResearchMatrix';
 import type { MatrixDocument, MatrixTag } from '../src/lib/api';
 import { LOOKS, contrast } from './contrast';
 import { LAPTOP, wear } from './styles';
-import { apiError, deferred, settle, stubApi } from './support';
+import { NOW, apiError, deferred, settle, stubApi } from './support';
 
 const TAGS: MatrixTag[] = [
   { dimension: 'topic', value: '黄金', score: 1 },
@@ -282,6 +282,22 @@ describe('研究矩阵', () => {
     setup(() => ({ items: [doc('1', '报告甲', { conclusion: '##风险\n**-0.3%** 环比，2.5% 是预期' })], total: 1 }));
     await screen.findByText('报告甲');
     expect(document.querySelector('.matrix-card p')!.textContent).toBe('风险\n\n-0.3% 环比，2.5% 是预期');
+  });
+
+  it('往年的写上年份，只给了日期的不写 00:00:00；卡片和详情写法一样', async () => {
+    vi.useFakeTimers({ now: NOW, toFake: ['Date'] });
+    const old = doc('2', '旧报告', { publishedAt: '2024-07-23' });
+    const items = [doc('1', '新报告', { publishedAt: '2026-07-20' }), old, doc('3', '去年报告', { publishedAt: '2025-07-23T10:00:00+08:00' })];
+    stubApi((url) => (url.pathname.includes('/document/') ? old : url.pathname.endsWith('/facets') ? [] : { cells: [], byCategory: [], sync: [], items, total: 3 }));
+    render(<ResearchMatrix />);
+    await screen.findByRole('heading', { name: '旧报告' });
+    expect([...document.querySelectorAll('.matrix-card time')].map((el) => el.textContent)).toEqual([
+      '07/20',
+      '2024/07/23',
+      '2025/07/23 10:00:00',
+    ]);
+    await userEvent.click(screen.getByRole('button', { name: '查看缓存详情：旧报告' }));
+    expect(within(await screen.findByRole('dialog')).getByText('2024/07/23')).toBeTruthy();
   });
 
   it('打开缓存详情，显示结论并可按 Esc 关闭', async () => {

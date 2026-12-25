@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { topics, type CompanyFacet, type TimelineItem, type TopicDef } from '../lib/api';
-import { ago, bjFull, bjHM, fmtPct, fmtPrice, parseTime, sign } from '../lib/format';
+import { ago, bjDate, bjFull, bjHM, fmtPct, fmtPrice, hasClock, parseTime, sign } from '../lib/format';
 import { safeUrl } from '../lib/links';
 import { plainText } from '../lib/markdown';
 import { useOne } from '../lib/usePages';
@@ -329,8 +329,8 @@ export function Workbench({ now, quotes, onOpenWisburg, onOpenJin10News, onPickC
                 className={`tl-item ${it.source}`}
               >
                 <div className="tl-time">
-                  <b>{bjHM(it.time)}</b>
-                  <em>{ago(parseTime(it.time), now)}</em>
+                  <b>{hasClock(it.time) ? bjHM(it.time) : bjDate(it.time)}</b>
+                  {hasClock(it.time) && <em>{ago(parseTime(it.time), now)}</em>}
                 </div>
                 <div className="tl-body">
                   <div className="tl-meta">
@@ -348,7 +348,7 @@ export function Workbench({ now, quotes, onOpenWisburg, onOpenJin10News, onPickC
                         {c}
                       </button>
                     ))}
-                    <time>{bjFull(it.time)}</time>
+                    <time>{bjFull(it.time, now)}</time>
                   </div>
                   {/* 点击范围用 ::after 铺满整条，上面的公司名浮在它前面，各点各的 */}
                   {open ? (

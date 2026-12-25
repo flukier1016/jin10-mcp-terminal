@@ -1,7 +1,8 @@
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   ago,
   bjDate,
+  bjDay,
   bjFull,
   bjHM,
   bjTime,
@@ -15,7 +16,7 @@ import {
   priceDigits,
   sign,
 } from '../src/lib/format';
-import { NOW } from './support';
+import { NOW, freezeTime } from './support';
 
 const SECOND = 1000;
 const MINUTE = 60 * SECOND;
@@ -122,6 +123,8 @@ describe('刷新间隔', () => {
 });
 
 describe('时间', () => {
+  beforeEach(freezeTime);
+
   // 每个时区各跑一遍：页面只认北京时间，结果不该跟着访客的电脑变
   it.each(['America/New_York', 'UTC', 'Asia/Shanghai'])('本机时区是 %s 时，没写时区的时间仍按北京时间理解', (zone) => {
     vi.stubEnv('TZ', zone);
@@ -138,6 +141,19 @@ describe('时间', () => {
     expect(bjTime(NOW)).toBe('12:00:00');
   });
 
+  it('不是今年的写上年份；哪天算今年，按北京时间', () => {
+    expect([bjFull('2025-07-23 12:34:56'), bjDay('2027-01-02')]).toEqual(['2025/07/23 12:34:56', '2027/01/02']);
+    // 北京已经跨年，纽约还是上一年
+    const newYear = Date.parse('2027-01-01T00:30:00+08:00');
+    expect(bjFull('2026-12-31 23:50:00', newYear)).toBe('2026/12/31 23:50:00');
+    expect(bjFull('2027-01-01 00:10:00', newYear)).toBe('01/01 00:10:00');
+  });
+
+  it('只给了日期、没有钟点的，不编一个零点出来；真在零点的照写', () => {
+    expect([bjFull('2026-07-20'), bjFull('2026/7/2'), bjFull('2024-12-24')]).toEqual(['07/20', '07/02', '2024/12/24']);
+    expect(bjFull('2026-07-20 00:00:00')).toBe('07/20 00:00:00');
+  });
+
   it('午夜是 00:00:00，不是 24:00:00', () => {
     expect(bjTime('2026-07-22T16:00:00Z')).toBe('00:00:00');
     expect(bjHM('2026-07-22T16:00:00Z')).toBe('00:00');
@@ -145,7 +161,7 @@ describe('时间', () => {
 
   it('认不出的时间显示占位符，不抛错也不显示 Invalid Date', () => {
     for (const bad of ['', '刚刚', '2026-13-45 99:99', NaN]) {
-      expect([bjTime(bad), bjHM(bad), bjDate(bad), bjFull(bad)]).toEqual(['—', '—', '—', '—']);
+      expect([bjTime(bad), bjHM(bad), bjDate(bad), bjDay(bad), bjFull(bad)]).toEqual(['—', '—', '—', '—', '—']);
     }
     expect(ago(NaN, NOW)).toBe('—');
   });

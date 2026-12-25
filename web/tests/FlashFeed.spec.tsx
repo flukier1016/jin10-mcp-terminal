@@ -218,6 +218,16 @@ describe('快讯条目', () => {
     expect(times[2]).not.toMatch(/Invalid|NaN/);
   });
 
+  it('一天以前的写日期，不是今年的连年份一起写：搜出来的旧快讯看得出是哪一年', async () => {
+    const found = ['2026-07-22 13:00:00', '2026-06-23 09:05:00', '2025-07-23 09:05:00'];
+    stubApi(() => page(found.map((time) => flash(time, { time }))));
+    show([]);
+    await search('非农');
+    expect(await screen.findByText(/命中 3 条/)).toBeTruthy();
+    const times = [...document.querySelectorAll('.flash-time')].map((el) => el.textContent);
+    expect(times).toEqual(['13:0023小时前', '09:0506/23', '09:052025/07/23']);
+  });
+
   it('原文链接只接受 http 和 https', () => {
     show([
       flash('正常', { url: 'https://flash.example.com/1' }),

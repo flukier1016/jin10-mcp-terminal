@@ -1,12 +1,14 @@
 import { render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ArticleModal } from '../src/components/ArticleModal';
 import type { NewsDetail } from '../src/types';
-import { apiError, news, stubApi } from './support';
+import { NOW, apiError, news, stubApi } from './support';
 
 const detail = (extra: Partial<NewsDetail> = {}): NewsDetail => ({ ...news('42', '早盘综述'), content: '', ...extra });
 const show = (onClose = () => undefined as void) => render(<ArticleModal id="42" onClose={onClose} />);
+
+beforeEach(() => void vi.useFakeTimers({ now: NOW, toFake: ['Date'] }));
 
 describe('资讯详情', () => {
   it('按段落渲染正文，时间按北京时间显示', async () => {

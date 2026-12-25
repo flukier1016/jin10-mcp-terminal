@@ -249,6 +249,14 @@ describe('主题工作台', () => {
     expect(lens.title).toContain('已关闭');
   });
 
+  it('只给了日期的研究，写哪一天，不写成 00:00', async () => {
+    setup({ feed: () => feed([entry('周报', { time: '2026-07-20' }), entry('旧周报', { time: '2024-07-22' })]) });
+    await screen.findByText('周报');
+    const read = (sel: string) => [...document.querySelectorAll(sel)].map((el) => el.textContent);
+    expect(read('.tl-time')).toEqual(['07/20', '07/22']);
+    expect(read('.tl-meta time')).toEqual(['07/20', '2024/07/22']);
+  });
+
   it('时间写坏的条目不影响显示', async () => {
     setup({ feed: () => feed([entry('坏时间', { time: '刚刚' })]) });
     await screen.findByText('坏时间');

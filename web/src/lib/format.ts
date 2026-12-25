@@ -85,10 +85,21 @@ export const bjTime = beijing({ hour: '2-digit', minute: '2-digit', second: '2-d
 export const bjHM = beijing({ hour: '2-digit', minute: '2-digit' });
 export const bjDate = beijing({ month: '2-digit', day: '2-digit' });
 export const bjWeekday = beijing({ weekday: 'short' });
+const bjYmd = beijing({ year: 'numeric', month: '2-digit', day: '2-digit' });
 
-export function bjFull(raw: string | number): string {
-  return Number.isFinite(parseTime(raw)) ? `${bjDate(raw)} ${bjTime(raw)}` : '—';
+/** 研究条目有的只给到哪一天，没有钟点。 */
+export const hasClock = (raw: string | number): boolean =>
+  typeof raw === 'number' || STAMP.exec(raw.trim())?.[4] !== undefined;
+
+/** 日期，不是今年的写上年份。 */
+export function bjDay(raw: string | number, now = Date.now()): string {
+  const day = bjYmd(raw);
+  return day.startsWith(bjYmd(now).slice(0, 5)) ? day.slice(5) : day;
 }
+
+/** 日期加钟点；没给钟点的只写日期，不编一个零点出来。 */
+export const bjFull = (raw: string | number, now = Date.now()): string =>
+  hasClock(raw) && Number.isFinite(parseTime(raw)) ? `${bjDay(raw, now)} ${bjTime(raw)}` : bjDay(raw, now);
 
 export function ago(ts: number, now: number): string {
   if (!Number.isFinite(ts)) return '—';

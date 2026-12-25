@@ -2,13 +2,14 @@ import { useMemo, useRef, useState } from 'react';
 import type { FlashItem } from '../types';
 import { api } from '../lib/api';
 import { flashKey, nextCursor, splitMatches, timeCursor, uniqueBy } from '../lib/feed';
-import { ago, bjHM, parseTime } from '../lib/format';
+import { ago, bjDay, bjHM, parseTime } from '../lib/format';
 import { safeUrl } from '../lib/links';
 import { usePages } from '../lib/usePages';
 import { Failure } from './Failure';
 import { More } from './More';
 
 const HOT = ['黄金', '原油', '美联储', '日元', '通胀', '非农', '日本央行', '欧佩克'];
+const DAY = 86_400_000;
 
 interface Props {
   live: FlashItem[];
@@ -21,6 +22,10 @@ interface Props {
 /** 高亮命中的关键词，让搜索结果一眼能看出为什么被匹配。 */
 const highlight = (text: string, kw: string) =>
   splitMatches(text, kw).map((part, i) => (i % 2 ? <mark key={i}>{part}</mark> : part));
+
+/** 钟点下面写的：一天以内是多久以前，再早就写日期。这一列很窄，去年以前的把年份单放一行。 */
+const since = (at: number, now: number): string[] =>
+  now - at < DAY ? [ago(at, now)] : bjDay(at, now).split(/(?=\d\d\/\d\d$)/);
 
 export function FlashFeed({ live, fresh, now, gaps = 0 }: Props) {
   const [kw, setKw] = useState('');
@@ -127,7 +132,11 @@ export function FlashFeed({ live, fresh, now, gaps = 0 }: Props) {
             <article key={k} className={`flash-item${!query && fresh.has(k) ? ' fresh' : ''}`}>
               <div className="flash-time">
                 {bjHM(it.time)}
-                <div className="flash-ago">{ago(parseTime(it.time), now)}</div>
+                {since(parseTime(it.time), now).map((line) => (
+                  <div key={line} className="flash-ago">
+                    {line}
+                  </div>
+                ))}
               </div>
               <div>
                 <div className="flash-text">{highlight(it.content, query)}</div>
