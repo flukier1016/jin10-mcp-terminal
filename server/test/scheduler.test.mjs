@@ -512,7 +512,10 @@ test('上游连着通知“品种列表变了”：一分钟最多读一次，�
       return [...UNIVERSE.map(({ code }) => ({ code, name: code })), ...extra];
     },
   });
-  await s.advance(MIN);
+  await s.advance(5_000);
+  s.scheduler.refreshCodes();
+  await s.advance(1_000);
+  assert.equal(reads, 2, '刚启动就来的变动马上读');
   for (let i = 0; i < 300; i++) {
     s.scheduler.refreshCodes();
     await s.advance(200, 200);
@@ -520,6 +523,6 @@ test('上游连着通知“品种列表变了”：一分钟最多读一次，�
   extra = [{ code: 'NEW', name: '新品种' }];
   s.scheduler.refreshCodes();
   await s.advance(MIN + 1_000);
-  assert.ok(reads <= 4, `两分钟读了 ${reads} 次`);
+  assert.ok(reads <= 5, `两分钟读了 ${reads} 次`);
   assert.ok(s.scheduler.codes.some((c) => c.code === 'NEW'));
 });

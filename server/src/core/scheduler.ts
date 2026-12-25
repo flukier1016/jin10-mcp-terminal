@@ -135,6 +135,7 @@ export class Scheduler {
   calendar: CalendarEvent[] = [];
   private calendarDay = '';
   codes: QuoteCode[] = [];
+  /** 上次重读品种列表的时间。启动时那一次记成 0，不然刚启动就来的变动要等上一分钟。 */
   private codesReadAt: number | undefined;
   private listed = new Set<string>();
 
@@ -661,7 +662,7 @@ export class Scheduler {
     const wait = MINUTE - ageOf(this.codesReadAt);
     if (wait > 0) return wait;
     const codes = await this.jin10.quoteCodes();
-    this.codesReadAt = Date.now();
+    this.codesReadAt = this.codesReadAt === undefined ? 0 : Date.now();
     this.noteSuccess();
     if (!codes.length) return 5 * MINUTE;
     const changed = JSON.stringify(codes) !== JSON.stringify(this.codes);
