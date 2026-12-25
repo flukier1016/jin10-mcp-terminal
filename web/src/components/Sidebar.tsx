@@ -12,7 +12,7 @@ const ITEMS: Array<{ key: View; label: string; icon: string; hint: string }> = [
   { key: 'overview', label: '总览', icon: '▦', hint: '按地区/品种汇总热力图' },
   { key: 'workbench', label: '主题', icon: '⊞', hint: '按品种/公司聚合；实时研究关闭时保留金十盘面' },
   { key: 'matrix', label: '矩阵', icon: '▩', hint: '历史缓存的只读研报结论数据库' },
-  { key: 'research', label: '研究', icon: '◈', hint: '智堡实时连接已关闭' },
+  { key: 'research', label: '研究', icon: '◈', hint: '智堡研究：研报、文章、纪要和图表' },
 ];
 
 export function Sidebar({ view, onView, wisburgOn }: Props) {
