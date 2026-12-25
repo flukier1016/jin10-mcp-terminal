@@ -333,6 +333,37 @@ for (const [name, fault] of [
   });
 }
 
+test('好几个品种同时总让上游报 500 或超时：一起停歇，别的品种照常有报价', async (t) => {
+  const faults = {
+    XAGUSD: () => new McpTransportError('http', 'HTTP 500', { status: 500 }),
+    XPTUSD: () => new McpTransportError('timeout', '请求超时'),
+    USOIL: () => new McpTransportError('http', 'HTTP 502', { status: 502 }),
+    AXJO: () => new McpTransportError('malformed', '不是 JSON'),
+  };
+  const s = await sim(t, { start: beijing(9), reply: (_tool, { code }) => { if (faults[code]) throw faults[code](); } });
+  s.connect(['XAUUSD'], 'XAUUSD');
+  await s.advance(40 * MIN, 2_000);
+  assert.equal(s.scheduler.quotes.size, UNIVERSE.length - 4);
+  const settled = Date.now();
+  await s.advance(3 * HOUR, 5_000);
+  const later = s.calls.filter((c) => c.at > settled);
+  assert.ok(later.filter((c) => faults[c.code]).length <= later.length * 0.15);
+  assert.ok(longestGap(s, 'get_quote', settled) <= 3 * MIN && longestGap(s, 'get_kline', settled) <= 3 * MIN);
+});
+
+test('上游断断续续超时，好品种不会因此被罚停歇：恢复后一轮就全部更新', async (t) => {
+  let down = false;
+  const s = await sim(t, { start: beijing(9), reply: () => { if (down) throw new McpTransportError('timeout', '请求超时'); } });
+  await s.advance(30 * MIN, 5_000);
+  down = true;
+  await s.advance(HOUR, 5_000);
+  down = false;
+  const back = Date.now();
+  await s.advance(50 * MIN, 5_000);
+  const late = [...s.scheduler.quotes].filter(([, q]) => q.at < back).map(([code]) => code);
+  assert.deepEqual(late, []);
+});
+
 test('列表里相邻的三个品种从开机起就一直被拒：只在开头多试几次，不会反复冲刺把额度烧光', async (t) => {
   const bad = UNIVERSE.slice(10, 13).map((i) => i.code);
   const s = await sim(t, { start: beijing(0), reply: (tool, { code }) => { if (bad.includes(code)) throw new McpToolError(tool, '暂无报价'); } });

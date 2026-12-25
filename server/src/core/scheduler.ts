@@ -62,6 +62,8 @@ const BENCH_MAX_MS = 60 * MINUTE;
 const BAD_CODE_STREAK = 3;
 /** 维护结束后给被牵连的品种一次马上重试的机会，隔这么久才能再给一次。 */
 const PARDON_MS = 60 * MINUTE;
+/** 超时、500 要在这么多轮里都出现，才算品种自己的问题：只有一轮，多半是正好赶上上游出故障。 */
+const STRIKES_TO_BENCH = 2;
 /** 被拒过的品种最多占这么多分之一的调用，免得几个坏代码把别人的刷新挤掉。 */
 const RETRY_SHARE = 5;
 /** 访客打开图表时，这么新的 K 线直接复用。 */
@@ -93,7 +95,7 @@ const FX_ROLL_MS = 60 * MINUTE;
  *     K 线通道看“价格多久没核对过”，自然落在两次完整报价的中间。
  *  4. 每条通道任何时刻只有一条执行链；访客进出只会让它提前跑，不会叠加出第二条。
  *  5. 单个品种取不到只罚它自己歇着，连接故障才让整条通道退避。超时、500 这类分不清是谁的问题，
- *     就换一个品种试：换了能取到，是那个品种的问题；换了也不行，才是上游的问题。
+ *     就换别的品种试：换了能取到，多半是刚才那几个品种的问题；换了也不行，才是上游的问题。
  */
 export class Scheduler {
   private readonly loops = new Map<LoopKey, Loop>();
@@ -120,8 +122,10 @@ export class Scheduler {
   private readonly inflight = new Map<string, Promise<unknown>>();
   /** 最近取不到的品种：先放一放，避免一个坏代码堵住整条通道。 */
   private readonly benched = new Map<string, { failures: number; until: number; err: unknown }>();
-  /** 刚刚超时或报 500 的品种，还分不清是它的问题还是上游的问题。 */
-  private readonly suspect: Record<'quote' | 'kline', { code: string; err: unknown } | null> = { quote: null, kline: null };
+  /** 这一轮接连超时或报 500 的品种，还分不清是它们的问题还是上游的问题；换一个能取到，这一轮就结束。 */
+  private readonly suspects = { quote: new Map<string, unknown>(), kline: new Map<string, unknown>() };
+  /** 各品种在几轮里都这样，自己取到一次就清零。 */
+  private readonly strikes = new Map<string, number>();
   private readonly pardonedAt = { quote: -Infinity, kline: -Infinity };
   private readonly badStreak = { quote: 0, kline: 0 };
   private readonly turns = { quote: 0, kline: 0 };
@@ -349,11 +353,11 @@ export class Scheduler {
     return !good.length || (theirTurn && rejected.length) ? rejected : good;
   }
 
-  /** 去掉正在歇着的品种；刚才失败得不明不白的那个也先放一放，换一个试。 */
+  /** 去掉正在歇着的品种；这一轮失败得不明不白的那些也先放一放，换别的试。 */
   private available(kind: 'quote' | 'kline', codes: string[]): string[] {
     const now = Date.now();
     const ready = codes.filter((c) => (this.benched.get(`${kind}:${c}`)?.until ?? 0) <= now);
-    const others = ready.filter((c) => c !== this.suspect[kind]?.code);
+    const others = ready.filter((c) => !this.suspects[kind].has(c));
     return others.length ? others : ready;
   }
 
@@ -366,6 +370,13 @@ export class Scheduler {
   private bench(key: string, err: unknown): void {
     const failures = (this.benched.get(key)?.failures ?? 0) + 1;
     this.benched.set(key, { failures, until: Date.now() + Math.min(BENCH_MAX_MS, BENCH_MIN_MS * 2 ** (failures - 1)), err });
+  }
+
+  /** 别的品种能取到、唯独它不行，记一次；够次数了才让它歇着，免得上游每抖一下都有好品种被罚。 */
+  private strike(key: string, err: unknown): void {
+    const strikes = (this.strikes.get(key) ?? 0) + 1;
+    this.strikes.set(key, strikes);
+    if (strikes >= STRIKES_TO_BENCH) this.bench(key, err);
   }
 
   /**
@@ -416,6 +427,7 @@ export class Scheduler {
     const p = fn()
       .then((value) => {
         this.benched.delete(key);
+        this.strikes.delete(key);
         this.noteSuccess();
         return value;
       })
@@ -594,16 +606,16 @@ export class Scheduler {
    * 只数内置品种：它们肯定存在，接连被拒说明是上游在维护；访客加进来的代码取不到是常事，不能拖累大家。
    */
   private async tolerate(kind: 'quote' | 'kline', code: string, work: Promise<unknown>): Promise<void> {
-    const suspect = this.suspect[kind];
-    this.suspect[kind] = null;
+    const suspects = this.suspects[kind];
     try {
       await work;
-      if (suspect && suspect.code !== code) this.bench(`${kind}:${suspect.code}`, suspect.err);
+      for (const [c, err] of suspects) if (c !== code) this.strike(`${kind}:${c}`, err);
+      suspects.clear();
       if (this.badStreak[kind] >= BAD_CODE_STREAK) this.pardon(kind);
       this.badStreak[kind] = 0;
     } catch (err) {
       if (!isCodeProblem(err)) {
-        if (!suspect && isAmbiguous(err)) this.suspect[kind] = { code, err };
+        if (isAmbiguous(err)) suspects.set(code, err);
         throw err;
       }
       if (INSTRUMENT_BY_CODE.has(code) && ++this.badStreak[kind] >= BAD_CODE_STREAK) throw err;
