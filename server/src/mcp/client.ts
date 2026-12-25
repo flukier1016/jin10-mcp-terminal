@@ -292,6 +292,8 @@ export class McpClient extends EventEmitter {
   private async runNotificationStream(): Promise<void> {
     let backoff = STREAM_BACKOFF_MIN_MS;
     let asked = 0; // 上游用 retry 字段要求的重连间隔
+    let connected = false; // 推送通道有没有连上过
+    let missing = 0;
     while (!this.closed) {
       const { signal } = (this.notifyAbort = new AbortController());
       const openedAt = Date.now();
@@ -317,10 +319,17 @@ export class McpClient extends EventEmitter {
         }
         if (!res.ok || !res.body) {
           await discard(res);
+          // 404 本来表示会话过期。换了新会话还是 404、又从没连上过，说明这个地址没有推送通道，
+          // 再试只会一遍遍重新握手，连累正常的工具调用
+          if (res.status === 404 && !connected && ++missing >= 2) {
+            this.emit('notifyStream', 'unsupported');
+            return;
+          }
           if (res.status === 404 || res.status === 401) this.dropSession(session, `推送流 HTTP ${res.status}`);
           throw new Error(`推送流 HTTP ${res.status}`);
         }
 
+        connected = true;
         this.emit('notifyStream', 'open');
         for await (const frame of sseFrames(res.body)) {
           if (frame.retryMs !== undefined) asked = Math.min(frame.retryMs, STREAM_BACKOFF_MAX_MS);

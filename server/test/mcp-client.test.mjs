@@ -314,6 +314,34 @@ test('服务端不提供推送流（405）时不再重试；关闭客户端能�
   assert.equal(fake.requests.filter((r) => r.http === 'GET').length, 1);
 });
 
+test('推送流地址是 404 的服务端：换过一次新会话就不再试，工具调用不受连累', async (t) => {
+  const { fake, mcp } = await setup(t, { stream: (_req, res) => res.writeHead(404).end() });
+  const states = [];
+  mcp.on('notifyStream', (s) => states.push(s));
+  mcp.openNotificationStream();
+  await until(() => states.includes('unsupported'), 5_000);
+  assert.equal(fake.requests.filter((r) => r.http === 'GET').length, 2);
+  await mcp.callToolRaw('get_quote');
+  assert.equal(fake.count('initialize'), 2, '第二个会话还是好的，不用再握手');
+});
+
+test('推送流连上过、后来报 404：是会话过期，换新会话接着连', async (t) => {
+  let gets = 0;
+  const { fake, mcp } = await setup(t, {
+    stream: (_req, res) => {
+      if (++gets === 2 || gets === 3) return res.writeHead(404).end();
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      return gets === 1 ? res.end('data: {"jsonrpc":"2.0","method":"notifications/tools/list_changed"}\n\n') : res.write(':ok\n\n');
+    },
+  });
+  const states = [];
+  mcp.on('notifyStream', (s) => states.push(s));
+  mcp.openNotificationStream();
+  await until(() => states.filter((s) => s === 'open').length === 2, 10_000);
+  assert.ok(!states.includes('unsupported'));
+  assert.equal(fake.count('initialize'), 3);
+});
+
 test('关闭时通知上游释放会话，之后的调用直接失败', async (t) => {
   const { fake, mcp } = await setup(t);
   await mcp.callToolRaw('get_quote');
