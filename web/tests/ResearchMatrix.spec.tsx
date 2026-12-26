@@ -161,6 +161,21 @@ describe('概览', () => {
 });
 
 describe('研究矩阵', () => {
+  it('主题和格子全部列出来，不截成前十几项', async () => {
+    const topics = Array.from({ length: 16 }, (_, i) => `主题${i + 1}`);
+    stubApi((url) => {
+      if (url.pathname.endsWith('/stats')) return STATS;
+      if (url.pathname.endsWith('/facets')) return topics.map((value) => ({ dimension: 'topic', value, count: 1 }));
+      if (url.pathname.endsWith('/grid')) {
+        return { row: 'topic', column: 'stance', cells: topics.map((row) => ({ row, column: '偏多', count: 1 })) };
+      }
+      return { items: [doc('1', '报告甲')], total: 1 };
+    });
+    render(<ResearchMatrix />);
+    expect(await screen.findByRole('button', { name: /^主题16\s*1$/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '主题16，偏多，1 篇' })).toBeTruthy();
+  });
+
   it.each([
     ['英伟达', { company: '英伟达' }],
     ['短期', { horizon: '短期' }],

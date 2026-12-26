@@ -74,6 +74,21 @@ describe('智堡研究', () => {
     expect(calls.at(-1)?.searchParams.get('query')).toBe('苹果');
     expect(onOpen).toHaveBeenCalledWith({ kind: 'report', id: '7', category: 'company' });
   });
+
+  it('图表能点开看大图，没有图表时说明没有，坏地址不渲染', async () => {
+    stubApi((url) => {
+      if (!url.pathname.endsWith('/images')) return page([]);
+      return page([
+        { ...item('1', '黄金库存'), image: 'https://img.example.com/1.png', summary: '库存下降' },
+        { ...item('2', '坏图'), image: 'javascript:alert(1)' },
+      ]);
+    });
+    render(<Research onOpen={() => undefined} />);
+    await userEvent.click(screen.getByRole('button', { name: '图表' }));
+    await userEvent.click(await screen.findByRole('button', { name: '查看大图：黄金库存' }));
+    expect(screen.getByRole('dialog', { name: '黄金库存' })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '查看大图：坏图' })).toBeNull();
+  });
 });
 
 describe('智堡详情', () => {

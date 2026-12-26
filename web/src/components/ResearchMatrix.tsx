@@ -1,4 +1,4 @@
-import { useMemo, useState, type CSSProperties } from 'react';
+import { useMemo, useRef, useState, type CSSProperties } from 'react';
 import { matrix, type MatrixDocument, type MatrixStats } from '../lib/api';
 import { uniqueBy } from '../lib/feed';
 import { bjFull } from '../lib/format';
@@ -70,6 +70,7 @@ export function ResearchMatrix() {
   const [kw, setKw] = useState('');
   const [filters, setFilters] = useState(NO_FILTERS);
   const [detailKey, setDetailKey] = useState<string | null>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
 
   const overview = {
     stats: useOne('stats', matrix.stats),
@@ -85,6 +86,8 @@ export function ResearchMatrix() {
   const setFilter = (name: keyof Filters, value: string) => {
     if (name === 'q') setKw(value);
     setFilters((current) => ({ ...current, [name]: value }));
+    // 从底下的卡片点进一个条件时，结果在上面，不滚过去就像没点到
+    requestAnimationFrame(() => document.querySelector('.matrix-result-head')?.scrollIntoView({ block: 'start' }));
   };
   const active = (Object.keys(filters) as Array<keyof Filters>).filter((name) => filters[name]);
 
@@ -108,7 +111,7 @@ export function ResearchMatrix() {
     [loaded],
   );
 
-  const topics = (overview.facets.data ?? []).filter((facet) => facet.dimension === 'topic').slice(0, 14);
+  const topics = (overview.facets.data ?? []).filter((facet) => facet.dimension === 'topic');
   const categories = stats?.byCategory ?? [];
   const rows = useMemo(() => [...new Set(grid?.cells.map((cell) => cell.row) ?? [])], [grid]);
   const columns = useMemo(() => {
@@ -157,7 +160,7 @@ export function ResearchMatrix() {
                 {columns.map((column) => (
                   <b key={column}>{column}</b>
                 ))}
-                {rows.slice(0, 12).flatMap((row) => [
+                {rows.flatMap((row) => [
                   <strong key={`${row}:label`}>{row}</strong>,
                   ...columns.map((column) => {
                     const count = grid?.cells.find((cell) => cell.row === row && cell.column === column)?.count ?? 0;
@@ -236,6 +239,7 @@ export function ResearchMatrix() {
         >
           <span aria-hidden="true">⌕</span>
           <input
+            ref={searchRef}
             value={kw}
             aria-label="搜索研究矩阵"
             placeholder="搜索公司、资产、主题或结论…"
@@ -308,6 +312,7 @@ export function ResearchMatrix() {
             onClick={() => {
               setKw('');
               setFilters(NO_FILTERS);
+              searchRef.current?.focus();
             }}
           >
             清除筛选

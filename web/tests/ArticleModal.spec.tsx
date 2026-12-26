@@ -48,4 +48,15 @@ describe('资讯详情', () => {
     await userEvent.click(screen.getByRole('dialog'));
     expect(onClose).toHaveBeenCalledTimes(3);
   });
+
+  it('在正文里按下、到遮罩上松开，弹窗不关', async () => {
+    stubApi(() => detail({ content: '可以选中的一段' }));
+    const onClose = vi.fn();
+    show(onClose);
+    const body = await screen.findByText('可以选中的一段');
+    const overlay = document.querySelector('.overlay')!;
+    body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    overlay.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    expect(onClose).not.toHaveBeenCalled();
+  });
 });

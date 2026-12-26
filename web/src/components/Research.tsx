@@ -54,6 +54,7 @@ interface Props {
 export function Research({ onOpen }: Props) {
   const [idx, setIdx] = useState(0);
   const [kw, setKw] = useState('');
+  const [opened, setOpened] = useState<WisburgItem | null>(null);
   const [query, setQuery] = useState('');
 
   const source = SOURCES[idx]!;
@@ -96,7 +97,7 @@ export function Research({ onOpen }: Props) {
               aria-label="搜索智堡研究"
               placeholder="搜索研报、文章、纪要…"
               onChange={(e) => setKw(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && submit(kw.trim())}
+              onKeyDown={(e) => e.key === 'Enter' && !e.nativeEvent.isComposing && submit(kw.trim())}
             />
             {kw && (
               <button
@@ -155,16 +156,24 @@ export function Research({ onOpen }: Props) {
       {source.kind === 'images' ? (
         <div className="img-grid" aria-busy={stale}>
           {busy && !items.length && [...Array(6)].map((_, i) => <div key={i} className="skel" style={{ height: 190, borderRadius: 12 }} />)}
-          {items.map((it) => (
-            <figure className="img-card" key={it.id}>
-              {it.image && <img src={it.image} alt={it.title} loading="lazy" />}
-              <figcaption>
-                <b>{it.title}</b>
-                <time>{it.time ? bjFull(it.time) : ''}</time>
-                {it.summary && <p>{it.summary}</p>}
-              </figcaption>
-            </figure>
-          ))}
+          {!busy && !error && !items.length && <div className="empty">{query ? `“${query}”没有图表` : '暂无图表'}</div>}
+          {items.map((it) => {
+            const src = safeUrl(it.image);
+            return (
+              <figure className="img-card" key={it.id}>
+                {src && (
+                  <button type="button" className="img-open" onClick={() => setOpened({ ...it, image: src })} aria-label={`查看大图：${it.title}`}>
+                    <img src={src} alt="" loading="lazy" />
+                  </button>
+                )}
+                <figcaption>
+                  <b>{it.title}</b>
+                  <time>{it.time ? bjFull(it.time) : ''}</time>
+                  {it.summary && <p>{it.summary}</p>}
+                </figcaption>
+              </figure>
+            );
+          })}
         </div>
       ) : (
         <div className="res-list" aria-busy={stale}>
@@ -211,6 +220,12 @@ export function Research({ onOpen }: Props) {
       )}
 
       {items.length > 0 && <More pages={pages} />}
+      {opened?.image && (
+        <Modal title={opened.title} closeLabel="关闭大图" onClose={() => setOpened(null)} className="img-modal">
+          <img className="img-large" src={opened.image} alt={opened.title} />
+          {opened.summary && <p>{opened.summary}</p>}
+        </Modal>
+      )}
     </div>
   );
 }

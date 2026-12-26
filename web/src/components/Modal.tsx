@@ -24,6 +24,8 @@ export function Modal({ title, closeLabel, onClose, head, className, bodyClass, 
   const titleId = useId();
   const boxRef = useRef<HTMLDivElement>(null);
   const bodyRef = useRef<HTMLDivElement>(null);
+  /** 在正文里按下、拖到遮罩上松开，不算点遮罩。不然选一段文字就会把弹窗关掉。 */
+  const pressedOnMask = useRef(false);
 
   useEffect(() => {
     const opener = document.activeElement as HTMLElement | null;
@@ -50,7 +52,15 @@ export function Modal({ title, closeLabel, onClose, head, className, bodyClass, 
   }, [onClose]);
 
   return (
-    <div className="overlay" onClick={onClose}>
+    <div
+      className="overlay"
+      onPointerDown={(e) => {
+        pressedOnMask.current = e.target === e.currentTarget;
+      }}
+      onClick={(e) => {
+        if (pressedOnMask.current && e.target === e.currentTarget) onClose();
+      }}
+    >
       <div
         className={`modal${className ? ` ${className}` : ''}`}
         ref={boxRef}
