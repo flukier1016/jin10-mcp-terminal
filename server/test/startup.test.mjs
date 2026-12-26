@@ -27,9 +27,15 @@ function run(t, script, args, env) {
   t.after(() => child.kill('SIGKILL'));
   const proc = { child, output: '', exit: once(child, 'exit').then(([code, signal]) => code ?? signal) };
   for (const pipe of [child.stdout, child.stderr]) pipe.setEncoding('utf8').on('data', (chunk) => { proc.output += chunk; });
-  proc.says = async (pattern) => {
+  proc.says = async (pattern, ms = 15_000) => {
+    const deadline = Date.now() + ms;
     while (!pattern.test(proc.output)) {
-      const ended = await Promise.race([proc.exit.then(() => true), once(child.stdout, 'data').then(() => false)]);
+      if (Date.now() >= deadline) assert.fail(`等了 ${ms} 毫秒，没有等到 ${pattern}：\n${proc.output}`);
+      const ended = await Promise.race([
+        proc.exit.then(() => true),
+        once(child.stdout, 'data').then(() => false),
+        new Promise((resolve) => setTimeout(() => resolve(false), 250)),
+      ]);
       if (ended && !pattern.test(proc.output)) assert.fail(`进程已退出，没有等到 ${pattern}：\n${proc.output}`);
     }
   };
@@ -147,7 +153,8 @@ test('演示模式不打开真实的研究库：给人看的是演示内容，�
   assert.ok(new Set(cells.map((c) => c.row)).size >= 20, '二维矩阵不该是空的');
   for (const stance of ['偏多', '中性', '偏空']) assert.ok(cells.some((c) => c.column === stance), `没有${stance}的`);
   server.child.kill('SIGTERM');
-  assert.equal(await server.exit, 0);
+  // Windows 没有能接住的停止信号，进程只会被直接结束
+  assert.equal(await server.exit, process.platform === 'win32' ? 'SIGTERM' : 0);
   assert.ok(fs.readFileSync(file).equals(before), '真实的库被动过');
 });
 
@@ -210,7 +217,7 @@ test('矩阵命令行：只读时不许改库；没开实时连接时说清楚�
   new ResearchMatrix(file).close();
   const cli = async (args, env = {}) => {
     const proc = run(t, 'matrix/cli.js', args, { STATE_DIR: dir, MATRIX_DB_PATH: file, ...env });
-    return [await proc.exit, proc.output];
+    return [await proc.exit, proc.output.replaceAll('\r\n', '\n')];
   };
   const readOnly = { MATRIX_READ_ONLY: 'true' };
   const wrong = [[['--sources='], /要写明同步哪几个来源/], [['--page-size='], /不小于 1 的数/], [['--concurrency=0'], /不小于 1 的数/], [['--max-pages='], /不小于 0 的数/], [['--stats', '--reset-lists'], /不能和 --reset-lists 一起用/]];
