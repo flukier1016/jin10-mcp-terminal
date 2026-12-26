@@ -105,6 +105,8 @@ export function Chart({ code, bars, now, livePrice, digits, scheme, theme, loadi
         horzLine: { color: p.cross, width: 1, style: LineStyle.Dashed, labelBackgroundColor: p.crossLabel },
       },
       handleScale: { axisPressedMouseMove: { price: false } },
+      // 竖着滑要把页面带走。图自己只接左右拖，不然手指按在图上整页都滑不动
+      handleScroll: { vertTouchDrag: false },
       autoSize: true,
     });
 

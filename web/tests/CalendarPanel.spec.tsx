@@ -93,7 +93,9 @@ describe('财经日历', () => {
     );
     const cells = [...rowOf('美国核心 PCE').querySelectorAll('.cal-val')].map((el) => el.textContent);
     expect(cells).toEqual(['2.8', '2.6', '—']);
-    expect(screen.getByText('利空')).toBeTruthy();
+    expect(screen.getAllByText('利空').length).toBeGreaterThan(0);
+    expect(rowOf('美国核心 PCE').querySelector('.cal-extra')?.textContent).toContain('前值 2.8');
+    expect(rowOf('美国核心 PCE').querySelector('.cal-extra')?.textContent).toContain('预期 2.6');
   });
 
   it('没有事件时给出空状态；还没推来时说还没到，不说没有', () => {

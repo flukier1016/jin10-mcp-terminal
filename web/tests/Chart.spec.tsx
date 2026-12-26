@@ -184,6 +184,11 @@ describe('K 线图', () => {
     expect(chart().fits).toBe(1);
   });
 
+  it('竖着滑图表时把页面带走，左右拖仍然交给图表', () => {
+    render(<Chart {...base} bars={bars('1', '2')} />);
+    expect(chart().options.handleScroll).toEqual({ vertTouchDrag: false });
+  });
+
   it('时间轴整体平移八小时，直接显示北京时间', () => {
     render(<Chart {...base} bars={bars('1')} />);
     const shown = new Date(chart().candle.data[0]!.time * 1000).toISOString();

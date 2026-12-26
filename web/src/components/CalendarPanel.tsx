@@ -79,6 +79,12 @@ export function CalendarPanel({ events, now }: Props) {
                 <span className="cal-val">{dash(e.revised ?? e.previous)}</span>
                 <span className="cal-val">{dash(e.consensus)}</span>
                 <span className="cal-val actual">{dash(e.actual)}</span>
+                {/* 窄屏把前值、预期和利多利空藏进这一行下面，不然只剩一个公布值 */}
+                <span className="cal-extra">
+                  前值 {dash(e.revised ?? e.previous)} · 预期 {dash(e.consensus)}
+                  {bull ? ' · 利多' : ''}
+                  {bear ? ' · 利空' : ''}
+                </span>
               </div>
             </div>
           );

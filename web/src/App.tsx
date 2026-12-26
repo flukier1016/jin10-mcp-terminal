@@ -116,6 +116,12 @@ export default function App() {
 
   useEffect(() => writeStored(LS_WATCH, JSON.stringify(codes)), [codes]);
   useEffect(() => writeStored(LS_VIEW, view), [view]);
+  // 窄屏滚的是 #root，宽屏滚的是 .page。换页后停在上一页的位置，主报价会在屏幕外
+  useEffect(() => {
+    document.getElementById('root')?.scrollTo?.(0, 0);
+    document.querySelector('.page')?.scrollTo?.(0, 0);
+    window.scrollTo?.(0, 0);
+  }, [view]);
   useEffect(() => {
     writeStored(LS_SCHEME, scheme);
     document.documentElement.dataset.scheme = scheme === 'western' ? 'western' : 'cn';

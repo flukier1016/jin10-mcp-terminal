@@ -1232,6 +1232,10 @@ a.chip {
   color: var(--fg);
 }
 
+.cal-extra {
+  display: none;
+}
+
 .tag {
   display: inline-block;
   padding: 0 5px;
@@ -1373,6 +1377,7 @@ a.chip {
 
 .modal-body {
   overflow-y: auto;
+  overflow-wrap: anywhere;
   padding: 18px;
 }
 /* 能滚的框外面有裁剪，焦点框画在里面才看得全 */
@@ -1619,7 +1624,7 @@ body:has(.overlay) {
 
 .ov-movers {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   gap: 16px;
 }
 
@@ -1637,6 +1642,7 @@ body:has(.overlay) {
   justify-content: space-between;
   gap: 8px;
   width: 100%;
+  min-width: 0;
   padding: 4px 6px;
   border-radius: 5px;
   font-size: 11.5px;
@@ -1654,6 +1660,7 @@ body:has(.overlay) {
 }
 
 .mover-name {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -2246,6 +2253,22 @@ body:has(.overlay) {
 }
 
 .img-card img {
+  display: block;
+  width: 100%;
+  height: auto;
+  background: #fff;
+}
+
+.img-open {
+  display: block;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  cursor: zoom-in;
+}
+
+.img-large {
   display: block;
   width: 100%;
   height: auto;
@@ -2987,6 +3010,20 @@ body:has(.overlay) {
   }
 }
 
+/* 横屏手机宽度超过 620，刘海仍在左右两边 */
+@media (orientation: landscape) {
+  .header {
+    padding-left: max(16px, env(safe-area-inset-left));
+    padding-right: max(16px, env(safe-area-inset-right));
+  }
+  .rail,
+  .page,
+  .grid {
+    padding-left: max(10px, env(safe-area-inset-left));
+    padding-right: max(10px, env(safe-area-inset-right));
+  }
+}
+
 @media (max-width: 620px) {
   html,
   body,
@@ -3269,6 +3306,12 @@ body:has(.overlay) {
   }
   .cal-title .tag {
     display: none;
+  }
+  .cal-extra {
+    display: block;
+    grid-column: 1 / -1;
+    color: var(--fg-mute);
+    font-size: 11px;
   }
   .modal {
     max-height: calc(100dvh - 24px);
