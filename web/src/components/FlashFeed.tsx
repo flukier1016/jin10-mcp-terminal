@@ -31,6 +31,7 @@ export function FlashFeed({ live, fresh, now, gaps = 0 }: Props) {
   const [kw, setKw] = useState('');
   const [query, setQuery] = useState('');
   const bodyRef = useRef<HTMLDivElement>(null);
+  const boxRef = useRef<HTMLInputElement>(null);
 
   // 搜索：search_flash 一次最多 150 条且不支持翻页
   const search = usePages<FlashItem>(
@@ -61,17 +62,27 @@ export function FlashFeed({ live, fresh, now, gaps = 0 }: Props) {
             ⌕
           </span>
           <input
+            ref={boxRef}
             value={kw}
             aria-label="搜索快讯"
             placeholder="搜索快讯…"
-            onChange={(e) => setKw(e.target.value)}
-            onKeyDown={(e) => e.key === 'Enter' && submit(kw)}
+            onChange={(e) => {
+              setKw(e.target.value);
+              // 手动删空和点 × 一样，回到实时列表；不然 × 没了，结果还停在上一次搜索
+              if (!e.target.value.trim() && query) setQuery('');
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) submit(kw);
+            }}
           />
           {kw && (
             <button
               type="button"
               className="close"
-              onClick={() => submit('')}
+              onClick={() => {
+                submit('');
+                boxRef.current?.focus();
+              }}
               aria-label="清空快讯搜索"
             >
               ×

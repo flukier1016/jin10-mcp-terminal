@@ -35,6 +35,16 @@ describe('快讯搜索', () => {
     expect(moreButton()?.textContent).toBe('加载更早快讯');
     expect(moreButton()?.disabled).toBe(false);
     expect(contents()).toEqual(['现货黄金走高']);
+    expect(document.activeElement).toBe(screen.getByLabelText('搜索快讯'));
+  });
+
+  it('搜索框里的字删光，结果回到实时列表', async () => {
+    stubApi(() => page([flash('黄金搜索结果')]));
+    show([flash('现货黄金走高')]);
+    await search('黄金');
+    expect(await screen.findByText('搜索结果')).toBeTruthy();
+    await userEvent.clear(screen.getByLabelText('搜索快讯'));
+    expect(contents()).toEqual(['现货黄金走高']);
   });
 
   it('连着换两个关键词，只显示后一个的结果和条数', async () => {

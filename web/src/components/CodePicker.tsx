@@ -22,7 +22,7 @@ export function CodePicker({ codes, selected, onToggle, onClose }: Props) {
 
   const groups = useMemo(() => {
     const q = kw.trim().toUpperCase();
-    const hit = q ? codes.filter((c) => c.code.includes(q) || c.name.includes(kw.trim())) : codes;
+    const hit = q ? codes.filter((c) => c.code.includes(q) || c.name.toLowerCase().includes(kw.trim().toLowerCase())) : codes;
 
     if (q) return [{ label: `搜索结果 (${hit.length})`, items: hit.slice(0, 200) }];
 
@@ -61,7 +61,7 @@ export function CodePicker({ codes, selected, onToggle, onClose }: Props) {
         </>
       }
     >
-      {!codes.length && <div className="empty">品种列表加载中…（来自 MCP 资源 quote://codes）</div>}
+      {!codes.length && <div className="empty">品种列表还没到，取到后自动显示</div>}
       {groups.map((g) => (
         <div key={g.label} style={{ marginBottom: 18 }}>
           <div

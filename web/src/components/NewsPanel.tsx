@@ -54,9 +54,12 @@ export function NewsPanel({ live, onOpen, gaps = 0 }: Props) {
             value={kw}
             aria-label="搜索深度资讯"
             placeholder="搜索文章…"
-            onChange={(e) => setKw(e.target.value)}
+            onChange={(e) => {
+              setKw(e.target.value);
+              if (!e.target.value.trim() && query) setQuery('');
+            }}
             onKeyDown={(e) => {
-              if (e.key === 'Enter') submit();
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing) submit();
             }}
           />
           {kw && (

@@ -30,8 +30,11 @@ function WatchlistInner(props: Props) {
   const remove = (code: string, button: HTMLElement) => {
     const row = button.closest('.wl-row');
     const beside = row?.nextElementSibling ?? row?.previousElementSibling;
+    const body = button.closest('.panel-body');
     onRemove(code);
-    beside?.querySelector<HTMLElement>('.wl-del')?.focus();
+    // 删掉最后一行时旁边没有按钮，焦点留在列表上，不要掉回页面开头
+    if (beside) beside.querySelector<HTMLElement>('.wl-del')?.focus();
+    else (body as HTMLElement | null)?.focus();
   };
 
   return (
@@ -42,7 +45,7 @@ function WatchlistInner(props: Props) {
           {times.length ? `最旧 ${ago(Math.min(...times), now)}` : codes.length > 0 && '等待数据'}
         </span>
       </div>
-      <div className="panel-body">
+      <div className="panel-body" tabIndex={-1}>
         {codes.length === 0 && <div className="empty">暂无自选，点顶栏的“添加品种”</div>}
         {codes.map((code) => {
           const tick = quotes.get(code);
