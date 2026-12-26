@@ -10,6 +10,7 @@ import { QuotaLedger } from '../dist/core/quota.js';
 import { ResearchMatrix, SyncBusyError } from '../dist/matrix/store.js';
 import { WisburgMatrixSync } from '../dist/matrix/sync.js';
 import { McpAuthError, McpRateLimitError, McpToolError, McpTransportError } from '../dist/mcp/client.js';
+import { cleanup } from '../test-support/cleanup.mjs';
 
 const PAGE = 2;
 const LIMITS = { pageSize: PAGE, maxPagesPerSource: 100, maxTotalDetails: 100, maxReportDetails: 0, maxArticleDetails: 0, concurrency: 1 };
@@ -456,11 +457,11 @@ test('不等了：只收自己这一次的尾，别的进程正在跑的不受�
 });
 
 test('同步在跑时不许重建索引；库被别的程序占着时马上说一声，不把整个进程停在那里等', async (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'matrix-busy-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const owned = cleanup(t);
+  const dir = owned.dir(fs.mkdtempSync(path.join(os.tmpdir(), 'matrix-busy-')));
   const file = path.join(dir, 'matrix.sqlite');
   const matrix = new ResearchMatrix(file);
-  t.after(() => matrix.close());
+  owned.stop(() => matrix.close());
   matrix.upsertWisburgItem('feed', { id: '1', title: '第一篇', time: '' });
   const id = matrix.startRun({});
   assert.throws(() => matrix.reindex(), (error) => error instanceof SyncBusyError && /同步正在写/.test(error.message));
@@ -468,7 +469,7 @@ test('同步在跑时不许重建索引；库被别的程序占着时马上说�
   assert.equal(matrix.reindex(), 1);
 
   const other = new Database(file);
-  t.after(() => other.close());
+  owned.stop(() => other.close());
   other.exec('BEGIN IMMEDIATE');
   const start = performance.now();
   assert.throws(() => matrix.startRun({}), (error) => error instanceof SyncBusyError && /占着/.test(error.message));

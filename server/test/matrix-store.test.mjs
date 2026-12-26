@@ -9,6 +9,7 @@ import { Worker } from 'node:worker_threads';
 import Database from 'better-sqlite3';
 
 import { ResearchMatrix } from '../dist/matrix/store.js';
+import { cleanup } from '../test-support/cleanup.mjs';
 
 const DOCS = [
   ['1', '美联储：降息预期升温', '鲍威尔讲话偏鸽，市场定价年内降息两次'],
@@ -261,24 +262,24 @@ test('只读模式正常关闭后，临时副本一并删掉；拷贝来的“�
 });
 
 test('只读部署拷贝数据库时，还没并进主文件的最新内容也带上', (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'matrix-wal-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const owned = cleanup(t);
+  const dir = owned.dir(fs.mkdtempSync(path.join(os.tmpdir(), 'matrix-wal-')));
   const file = path.join(dir, 'matrix.sqlite');
   const writer = new ResearchMatrix(file);
-  t.after(() => writer.close());
+  owned.stop(() => writer.close());
   writer.upsertWisburgItem('report:ib', { id: '1', title: '刚写进去的一篇', time: '' });
   assert.ok(fs.statSync(`${file}-wal`).size > 0);
   const copy = new ResearchMatrix(file, { readOnly: true });
-  t.after(() => copy.close());
+  owned.stop(() => copy.close());
   assert.equal(copy.stats().documents, 1);
 });
 
 test('只读部署抄库的时候正好有同步在写：抄到一半变了就重抄；一直在变就说清楚，不拿拼起来的坏库凑合', (t) => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'matrix-live-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const owned = cleanup(t);
+  const dir = owned.dir(fs.mkdtempSync(path.join(os.tmpdir(), 'matrix-live-')));
   const file = path.join(dir, 'matrix.sqlite');
   const writer = new ResearchMatrix(file);
-  t.after(() => writer.close());
+  owned.stop(() => writer.close());
   let id = 0;
   const write = (count) => { for (let i = 0; i < count; i++) writer.upsertWisburgItem('report:ib', { id: String(++id), title: `第${id}篇`, summary: '黄金与美元实际利率。'.repeat(40), time: '' }); };
   write(60);

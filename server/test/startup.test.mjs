@@ -10,22 +10,24 @@ import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
 import { ResearchMatrix } from '../dist/matrix/store.js';
+import { cleanup } from '../test-support/cleanup.mjs';
 import { envelope, startFakeMcp } from '../test-support/fake-mcp.mjs';
 import { openStream, until } from '../test-support/http.mjs';
 
 const dist = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../dist');
 
 function temp(t) {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jin10-start-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  return dir;
+  return cleanup(t).dir(fs.mkdtempSync(path.join(os.tmpdir(), 'jin10-start-')));
 }
 
 /** 起一个真实的进程，收集它的输出。上游地址是本机废弃端口，不会碰到真实接口。 */
 function run(t, script, args, env) {
   const child = spawn(process.execPath, [path.join(dist, script), ...args], { env: { ...process.env, HOST: '127.0.0.1', ...env } });
-  t.after(() => child.kill('SIGKILL'));
   const proc = { child, output: '', exit: once(child, 'exit').then(([code, signal]) => code ?? signal) };
+  cleanup(t).stop(async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await proc.exit;
+  });
   for (const pipe of [child.stdout, child.stderr]) pipe.setEncoding('utf8').on('data', (chunk) => { proc.output += chunk; });
   proc.says = async (pattern, ms = 15_000) => {
     const deadline = Date.now() + ms;
@@ -44,7 +46,7 @@ function run(t, script, args, env) {
 
 async function startUpstream(t) {
   const upstream = await startFakeMcp();
-  t.after(() => upstream.close());
+  cleanup(t).stop(() => upstream.close());
   return upstream;
 }
 
@@ -62,7 +64,7 @@ test('端口被占用：立刻退出并说明原因，不会留在后台白花�
   await once(taken, 'listening');
   t.after(() => taken.close());
   const upstream = await startFakeMcp();
-  t.after(() => upstream.close());
+  cleanup(t).stop(() => upstream.close());
   const server = run(t, 'index.js', [], { PORT: String(taken.address().port), STATE_DIR: temp(t), JIN10_MCP_URL: upstream.url });
   assert.equal(await server.exit, 1);
   assert.match(server.output, /EADDRINUSE/);
@@ -182,7 +184,7 @@ test('连上上游正常启动：行情推到页面，上游说品种变了就�
       return { result: { content: [{ type: 'text', text }] } };
     },
   });
-  t.after(() => Promise.all([jin10.close(), wisburg.close()]));
+  cleanup(t).stop(() => Promise.all([jin10.close(), wisburg.close()]));
 
   const port = await freePort();
   const base = `http://127.0.0.1:${port}`;
@@ -260,7 +262,7 @@ test('矩阵同步一次都没成功时返回非零，定时任务才知道要�
       return { result: { isError: broken(params.name), content: [{ type: 'text', text: broken(params.name) ? '内部错误' : '[7] 高盛：黄金\n\n--- Page Info ---\nNo more pages' }] } };
     },
   });
-  t.after(() => wisburg.close());
+  cleanup(t).stop(() => wisburg.close());
   const sync = async () => {
     const dir = temp(t);
     const proc = run(t, 'matrix/cli.js', ['--sources=feed,daily'], { STATE_DIR: dir, MATRIX_DB_PATH: path.join(dir, 'matrix.sqlite'), WISBURG_LIVE_ENABLED: 'true', WISBURG_TOKEN: 'test-token', WISBURG_MCP_URL: wisburg.url });
@@ -289,7 +291,7 @@ test('同步时中断：按一次 Ctrl-C 等手上的请求做完，再按一次
   /** 上游一直不答，进程停在第一次请求上。 */
   const hanging = async (script, args = [], env = {}) => {
     const wisburg = await startFakeMcp({ answer: ({ method }) => (method === 'tools/call' ? 'hang' : undefined) });
-    t.after(() => wisburg.close());
+    cleanup(t).stop(() => wisburg.close());
     const dir = temp(t);
     const proc = run(t, script, args, { ...live(dir, wisburg), ...env });
     await until(() => wisburg.count('tools/call') > 0, 10_000);
@@ -326,7 +328,7 @@ test('服务退出时，自动同步翻完手上这一页就停，不用等到�
       return { result: { content: [{ type: 'text', text }] } };
     },
   });
-  t.after(() => wisburg.close());
+  cleanup(t).stop(() => wisburg.close());
   const dir = temp(t);
   const server = run(t, 'index.js', [], { ...live(dir, wisburg), PORT: String(await freePort()), JIN10_MCP_URL: (await startUpstream(t)).url });
   await until(() => page >= 5, 10_000);
