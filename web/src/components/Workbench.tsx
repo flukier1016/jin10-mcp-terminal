@@ -122,6 +122,7 @@ export function Workbench({ now, quotes, onOpenWisburg, onOpenJin10News, onPickC
 
   return (
     <div className="wb">
+      <h1 className="sr-only">主题</h1>
       {/* ── 左侧分面 ─────────────────────────────────────── */}
       <aside className="panel wb-side">
         <div className="panel-head">

@@ -552,3 +552,63 @@ describe('坏数据', () => {
     expect(screen.getByText('市场宽度')).toBeTruthy();
   });
 });
+
+describe('审查里还没修的几处', () => {
+  it('本机时钟快了二十分钟，刚到的报价仍按服务端的时刻算', async () => {
+    watch('XAUUSD');
+    await open();
+    await advance(20 * 60_000);
+    stream().emit('hello', { quota: quota(), codes: [], serverTime: NOW });
+    stream().emit('quote', { quote: quote('XAUUSD', '1'), at: NOW });
+    expect(screen.getByText('0秒前')).toBeTruthy();
+    expect(screen.queryByText('20分钟前')).toBeNull();
+  });
+
+  it('离开终端再回来，刚才标成新的快讯不再重播', async () => {
+    await open();
+    stream().emit('flash', { items: [flash('旧的')] });
+    stream().emit('flash', { items: [flash('突发'), flash('旧的')] });
+    expect(screen.getByText('突发').closest('article')?.className).toContain('fresh');
+    await goTo('总览');
+    await goTo('终端');
+    expect(screen.getByText('突发').closest('article')?.className).not.toContain('fresh');
+  });
+
+  it('换页后标题和读屏用的页名跟着换', async () => {
+    await open();
+    expect(document.title).toBe('终端 · 金十实时终端');
+    expect(screen.getByRole('heading', { name: '终端' })).toBeTruthy();
+    await goTo('总览');
+    expect(document.title).toBe('总览 · 金十实时终端');
+    expect(screen.getByRole('heading', { name: '总览' })).toBeTruthy();
+  });
+
+  it('弹窗开着时按返回，只关掉弹窗，页面还在', async () => {
+    await open();
+    stream().emit('hello', { quota: quota(), codes: CODES });
+    await click(screen.getByRole('button', { name: '＋ 添加品种' }));
+    expect(screen.getByRole('dialog')).toBeTruthy();
+    await settle(() => void window.dispatchEvent(new PopStateEvent('popstate')));
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect(screen.getByText('自选行情')).toBeTruthy();
+  });
+
+  it('换成排在后面的自选品种，这一行会滚进视野', async () => {
+    const seen: Element[] = [];
+    Element.prototype.scrollIntoView = function scrollIntoView() {
+      seen.push(this);
+    };
+    watch('XAUUSD', 'EURUSD');
+    await open();
+    stream().emit('hello', {
+      quota: quota(),
+      codes: [
+        { code: 'XAUUSD', name: '现货黄金' },
+        { code: 'EURUSD', name: '欧元美元' },
+      ],
+    });
+    seen.length = 0;
+    await click(screen.getByRole('button', { name: '欧元美元 等待数据' }));
+    expect(seen.some((el) => el.classList.contains('wl-row') && el.classList.contains('on'))).toBe(true);
+  });
+});

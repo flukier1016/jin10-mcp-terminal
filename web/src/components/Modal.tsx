@@ -36,7 +36,8 @@ export function Modal({ title, closeLabel, onClose, head, className, bodyClass, 
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      // 输入法选字时的 Esc 是取消候选，不是关弹窗
+      if (e.key === 'Escape' && !e.isComposing) onClose();
       const box = boxRef.current;
       if (e.key !== 'Tab' || !box) return;
       // 下一站自己定，不交给浏览器：Safari 按 Tab 默认只停输入框，会跑到底下那一页去

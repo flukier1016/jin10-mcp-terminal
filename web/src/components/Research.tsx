@@ -81,6 +81,7 @@ export function Research({ onOpen }: Props) {
 
   return (
     <div className="res">
+      <h1 className="sr-only">研究</h1>
       <section className="panel res-head">
         <div className="panel-head" style={{ flexWrap: 'wrap', gap: 10 }}>
           <div className="brand-mark wisburg">智</div>

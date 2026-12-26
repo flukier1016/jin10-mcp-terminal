@@ -247,6 +247,7 @@ export function Overview({ meta, coverage, quotes, decimals, now, onPick }: Prop
 
   return (
     <div className="ov">
+      <h1 className="sr-only">总览</h1>
       {/* ── 顶部：市场宽度 + 覆盖度 ─────────────────────────── */}
       <section className="panel ov-top">
         <div className="ov-breadth">

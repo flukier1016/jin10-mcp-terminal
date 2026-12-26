@@ -143,6 +143,15 @@ describe('订阅数据', () => {
     expect(result.current.quota?.resetAt).toBe(NOW + 65_000);
   });
 
+  it('hello 带来服务端时刻时，记下和本机的差；旧版不带就保持原样', () => {
+    const { result } = start();
+    expect(result.current.clockOffset).toBe(0);
+    current().emit('hello', { quota: quota(), codes: [], serverTime: NOW - 20 * 60_000 });
+    expect(result.current.clockOffset).toBe(-20 * 60_000);
+    current().emit('hello', { quota: quota(), codes: [] });
+    expect(result.current.clockOffset).toBe(-20 * 60_000);
+  });
+
   it('覆盖度随 hello 和 quota 更新；旧版服务端不带这个字段时保持为空', () => {
     const { result } = start();
     current().emit('hello', { quota: quota(), codes: [] });
@@ -307,10 +316,26 @@ describe('断线重连', () => {
     expect(connections()).toBe(1);
   });
 
-  it('切到后台不算回来，照常等退避倒计时', () => {
+  it('切到后台就放开连接，回到前台再连上，好让第七个标签打得开', () => {
+    setVisibility('visible');
+    const { result } = start();
+    current().open();
+    expect(connections()).toBe(1);
+    setVisibility('hidden');
+    signal('visibilitychange');
+    expect(current().closed).toBe(true);
+    setVisibility('visible');
+    signal('visibilitychange');
+    expect(connections()).toBe(2);
+    current().open();
+    expect(result.current.conn).toBe<ConnState>('live');
+  });
+
+  it('一开始就在后台的标签先不连，免得占掉别人的名额', () => {
     setVisibility('hidden');
     start();
-    current().fail();
+    expect(FakeEventSource.all.length).toBe(0);
+    setVisibility('visible');
     signal('visibilitychange');
     expect(connections()).toBe(1);
   });

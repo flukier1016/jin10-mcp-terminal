@@ -47,6 +47,8 @@ export interface StreamState {
   upstream?: UpstreamStatus;
   /** 旧版服务端不推送覆盖度。 */
   coverage?: Coverage;
+  /** 服务端时钟减本机时钟。访客电脑快了或慢了，“多久以前”仍按服务端算。 */
+  clockOffset: number;
 }
 
 /** 服务端每 25 秒必有一次心跳，这么久什么都没收到，就是连接已经悄悄断了。 */
@@ -75,6 +77,7 @@ export function useStream(codes: string[], focus: string | null): StreamState {
     calendar: null,
     quota: null,
     codes: [],
+    clockOffset: 0,
   });
 
   const latest = useRef(state);
@@ -106,6 +109,12 @@ export function useStream(codes: string[], focus: string | null): StreamState {
 
     const connect = () => {
       clearTimeout(retry);
+      // 后台标签不占着连接。HTTP/1.1 下一个浏览器对同一地址只能同时开六条，第七个标签会一直打不开
+      if (document.visibilityState === 'hidden') {
+        es?.close();
+        es = null;
+        return;
+      }
       es?.close();
       heardAt = Date.now();
       const chart = focus ? `&focus=${encodeURIComponent(focus)}` : '';
@@ -130,12 +139,13 @@ export function useStream(codes: string[], focus: string | null): StreamState {
         });
       };
 
-      on<{ quota: QuotaSnapshot; codes?: QuoteCode[]; coverage?: Coverage }>('hello', (d, s) => ({
+      on<{ quota: QuotaSnapshot; codes?: QuoteCode[]; coverage?: Coverage; serverTime?: number }>('hello', (d, s) => ({
         conn: 'live',
         quota: withReset(d.quota),
         coverage: d.coverage ?? s.coverage,
         // 服务端刚重启时品种列表可能还没取到，先沿用手上的
         codes: d.codes?.length ? d.codes : s.codes,
+        clockOffset: typeof d.serverTime === 'number' ? d.serverTime - Date.now() : s.clockOffset,
       }));
 
       // 品种列表是服务端后来才取到的，会补发给已经打开的页面
@@ -196,7 +206,13 @@ export function useStream(codes: string[], focus: string | null): StreamState {
       if (!es) connect();
     };
     const onVisibility = () => {
-      if (document.visibilityState === 'visible') wake();
+      if (document.visibilityState === 'hidden') {
+        clearTimeout(retry);
+        es?.close();
+        es = null;
+        return;
+      }
+      wake();
     };
 
     connect();

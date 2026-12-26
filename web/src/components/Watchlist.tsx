@@ -1,4 +1,4 @@
-import { memo } from 'react';
+import { memo, useEffect } from 'react';
 import type { Coverage, UniverseMeta } from '../lib/api';
 import type { Decimals } from '../lib/decimals';
 import type { QuoteTick } from '../lib/useStream';
@@ -25,6 +25,10 @@ function WatchlistInner(props: Props) {
   const { codes, names, quotes, decimals, meta = null, coverage, active, now, onPick, onRemove } = props;
   // 只看自选里的，写最旧的那个：拿全部品种里最新的一笔来写，别的停了一小时也看不出来
   const times = codes.flatMap((code) => quotes.get(code)?.at ?? []);
+  // 手机上自选是横着排的。从总览点进来的品种加在末尾，不滚过去就在屏幕外
+  useEffect(() => {
+    document.querySelector('.wl-row.on')?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
+  }, [active]);
 
   /** 移除后按钮就没了，焦点交给旁边那一行的同一个按钮，键盘才能接着往下删。 */
   const remove = (code: string, button: HTMLElement) => {

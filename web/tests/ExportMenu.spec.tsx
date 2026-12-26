@@ -82,6 +82,17 @@ it('网页报告的涨跌颜色和页面上选的一致', async () => {
   expect(await openHtml()).toBeNull();
 });
 
+/** Node 22 的 fetch 给出的 Blob 没有跨 realm 的 FileReader 可读；Node 24 的那种又没有 text()。 */
+async function blobText(blob: Blob): Promise<string> {
+  if (typeof blob.text === 'function') return blob.text();
+  return await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result));
+    reader.onerror = () => reject(reader.error ?? new Error('读不出导出内容'));
+    reader.readAsText(blob);
+  });
+}
+
 describe('导出成文件', () => {
   const NAME = '市场日报-20260723-1200.md';
   const file = (disposition = `attachment; filename="market-report.md"; filename*=UTF-8''${encodeURIComponent(NAME)}`) =>
@@ -102,9 +113,7 @@ describe('导出成文件', () => {
       revokeObjectURL: () => undefined,
     });
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) {
-      const reader = new FileReader();
-      reader.onload = () => list.push([this.download, String(reader.result)]);
-      reader.readAsText(blobs.get(this.href)!);
+      void blobText(blobs.get(this.href)!).then((text) => list.push([this.download, text]));
     });
   });
   afterEach(() => void Object.assign(URL, { createObjectURL: undefined, revokeObjectURL: undefined }));

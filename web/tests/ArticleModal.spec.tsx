@@ -49,6 +49,15 @@ describe('资讯详情', () => {
     expect(onClose).toHaveBeenCalledTimes(3);
   });
 
+  it('输入法选字时按 Esc，弹窗不关', async () => {
+    stubApi(() => detail({ content: '正文' }));
+    const onClose = vi.fn();
+    show(onClose);
+    await screen.findByRole('heading', { name: '早盘综述' });
+    screen.getByRole('dialog').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, isComposing: true }));
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it('在正文里按下、到遮罩上松开，弹窗不关', async () => {
     stubApi(() => detail({ content: '可以选中的一段' }));
     const onClose = vi.fn();

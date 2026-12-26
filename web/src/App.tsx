@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState, type FocusEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FocusEvent } from 'react';
 import { Header } from './components/Header';
 import { Sidebar, VIEWS, type View } from './components/Sidebar';
 import { Watchlist } from './components/Watchlist';
@@ -80,7 +80,7 @@ export default function App() {
   /** 上一次 K 线请求是哪个品种的、为什么没取到。品种和当前的不同就是还在加载。 */
   const [settled, setSettled] = useState<{ code: string; error?: string }>({ code: '' });
 
-  const now = useNow();
+  const clock = useNow();
   const { codes, active } = watch;
   // 研究页完全依赖智堡，源关着时停在那里只会看到报错
   const view: View = chosenView === 'research' && meta && !meta.sources.wisburg ? 'terminal' : chosenView;
@@ -94,6 +94,15 @@ export default function App() {
 
   // 只有终端页画图表。别的页面不报聚焦品种，服务端就把 K 线额度用来刷新总览
   const stream = useStream(subscribe, view === 'terminal' ? active : null);
+  // 报价上的时刻是服务端的。本机快了或慢了，也按服务端的钟来算“多久以前”
+  const now = clock + stream.clockOffset;
+  /** 已经在终端页上亮过的新快讯。离开再回来不要重播滑入。 */
+  const shownFresh = useRef(new Set<string>());
+  useEffect(() => {
+    if (view === 'terminal') return;
+    for (const key of stream.freshFlash) shownFresh.current.add(key);
+  }, [view, stream.freshFlash]);
+  const freshFlash = new Set([...stream.freshFlash].filter((key) => !shownFresh.current.has(key)));
 
   // 品种清单和数据源开关只取一次；服务端刚启动时可能还没准备好，没取到就隔几秒再来
   useEffect(() => {
@@ -116,6 +125,29 @@ export default function App() {
 
   useEffect(() => writeStored(LS_WATCH, JSON.stringify(codes)), [codes]);
   useEffect(() => writeStored(LS_VIEW, view), [view]);
+  useEffect(() => {
+    const names: Record<View, string> = {
+      terminal: '终端',
+      overview: '总览',
+      workbench: '主题',
+      matrix: '矩阵',
+      research: '研究',
+    };
+    document.title = `${names[view]} · 金十实时终端`;
+  }, [view]);
+  // 弹窗开着时按返回，只关弹窗，不离开这一页
+  const overlayOpen = pickerOpen || articleId !== null || resTarget !== null;
+  useEffect(() => {
+    if (!overlayOpen) return;
+    if (history.state?.jin10Overlay !== true) history.pushState({ jin10Overlay: true }, '');
+    const onPop = () => {
+      setPickerOpen(false);
+      setArticleId(null);
+      setResTarget(null);
+    };
+    window.addEventListener('popstate', onPop);
+    return () => window.removeEventListener('popstate', onPop);
+  }, [overlayOpen]);
   // 窄屏滚的是 #root，宽屏滚的是 .page。换页后停在上一页的位置，主报价会在屏幕外
   useEffect(() => {
     document.getElementById('root')?.scrollTo?.(0, 0);
@@ -182,9 +214,12 @@ export default function App() {
   const banner = notice(stream);
 
   const closeOverlays = () => {
+    const pushed = history.state?.jin10Overlay === true;
     setPickerOpen(false);
     setArticleId(null);
     setResTarget(null);
+    // 返回键自己已经把这条历史弹掉了，不要再退一页
+    if (pushed) history.back();
   };
 
   return (
@@ -221,6 +256,7 @@ export default function App() {
         <ErrorBoundary key={view} onRetry={closeOverlays}>
           {view === 'terminal' && (
             <main className="grid">
+              <h1 className="sr-only">终端</h1>
               <div className="col">
                 <Watchlist
                   codes={codes}
@@ -282,7 +318,7 @@ export default function App() {
               </div>
 
               <div className="col">
-                <FlashFeed live={stream.flashes} fresh={stream.freshFlash} gaps={stream.gaps.flash} now={now} />
+                <FlashFeed live={stream.flashes} fresh={freshFlash} gaps={stream.gaps.flash} now={now} />
               </div>
             </main>
           )}
@@ -325,10 +361,10 @@ export default function App() {
           )}
 
           {pickerOpen && (
-            <CodePicker codes={stream.codes} selected={codes} onToggle={toggle} onClose={() => setPickerOpen(false)} />
+            <CodePicker codes={stream.codes} selected={codes} onToggle={toggle} onClose={closeOverlays} />
           )}
-          {articleId && <ArticleModal id={articleId} onClose={() => setArticleId(null)} />}
-          {resTarget && <ResearchModal target={resTarget} onClose={() => setResTarget(null)} />}
+          {articleId && <ArticleModal id={articleId} onClose={closeOverlays} />}
+          {resTarget && <ResearchModal target={resTarget} onClose={closeOverlays} />}
         </ErrorBoundary>
       </div>
     </div>
